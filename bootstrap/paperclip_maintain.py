@@ -303,7 +303,7 @@ class GitHubCLI:
             raise MaintenanceError("Incomplete pull request response") from None
         return result
 
-    def open_prs(self, author_login):
+    def open_pr_refs(self, author_login):
         if not _string(author_login) or not LOGIN.fullmatch(author_login):
             raise MaintenanceError("Invalid author login")
         items, expected = [], None
@@ -329,20 +329,14 @@ class GitHubCLI:
                 raise MaintenanceError("Incomplete GitHub search")
         else:
             raise MaintenanceError("GitHub search page limit reached")
-        prs = []
+        refs = []
         for item in items:
             try:
                 repo = repository_from_search_item(item)
             except ReviewError:
                 raise MaintenanceError("Invalid GitHub search item") from None
-            raw = self.read_pr(repo, item["number"])
-            user = raw.get("user")
-            if (not isinstance(user, dict) or not _string(user.get("login"))
-                    or user["login"].casefold() != author_login.casefold()
-                    or type(user.get("id")) is not int or user["id"] < 1):
-                raise MaintenanceError("Search author identity mismatch")
-            prs.append(raw)
-        return prs
+            refs.append((repo, item["number"]))
+        return refs
 
     def _pages(self, endpoint):
         items = []
@@ -419,8 +413,10 @@ class GitHubCLI:
             thread["comments"] = {"nodes": comments}
         return threads
 
-    def snapshot(self, repo, number, confirmed_receipt_ids=()):
+    def snapshot(self, repo, number, confirmed_receipt_ids=(), expected_pr=None):
         pr = self.read_pr(repo, number)
+        if expected_pr is not None and _pin(pr) != _pin(expected_pr):
+            raise MaintenanceError("Pull request changed before snapshot")
         try:
             sha = pr["head"]["sha"]
             if not _string(sha):
@@ -811,9 +807,9 @@ class MaintenanceWorkflow:
             data["active"]["decisionRef"] = data.pop("decisionRef")
         self._append_step(data, "expert", self.config["expertAgentId"])
         doc = self._save(key, doc, data)
-        return self._capture_job(key, doc, data, evidence)
+        return self._capture_job(key, doc, data, evidence["pr"], evidence)
 
-    def _capture_job(self, key, doc, data, evidence=None):
+    def _capture_job(self, key, doc, data, expected_pr, evidence=None):
         job = data["active"]
         ref, creator = job["inputRef"], job["captureCreator"]
         if evidence is not None:
@@ -829,7 +825,7 @@ class MaintenanceWorkflow:
             raise MaintenanceError("Captured input recovery provenance mismatch")
         job["inputRef"] = self._ref(ref["taskId"], ref["key"], record)
         job["phase"] = "expert"
-        fresh = self.github.snapshot(data["repo"], data["number"])
+        fresh = self.github.snapshot(data["repo"], data["number"], expected_pr=expected_pr)
         captured = value["snapshot"]
         remaining = {"feedback": list(set(captured["feedback"]) & set(fresh["feedback"])),
                      "failed": list(set(captured["failed"]) & set(fresh["failed"])),
@@ -989,6 +985,10 @@ class MaintenanceWorkflow:
         if not eligible(self.config, current) or _pin(current) != _pin(pinned):
             raise MaintenanceError("Maintenance input changed; refresh before acting")
         result = {"jobId": job["id"], "step": step["kind"], "input": inputs}
+        if step["kind"] == "review":
+            result["reviewInstructions"] = (
+                "Inspect the prepared candidate only. Do not run PR tests or repository scripts. "
+                "Existing CI results are optional context.")
         if job.get("decisionRef"):
             ref = job["decisionRef"]
             matches = [item for item in self.client.list_interactions(ref["taskId"])
@@ -1236,7 +1236,9 @@ class MaintenanceWorkflow:
         item = inputs["items"][source]
         receipts = [entry["commentId"] for entry in data["receipts"]
                     if entry.get("commentId") and entry.get("kind") == "thread"]
-        fresh = self.github.snapshot(data["repo"], data["number"], receipts)
+        expected = json.loads(_encoded(inputs["pr"]))
+        expected["head"]["sha"] = prepared["commit"]
+        fresh = self.github.snapshot(data["repo"], data["number"], receipts, expected_pr=expected)
         self._publication_pr(fresh["pr"], job, preparation, fix=True)
         if source not in fresh["items"]:
             raise FeedbackChanged("Feedback changed before publication")
@@ -1747,7 +1749,12 @@ class MaintenanceWorkflow:
     def _poll(self):
         self._identity()
         outcomes, errors, seen = [], [], set()
-        candidates = [(pr, None) for pr in self.github.open_prs(self.config["authorLogin"])]
+        try:
+            refs = self.github.open_pr_refs(self.config["authorLogin"])
+        except (MaintenanceError, ProtocolError, ReviewError, KeyError, TypeError):
+            refs = []
+            errors.append({"status": "held", "reason": "Complete GitHub discovery unavailable"})
+        candidates = []
         for item in self.client.list_documents(self.config["ledgerIssueId"]):
             key = item.get("key", "")
             if not isinstance(key, str) or not key.startswith("maint1-"):
@@ -1756,16 +1763,24 @@ class MaintenanceWorkflow:
                 _, data, _, run = self._read(self.config["ledgerIssueId"], key)
                 if data.get("active"):
                     if (key != slot_key(self.config["companyId"], data["repoId"], data["number"])
-                            or data.get("writerTaskId") != _binding(run)):
+                            or data.get("writerTaskId") != _binding(run) or not _repo(data.get("repo"))):
                         raise MaintenanceError("Active slot identity mismatch")
-                    current = self.github.read_pr(data["repo"], data["number"])
-                    if (current["base"]["repo"]["id"] != data["repoId"] or current["number"] != data["number"]):
-                        raise MaintenanceError("Stored repository name no longer identifies the admitted PR")
-                    candidates.append((current, key))
+                    candidates.append((data["repo"], data["number"], key, data["repoId"]))
             except (MaintenanceError, ProtocolError, KeyError, TypeError):
                 errors.append({"slot": key, "status": "held"})
-        for raw, known_key in candidates:
+        candidates.extend((repo, number, None, None) for repo, number in refs)
+        for repo, number, known_key, repo_id in candidates:
             try:
+                raw = self.github.read_pr(repo, number)
+                if known_key is not None and (raw["base"]["repo"]["id"] != repo_id
+                                               or raw["number"] != number):
+                    raise MaintenanceError("Stored repository name no longer identifies the admitted PR")
+                if known_key is None:
+                    author = raw["user"]
+                    if (not _string(author["login"])
+                            or author["login"].casefold() != self.config["authorLogin"].casefold()
+                            or type(author["id"]) is not int or author["id"] != self.config["authorAccountId"]):
+                        raise MaintenanceError("Search author identity mismatch")
                 if known_key is None and not eligible(self.config, raw):
                     continue
                 key, doc, data = self._slot(raw)
@@ -1775,9 +1790,6 @@ class MaintenanceWorkflow:
                     continue
                 seen.add(key)
                 doc = self._reconcile(key, doc, data)
-                if data["active"] and data["active"]["phase"] == "capturing":
-                    outcomes.append(self._capture_job(key, doc, data))
-                    continue
                 if data["active"] and data["active"]["phase"] == "held":
                     outcomes.append(self._hold(key, doc, data))
                     continue
@@ -1786,9 +1798,12 @@ class MaintenanceWorkflow:
                         data["active"].update(stale=True, handled=[])
                         outcomes.append(self._close(key, doc, data))
                     continue
+                if data["active"] and data["active"]["phase"] == "capturing":
+                    outcomes.append(self._capture_job(key, doc, data, expected_pr=raw))
+                    continue
                 ids = [receipt["commentId"] for receipt in data["receipts"]
                        if receipt.get("commentId") and receipt.get("kind") == "thread"]
-                evidence = self.github.snapshot(data["repo"], data["number"], ids)
+                evidence = self.github.snapshot(data["repo"], data["number"], ids, expected_pr=raw)
                 if (not eligible(self.config, evidence["pr"])
                         or evidence["pr"]["base"]["repo"]["id"] != data["repoId"]
                         or evidence["pr"]["number"] != data["number"]):
@@ -1808,7 +1823,7 @@ class MaintenanceWorkflow:
                 elif needs_job(evidence, data):
                     outcomes.append(self._new_job(key, doc, data, evidence))
             except (MaintenanceError, ProtocolError, ReviewError, KeyError, TypeError):
-                errors.append({"number": raw.get("number"), "status": "held"})
+                errors.append({"number": number, "status": "held"})
         return {"status": "partial" if errors else "complete", "jobs": outcomes, "errors": errors}
 
 

@@ -22,6 +22,9 @@ launch remain paused. Configured author login/account ID must identify the
 actual PR author; publisher identity is separate. Use only the owning native
 run and managed GitHub launcher for non-rendering actions. On an unknown
 effect, preserve its intent and reconcile with readback; do not reset or resend.
+On a partial poll, inspect its individual jobs and errors: other PRs may have
+advanced. Discovery errors do not discard saved requests. Keep their ledger
+claims and task identities so the next poll can resume without duplicates.
 Pausing future intake does not quiesce admitted jobs. See
 [PR maintenance status and boundaries](../compose/PAPERCLIP.md#pr-maintenance-prelaunch).
 

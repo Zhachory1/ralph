@@ -153,7 +153,10 @@ def repository_from_search_item(item):
             continue
         if not isinstance(value, str):
             raise ReviewError("Invalid repository locator")
-        url = urlsplit(value)
+        try:
+            url = urlsplit(value)
+        except ValueError:
+            raise ReviewError("Invalid repository locator") from None
         if url.scheme != "https" or url.query or url.fragment or url.username or url.password:
             raise ReviewError("Invalid repository locator")
         if url.netloc == "github.com":

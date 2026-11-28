@@ -83,7 +83,7 @@ class HoldTest(unittest.TestCase):
         self.checker()
         self.native_questions()
         self.github.pr["state"] = "closed"
-        self.github.open_prs = lambda author: []
+        self.github.open_pr_refs = lambda author: []
         self.workflow().poll()
         self.assertEqual(len(self.native.interactions), 1)
         question = next(iter(self.native.interactions.values()))
@@ -252,17 +252,23 @@ class HoldTest(unittest.TestCase):
         self.native_questions()
         second = copy.deepcopy(self.github.pr)
         second["number"] = 2
-        self.github.open_prs = lambda author: [copy.deepcopy(self.github.pr), copy.deepcopy(second)]
+        self.github.open_pr_refs = lambda author: [("owner/repo", 1), ("owner/repo", 2)]
+        read_pr = self.github.read_pr
+        self.github.read_pr = lambda repo, number: (
+            copy.deepcopy(second) if number == 2 else read_pr(repo, number))
         original_snapshot = self.github.snapshot
+        snapshots = []
 
-        def snapshot(repo, number, confirmed_receipt_ids=()):
+        def snapshot(repo, number, confirmed_receipt_ids=(), expected_pr=None):
+            snapshots.append(number)
             if number == 1:
-                return original_snapshot(repo, number, confirmed_receipt_ids)
+                return original_snapshot(repo, number, confirmed_receipt_ids, expected_pr=expected_pr)
             return {"pr": copy.deepcopy(second), "feedback": [], "items": {}, "failed": [],
                     "pending": False, "conflict": False}
 
         self.github.snapshot = snapshot
         self.workflow().poll()
+        self.assertIn(2, snapshots)
         self.assertEqual(len(self.native.created), 1)
         self.assertEqual(self.native.slot()["active"]["phase"], "held")
 

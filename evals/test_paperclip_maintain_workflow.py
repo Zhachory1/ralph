@@ -174,13 +174,17 @@ class GitHub:
     def identity(self):
         return {"id": 9, "login": "publisher"}
 
-    def open_prs(self, author):
-        return [copy.deepcopy(self.pr)]
+    def open_pr_refs(self, author):
+        return [(self.pr["base"]["repo"]["full_name"], self.pr["number"])]
 
     def read_pr(self, repo, number):
         return copy.deepcopy(self.pr)
 
-    def snapshot(self, repo, number, confirmed_receipt_ids=()):
+    def snapshot(self, repo, number, confirmed_receipt_ids=(), expected_pr=None):
+        if expected_pr is None:
+            raise AssertionError("Snapshot requires an authorized pin")
+        if maintain._pin(self.evidence["pr"]) != maintain._pin(expected_pr):
+            raise maintain.MaintenanceError("Pull request changed before snapshot")
         return copy.deepcopy(self.evidence)
 
     def contains(self, repo, ancestor, descendant):
@@ -279,6 +283,53 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(self.native.created[0]["assigneeAgentId"], "expert")
         self.assertIsNone(self.native.created[0]["parentId"])
         self.assertEqual(self.native.slot()["active"]["phase"], "expert")
+
+    def test_failed_detail_read_does_not_block_another_candidate(self):
+        self.actionable()
+        self.github.open_pr_refs = lambda author: [("owner/repo", 1), ("owner/repo", 2)]
+        second = copy.deepcopy(self.github.pr)
+        second["number"] = 2
+        evidence = copy.deepcopy(self.github.evidence)
+        evidence["pr"] = second
+
+        def read(repo, number):
+            if number == 1:
+                raise maintain.MaintenanceError("Unavailable PR")
+            return copy.deepcopy(second)
+
+        self.github.read_pr = read
+        self.github.snapshot = lambda *args, **kwargs: copy.deepcopy(evidence)
+        result = self.workflow().poll()
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["errors"][0]["number"], 1)
+        self.assertEqual(len(self.native.created), 1)
+        self.assertEqual(self.native.created[0]["assigneeAgentId"], "expert")
+        key = maintain.slot_key("company", 13, 2)
+        self.assertEqual(json.loads(self.native.documents["ledger", key]["body"])["active"]["phase"], "expert")
+
+    def test_identity_drift_before_snapshot_cannot_admit_job_or_read_content(self):
+        self.actionable()
+        gh = object.__new__(maintain.GitHubCLI)
+        changed = copy.deepcopy(self.github.pr)
+        changed["user"]["id"] = 8
+        gh.read_pr = lambda *args: copy.deepcopy(changed)
+        gh._pages = gh._threads = gh._checks = lambda *args: self.fail("Content was read")
+        self.github.snapshot = gh.snapshot
+        result = self.workflow().poll()
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(self.native.created, [])
+
+    def test_discovered_author_mismatch_never_reads_content(self):
+        for author in ({"id": 8, "login": "author"}, {"id": 7, "login": "other"}):
+            with self.subTest(author=author):
+                self.setUp()
+                self.github.open_pr_refs = lambda author: [("owner/repo", 1)]
+                self.github.pr["user"] = author
+                self.github.snapshot = lambda *args, **kwargs: self.fail("Untrusted author content read")
+                result = self.workflow().poll()
+                self.assertEqual(result["status"], "partial")
+                self.assertEqual(self.native.created, [])
+                self.assertEqual(self.native.list_documents("ledger"), [])
 
     def test_repeated_poll_does_not_duplicate_admitted_step(self):
         self.actionable()
@@ -402,6 +453,22 @@ class WorkflowTest(unittest.TestCase):
         self.native.actor("step-4", "builder", "run-publisher")
         self.workflow().finish()
         self.assertEqual(self.git.calls.count("push"), 1)
+
+    def test_review_preflight_guidance_applies_to_existing_task_not_writer(self):
+        self.start_writer()
+        self.assertNotIn("reviewInstructions", self.workflow().preflight())
+        self.prepared()
+        self.native.finish()
+        self.native.actor("tick-3", "routine", "run-tick-3")
+        self.workflow().poll()
+        plan = copy.deepcopy(self.native.get_document("step-3", "plan"))
+        self.native.finish()
+        self.native.actor("step-3", "reviewer", "run-reviewer")
+        guidance = self.workflow().preflight()["reviewInstructions"]
+        self.assertIn("Do not run PR tests", guidance)
+        self.assertIn("scripts", guidance)
+        self.assertIn("CI", guidance)
+        self.assertEqual(self.native.get_document("step-3", "plan"), plan)
 
     def test_reviewer_changes_without_passed_checks_enter_repair(self):
         for evidence in ({}, {"checks": []}, {"checks": [{"command": "ci", "outcome": "failed"}]}):

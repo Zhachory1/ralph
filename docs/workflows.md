@@ -18,6 +18,10 @@ issue, and starts bounded expert → writer → (material-only) independent revi
 steps. Clean, already-handled and pending-only checks do not start an LLM job.
 See [as-built behavior and gates](../compose/PAPERCLIP.md#pr-maintenance-prelaunch).
 
+Discovery supplies new PR references. Saved per-PR jobs continue through direct
+PR reads if discovery fails, and one PR's read or dispatch failure does not stop
+other jobs. Durable claims and tasks survive interrupted polls and are reused.
+
 The writer diagnoses and tests in a separate checkout, merges the actual base,
 and records a prepared result. Material changes require review of the exact
 attached commit/tree/base before checked push, replies and thread resolution.

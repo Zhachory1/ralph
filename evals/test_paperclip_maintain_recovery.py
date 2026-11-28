@@ -72,14 +72,123 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual((ref["taskId"], ref["key"], ref["revisionId"]), captures[0])
         self.assertEqual(len(self.native.created), 1)
 
+    def test_recovering_capture_revalidates_author_before_reading_content(self):
+        self.actionable()
+        create = self.native.create_document
+
+        def lose(task, key, body):
+            document = create(task, key, body)
+            if key.startswith("input-"):
+                raise ProtocolError("Lost input acknowledgement")
+            return document
+
+        self.native.create_document = lose
+        self.workflow().poll()
+        self.github.pr["user"]["id"] = 8
+        self.github.snapshot = lambda *args, **kwargs: self.fail("Untrusted author content read")
+        self.checker()
+        self.workflow().poll()
+        self.assertEqual(self.native.created, [])
+        self.assertIsNone(self.native.slot()["active"])
+
     def test_global_github_read_failure_settles_tick_without_starting_models(self):
-        self.github.open_prs = lambda author: (_ for _ in ()).throw(
+        self.github.open_pr_refs = lambda author: (_ for _ in ()).throw(
             maintain.MaintenanceError("Managed GitHub read failed"))
         result = self.workflow().poll()
         self.assertEqual(result["status"], "partial")
         self.assertEqual(self.native.tasks["tick"]["status"], "done")
         self.assertEqual(self.native.created, [])
         self.assertTrue(result["errors"])
+
+    def test_search_failure_advances_known_job_with_fresh_read(self):
+        self.actionable()
+        self.workflow().poll()
+        self.native.finish()
+        self.native.actor("step-1", "expert", "run-expert")
+        self.workflow().record_result(
+            {"outcome": "plan", "writer": "builder", "instructions": "Fix", "material": False})
+        self.native.finish()
+        self.native.actor("tick-2", "routine", "run-tick-2")
+        self.github.open_pr_refs = lambda author: (_ for _ in ()).throw(
+            maintain.MaintenanceError("Incomplete GitHub search"))
+        read = self.github.read_pr
+        reads = []
+
+        def fresh(repo, number):
+            reads.append((repo, number))
+            return read(repo, number)
+
+        self.github.read_pr = fresh
+        result = self.workflow().poll()
+        self.assertEqual(result["status"], "partial")
+        self.assertTrue(result["errors"])
+        self.assertEqual(reads, [("owner/repo", 1)])
+        self.assertEqual([task["assigneeAgentId"] for task in self.native.created], ["expert", "builder"])
+
+    def test_malformed_search_url_still_advances_known_job(self):
+        self.actionable()
+        self.workflow().poll()
+        self.native.finish()
+        self.native.actor("step-1", "expert", "run-expert")
+        self.workflow().record_result(
+            {"outcome": "plan", "writer": "builder", "instructions": "Fix", "material": False})
+        self.native.finish()
+        self.native.actor("tick-2", "routine", "run-tick-2")
+        gh = object.__new__(maintain.GitHubCLI)
+        gh._rest = lambda path: {"total_count": 1, "incomplete_results": False,
+                                 "items": [{"number": 1, "html_url": "https://[bad/repo/pull/1"}]}
+        self.github.open_pr_refs = gh.open_pr_refs
+        result = self.workflow().poll()
+        self.assertEqual(result["status"], "partial")
+        self.assertTrue(result["errors"])
+        self.assertEqual([task["assigneeAgentId"] for task in self.native.created], ["expert", "builder"])
+
+    def test_reused_repo_name_does_not_hide_new_numeric_repository(self):
+        self.actionable()
+        self.workflow().poll()
+        self.native.finish()
+        self.native.actor("tick-2", "routine", "run-tick-2")
+        self.github.pr["base"]["repo"]["id"] = 14
+        self.github.pr["head"]["repo"]["id"] = 14
+        result = self.workflow().poll()
+        self.assertEqual(result["status"], "partial")
+        self.assertTrue(result["errors"])
+        key = maintain.slot_key("company", 14, 1)
+        self.assertEqual(json.loads(self.native.documents["ledger", key]["body"])["active"]["phase"], "expert")
+        self.assertEqual([task["assigneeAgentId"] for task in self.native.created], ["expert", "expert"])
+        self.assertEqual(self.native.slot()["active"]["steps"][0]["taskId"], "step-1")
+
+    def test_lost_dispatch_ack_does_not_block_other_active_job_or_duplicate_claim(self):
+        self.actionable()
+        second = copy.deepcopy(self.github.pr)
+        second["number"] = 2
+        self.github.open_pr_refs = lambda author: [("owner/repo", 1), ("owner/repo", 2)]
+        self.github.read_pr = lambda repo, number: copy.deepcopy(self.github.pr if number == 1 else second)
+
+        def snapshot(repo, number, *args, **kwargs):
+            evidence = copy.deepcopy(self.github.evidence)
+            evidence["pr"] = copy.deepcopy(self.github.pr if number == 1 else second)
+            return evidence
+
+        self.github.snapshot = snapshot
+        self.workflow().poll()
+        self.native.finish()
+        for number in (1, 2):
+            self.native.actor("step-" + str(number), "expert", "run-expert-" + str(number))
+            self.workflow().record_result(
+                {"outcome": "plan", "writer": "builder", "instructions": "Fix", "material": False})
+            self.native.finish()
+        self.native.actor("tick-2", "routine", "run-tick-2")
+        self.native.lose_create = True
+        result = self.workflow().poll()
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual([task["assigneeAgentId"] for task in self.native.created],
+                         ["expert", "expert", "builder", "builder"])
+        self.native.finish()
+        self.native.actor("tick-3", "routine", "run-tick-3")
+        self.workflow().poll()
+        self.assertEqual(len(self.native.created), 4)
+        self.assertEqual(self.native.slot()["active"]["steps"][-1]["taskId"], "step-3")
 
     def test_obsolete_capture_does_not_start_expert_when_ci_turns_green(self):
         self.github.evidence.update(failed=["build"], pending=False)

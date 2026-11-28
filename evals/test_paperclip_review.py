@@ -901,6 +901,11 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("submission_unknown", plan["instructions"])
 
 class ReviewTest(unittest.TestCase):
+    def test_malformed_bracketed_host_is_rejected_as_review_error(self):
+        from bootstrap.paperclip_review import repository_from_search_item
+        with self.assertRaises(ReviewError):
+            repository_from_search_item({"number": 12, "html_url": "https://[bad/owner/repo/pull/12"})
+
     def test_provider_locator_uses_only_known_provider_paths(self):
         from bootstrap.paperclip_review import repository_from_search_item
         self.assertEqual(repository_from_search_item({

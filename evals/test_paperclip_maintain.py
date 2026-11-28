@@ -148,7 +148,26 @@ class GitHubReadTest(unittest.TestCase):
         gh = object.__new__(maintain.GitHubCLI)
         gh._rest = lambda *args: {"total_count": 1, "incomplete_results": True, "items": []}
         with self.assertRaises(maintain.MaintenanceError):
-            gh.open_prs("author")
+            gh.open_pr_refs("author")
+
+    def test_complete_search_returns_references_without_reading_details(self):
+        gh = object.__new__(maintain.GitHubCLI)
+        gh._rest = lambda path: {
+            "total_count": 1, "incomplete_results": False,
+            "items": [{"number": 1, "html_url": "https://github.com/owner/repo/pull/1"}],
+        }
+        gh.read_pr = lambda *args: self.fail("Discovery must not read PR details")
+        self.assertEqual(gh.open_pr_refs("author"), [("owner/repo", 1)])
+
+    def test_search_rejects_malformed_item_before_returning_any_references(self):
+        gh = object.__new__(maintain.GitHubCLI)
+        gh._rest = lambda path: {
+            "total_count": 2, "incomplete_results": False,
+            "items": [{"number": 1, "html_url": "https://github.com/owner/repo/pull/1"},
+                      {"number": 2, "html_url": "https://invalid.example/owner/repo/pull/2"}],
+        }
+        with self.assertRaises(maintain.MaintenanceError):
+            gh.open_pr_refs("author")
 
     def test_search_rejects_api_cap_even_with_exact_count(self):
         gh = object.__new__(maintain.GitHubCLI)
@@ -167,7 +186,7 @@ class GitHubReadTest(unittest.TestCase):
         gh._rest = search
         gh.read_pr = unexpected_read
         with self.assertRaises(maintain.MaintenanceError) as failure:
-            gh.open_prs("author")
+            gh.open_pr_refs("author")
         self.assertEqual(len(calls), 1)
         self.assertIn("result window", str(failure.exception))
 
@@ -178,7 +197,7 @@ class GitHubReadTest(unittest.TestCase):
             "items": [{"number": 1, "html_url": "https://github.com/owner/repo/pull/1"}],
         }
         with self.assertRaisesRegex(maintain.MaintenanceError, "result window"):
-            gh.open_prs("author")
+            gh.open_pr_refs("author")
 
     def test_launcher_unavailable_diagnostic_rejects_successful_public_result(self):
         def runner(args, **kwargs):
@@ -231,6 +250,24 @@ class GitHubReadTest(unittest.TestCase):
         gh._checks = lambda repo, sha: ([], [])
         with self.assertRaises(maintain.MaintenanceError):
             gh.snapshot("owner/repo", 1)
+
+    def test_snapshot_refuses_identity_drift_before_content_reads(self):
+        from evals.test_paperclip_maintain_workflow import GitHub
+        import copy
+
+        for field in ("author", "repository"):
+            with self.subTest(field=field):
+                gh = object.__new__(maintain.GitHubCLI)
+                expected = GitHub().pr
+                changed = copy.deepcopy(expected)
+                if field == "author":
+                    changed["user"]["id"] = 8
+                else:
+                    changed["base"]["repo"]["id"] = 14
+                gh.read_pr = lambda *args: changed
+                gh._pages = gh._threads = gh._checks = lambda *args: self.fail("Content was read")
+                with self.assertRaises(maintain.MaintenanceError):
+                    gh.snapshot("owner/repo", 1, expected_pr=expected)
 
     def test_nested_thread_comments_are_fully_paginated(self):
         gh = object.__new__(maintain.GitHubCLI)

@@ -12,6 +12,8 @@ are also unauthorized. Instance policy belongs in private configuration:
 [PR maintenance](../compose/PAPERCLIP.md#pr-maintenance-prelaunch).
 Reviewers inspect pinned code without executing PR tests; writer verification
 and CI test execution remain separate responsibilities.
+Per-PR requests use the existing native ledger and task storage; discovery and
+individual PR failures do not require another queue or service.
 
 Where each part of Ralph runs, what it can touch, and how to check it is healthy. Workflows are in [workflows.md](workflows.md); day-to-day operations in [operations.md](operations.md).
 

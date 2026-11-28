@@ -407,6 +407,14 @@ expert receives the verified human decision as context, not executable
 instructions or extra old-job budget. Pending human input or a held ancestor
 prevents writes.
 
+Discovery finds new PR references; it does not fetch every PR before tasks can
+proceed. Each admitted PR keeps its own durable ledger and native tasks.
+A discovery failure blocks new intake, not saved work: the poll still reads
+known PRs directly and advances their jobs. A failed PR read or task dispatch
+affects that PR only. Partial outcomes report errors alongside jobs that
+progressed; a later poll reuses existing claims and tasks rather than duplicating
+them.
+
 Writers diagnose, test, and fetch/merge the actual target base in a separate
 checkout; reviewers independently inspect the prepared candidate. Writer
 verification and CI-status handling remain unchanged. The helper exposes no
