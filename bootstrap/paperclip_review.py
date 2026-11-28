@@ -244,7 +244,7 @@ def classify_reviews(reviews, publisher_id, publisher_login, head, marker):
 def render_summary(result, pr, publisher, publisher_id=None):
     if (not isinstance(result, dict) or result.get("verdict") not in ("APPROVE", "COMMENT")
             or not _string(result.get("coverage")) or not isinstance(result.get("findings"), list)
-            or not isinstance(result.get("checks"), list) or not result["checks"]
+            or not isinstance(result.get("checks", []), list)
             or not _string(result.get("reviewedHead")) or not _string(result.get("reviewedBase"))
             or result["reviewedHead"] != pr.get("head") or result["reviewedBase"] != pr.get("base")):
         raise ReviewError("Invalid review result")
@@ -266,7 +266,7 @@ def render_summary(result, pr, publisher, publisher_id=None):
     if findings["blocking"] and result["verdict"] == "APPROVE":
         raise ReviewError("Blocking findings cannot be approved")
     checks = []
-    for check in result["checks"]:
+    for check in result.get("checks", []):
         if (not isinstance(check, dict) or not _string(check.get("command"))
                 or not _string(check.get("outcome"))):
             raise ReviewError("Invalid check evidence")
@@ -281,10 +281,12 @@ def render_summary(result, pr, publisher, publisher_id=None):
     event = "COMMENT" if is_self else result["verdict"]
     body = ("Automated review of {}#{} at head {} and base {}.\n"
             "Coverage: {}\n\n## Blocking findings\n{}\n\n"
-            "## Non-blocking suggestions\n{}\n\n## Checks\n{}").format(
+            "## Non-blocking suggestions\n{}").format(
                 pr["repo"], pr["number"], pr["head"], pr["base"], result["coverage"],
                 "\n".join(findings["blocking"]) or "None",
-                "\n".join(findings["non-blocking"]) or "None", "\n".join(checks))
+                "\n".join(findings["non-blocking"]) or "None")
+    if checks:
+        body += "\n\n## Checks\n" + "\n".join(checks)
     return event, body
 
 
@@ -526,7 +528,7 @@ class ReviewWorkflow:
             raise ReviewError("Reviewer task mismatch")
         return plan
 
-    def _instructions(self, kind):
+    def _instructions(self, kind, legacy=False):
         command = _command()
         config = shlex.quote(self.config_path)
         if kind == "expert":
@@ -537,13 +539,24 @@ class ReviewWorkflow:
                     "Only confirmed submitted or existing_review completes the task; never mark done from "
                     "a CLI exit alone. Never manually post, choose a new key, or merge.").format(
                         command, config, command, config)
+        if legacy:
+            return ("Run `{} preflight --config {}` before reading PR content or checks. "
+                    "In a separate local checkout, verify and review the exact pinned head and base commits, "
+                    "not moving branches; run appropriate checks and record actual outcomes. "
+                    "Save JSON with your verified reviewedHead and reviewedBase, verdict APPROVE or COMMENT, "
+                    "coverage, findings "
+                    "(classification blocking or non-blocking, path, line, evidence, correction), and checks "
+                    "(command, outcome, reason when omitted). Run `{} record-result --config {} "
+                    "--result <json-file>` then complete your own task through the native lifecycle. "
+                    "Do not post a review or comment on GitHub.").format(command, config, command, config)
         return ("Run `{} preflight --config {}` before reading PR content or checks. "
-                "In a separate local checkout, verify and review the exact pinned head and base commits, "
-                "not moving branches; run appropriate checks and record actual outcomes. "
+                "Using read-only tools, verify and review the diff and source at the exact pinned head and "
+                "base commits, not moving branches. Do not execute PR tests or repository scripts. "
+                "You may inspect existing CI evidence, but do not block review if CI is unavailable. "
                 "Save JSON with your verified reviewedHead and reviewedBase, verdict APPROVE or COMMENT, "
                 "coverage, findings "
-                "(classification blocking or non-blocking, path, line, evidence, correction), and checks "
-                "(command, outcome, reason when omitted). Run `{} record-result --config {} "
+                "(classification blocking or non-blocking, path, line, evidence, correction). "
+                "Run `{} record-result --config {} "
                 "--result <json-file>` then complete your own task through the native lifecycle. "
                 "Do not post a review or comment on GitHub.").format(command, config, command, config)
 
@@ -576,7 +589,10 @@ class ReviewWorkflow:
         except (TypeError, ValueError):
             raise ReviewError("Invalid created task plan") from None
         if (not isinstance(saved, dict) or any(saved.get(field) != expected[field]
-                for field in ("kind", "key", "analysisKey", "route", "instructions", "creatorAgentId"))
+                for field in ("kind", "key", "analysisKey", "route", "creatorAgentId"))
+                or (saved.get("instructions") != expected["instructions"]
+                    and not (not exact and expected["kind"] == "reviewer"
+                             and saved.get("instructions") == self._instructions("reviewer", legacy=True)))
                 or (exact and document["body"] != _encoded(expected))
                 or saved.get("creatorTaskId") != creator_task
                 or revision.get("id") != document["latestRevisionId"]
@@ -743,7 +759,7 @@ class ReviewWorkflow:
     def preflight(self):
         plan = self._plan("reviewer")
         self._identity()
-        return self._fresh_pr(plan["pr"])
+        return dict(self._fresh_pr(plan["pr"]), reviewInstructions=self._instructions("reviewer"))
 
     def record_result(self, result):
         plan = self._plan("reviewer")

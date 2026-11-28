@@ -21,6 +21,8 @@ See [as-built behavior and gates](../compose/PAPERCLIP.md#pr-maintenance-prelaun
 The writer diagnoses and tests in a separate checkout, merges the actual base,
 and records a prepared result. Material changes require review of the exact
 attached commit/tree/base before checked push, replies and thread resolution.
+The independent reviewer inspects that candidate without executing PR tests or
+supplying passed-check evidence; the writer and CI retain those responsibilities.
 One clarification and one review correction are allowed. A blocker closes write
 admission and asks one human-only native question; the answer settles the old
 job, never executes its text or resumes its budget. Unknown writes require
@@ -30,11 +32,13 @@ No merge, rebase or force-push is permitted.
 ## Native assigned PR review (prelaunch)
 
 The [approved design](https://github.com/Zhachory1/docs/pull/39) targets native
-routine discovery, expert/reviewer delegation and trusted local checks.
+routine discovery, expert/reviewer delegation and pinned code review.
 The current helpers dispatch native expert/reviewer tasks, validate the
 completed result and submit one classified APPROVE/COMMENT summary through
-the existing gateway. Author policy gates contents/checks; exact head/base
+the existing gateway. Author policy gates content access; exact head/base
 and eligibility are checked again before a unique send reservation.
+Reviewers do not execute PR tests or repository scripts. CI owns PR test results;
+existing CI evidence is optional review context, not a review admission gate.
 The Director replaced pending/inline reviews with one submitted summary.
 Routine wiring remains paused and unqualified; see the
 [current status](../compose/PAPERCLIP.md#assigned-pr-reviews-prelaunch).

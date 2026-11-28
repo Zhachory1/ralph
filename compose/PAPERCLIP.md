@@ -294,22 +294,27 @@ variables. Do not substitute board credentials or the operator's `gh` identity.
 | --- | --- | --- |
 | `discover` | Native routine's coordinator | Filter assigned open/non-draft PRs by author/repository policy; dispatch keyed standalone expert tasks. |
 | `delegate` | Expert task | Create an independent reviewer child with a self-contained plan and a native dependency. |
-| `preflight` | Reviewer task | Revalidate pinned metadata and policy before reading contents or executing local checks. |
+| `preflight` | Reviewer task | Revalidate pinned metadata and policy before reading contents. |
 | `record-result --result <json-file>` | Reviewer task | Save its structured result in its own `review-result` document. The reviewer then completes its native task. |
 | `publish` | Resumed expert task | Validate completed reviewer provenance and submit one APPROVE/COMMENT summary, or report a non-completion state. |
 
 The result file contains verified `reviewedHead`, `reviewedBase`, `verdict`,
-`coverage`, `findings` and `checks`. The reviewer must check the pinned head and
+`coverage` and `findings`. The reviewer must inspect the pinned head and
 base rather than a moving branch; the helper rejects mismatched declarations.
 Findings use `classification` (`blocking` or `non-blocking`), repository-relative
-`path`, positive `line`, `evidence` and `correction`. Checks contain `command`
-and `outcome`; omitted checks also need a `reason`. These strings are evidence,
-not shell commands for the helper to execute.
+`path`, positive `line`, `evidence` and `correction`. Existing results may include
+optional `checks` evidence (`command`, `outcome`, and a `reason` for a skipped
+check); it is not required to record or publish a review.
 
-Checks run through the normal reviewer tools in a separate local checkout with
-the OS user's access. Author filtering is a trust decision, not isolation.
+Reviewers inspect the pinned diff and source; a local checkout is not required.
+They do not execute PR tests or repository scripts. Authors and CI own test
+execution. Reviewers may read existing CI results, but unavailable CI evidence
+does not block a review.
+Preflight supplies the current reviewer instructions for already queued tasks,
+without rewriting their saved plans or requiring another task.
+Author filtering is a trust decision, not isolation.
 Review summaries include separate Blocking findings, Non-blocking suggestions
-and Checks sections, plus file/line references and reviewed head/base.
+and optional Checks sections, plus file/line references and reviewed head/base.
 
 Publication uses native `pull_request_review_write`, `method: create`, with an
 explicit APPROVE/COMMENT event, commit SHA and marked summary. It never creates
@@ -380,7 +385,7 @@ round-trip and real GitHub writes.
 | `poll` | Code-only GitHub intake and bounded advancement; no recurring success reports. |
 | `preflight` | Recheck native actor/run/task and return pinned job evidence. |
 | `record-result --result <json-file>` | Validate and save the current agent's structured result; preparation/review also uses `--workspace <checkout>`. |
-| `prepare-review --workspace <checkout>` | Verify the material bundle; check out its returned candidate commit before running checks and recording review. |
+| `prepare-review --workspace <checkout>` | Verify the material bundle; inspect its returned candidate commit before recording review. |
 | `push`, `reply --source <version> --body <text>`, `resolve --source <version>` | Perform only checked, intent-recorded effects and read them back. |
 | `finish` | Push the admitted fix, reply to verified fixed feedback, resolve verified threads, and settle the run. |
 
@@ -390,8 +395,9 @@ may return one `clarify` with a `question`; the expert returns an `answer` with
 `instructions`. Preparation returns `prepared` with `commit`, or `existing`
 without a new commit, plus `material`, `fixed` feedback versions and `checks`
 (`command`/`outcome`). Optional `responses` maps fixed versions to relevant reply
-text. Review returns `approve` or `changes` with checks and correction
-instructions (at most one correction). Every result has an `outcome` field.
+text. Review returns `approve` or `changes`, with correction instructions for
+`changes` (at most one correction). Reviewers do not run PR tests or supply
+passed-check evidence. Every result has an `outcome` field.
 Material changes require independent approval of the exact prepared
 commit/tree/base and result revision, from a clean reviewer checkout at that
 commit. `block` must name `reason` and the exact human `unblock` action.
@@ -401,8 +407,10 @@ expert receives the verified human decision as context, not executable
 instructions or extra old-job budget. Pending human input or a held ancestor
 prevents writes.
 
-Agents diagnose, test, and fetch/merge the actual target base in a separate
-checkout; the helper exposes no arbitrary-command runner. No merge, rebase,
+Writers diagnose, test, and fetch/merge the actual target base in a separate
+checkout; reviewers independently inspect the prepared candidate. Writer
+verification and CI-status handling remain unchanged. The helper exposes no
+arbitrary-command runner. No merge, rebase,
 force-push or permission bypass is allowed. Repository permissions remain the
 real trust boundary; this is not a full-shell sandbox. On errors or unknown
 write outcomes, preserve intent and reconcile by readback—never reset a key or

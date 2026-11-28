@@ -193,6 +193,38 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(self.workflow(expert, "expert", "restart-run").publish()["status"], "submitted")
         self.assertEqual(len([call for call in self.client.calls if call[0] == "pull_request_review_write"]), 1)
 
+    def test_review_without_checks_records_and_publishes_without_checks_section(self):
+        for evidence in ({}, {"checks": []}):
+            with self.subTest(evidence=evidence):
+                self.setUp()
+                expert = self.workflow("tick", "routine", "tick-run").discover()[0]
+                self.client.runs["tick-run"]["status"] = "succeeded"
+                review = self.workflow(expert, "expert", "delegate-run").delegate()
+                self.client.runs["delegate-run"]["status"] = "succeeded"
+                reviewer = self.workflow(review, "reviewer", "review-run")
+                reviewer.record_result(dict(
+                    {"verdict": "APPROVE", "coverage": "diff", "reviewedHead": "h",
+                     "reviewedBase": "b", "findings": []}, **evidence))
+                self.client.tasks[review]["status"] = "done"
+                self.client.runs["review-run"]["status"] = "succeeded"
+                self.assertEqual(self.workflow(expert, "expert", "publish-run").publish()["status"], "submitted")
+                self.assertNotIn("## Checks", self.client.reviews[0]["body"])
+
+    def test_legacy_checks_render_exactly_as_before(self):
+        from bootstrap.paperclip_review import render_summary
+        pr = {"repo": "o/r", "number": 7, "head": "h", "base": "b", "author": "author"}
+        result = {"verdict": "COMMENT", "coverage": "diff", "reviewedHead": "h", "reviewedBase": "b",
+                  "findings": [], "checks": [{"command": "test", "outcome": "passed"},
+                                             {"command": "lint", "outcome": "not run", "reason": "offline"}]}
+        self.assertEqual(render_summary(result, pr, "publisher")[1],
+                         "Automated review of o/r#7 at head h and base b.\n"
+                         "Coverage: diff\n\n## Blocking findings\nNone\n\n"
+                         "## Non-blocking suggestions\nNone\n\n## Checks\n"
+                         "- `test`: passed\n- `lint`: not run: offline")
+        for checks in (None, "invalid", [{}]):
+            with self.subTest(checks=checks), self.assertRaises(ReviewError):
+                render_summary(dict(result, checks=checks), pr, "publisher")
+
     def test_lost_post_reconciles_remote_and_native_audit_without_resend(self):
         expert = self.prepared()
         self.client.lose_post = True
@@ -364,6 +396,11 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("reviewedBase", plan["instructions"])
         self.assertIn("GitHub", plan["instructions"])
         self.assertIn("not moving branches", plan["instructions"])
+        self.assertIn("read-only tools", plan["instructions"])
+        self.assertNotIn("checkout", plan["instructions"])
+        self.assertIn("Do not execute PR tests or repository scripts", plan["instructions"])
+        self.assertIn("CI", plan["instructions"])
+        self.assertIn("unavailable", plan["instructions"])
         result = {"verdict": "COMMENT", "coverage": "diff", "findings": [],
                   "checks": [{"command": "test", "outcome": "passed"}]}
         for pins in ({}, {"reviewedHead": "wrong", "reviewedBase": "b"},
@@ -595,6 +632,48 @@ class WorkflowTest(unittest.TestCase):
         self.client.tasks[expert]["blockedByIssueIds"] = ["other"]
         review = self.workflow(expert, "expert", "delegate-run").delegate()
         self.assertEqual(self.client.tasks[expert]["blockedByIssueIds"], ["other", review])
+
+    def test_reserved_legacy_reviewer_is_reused_with_current_preflight_instructions(self):
+        from bootstrap.paperclip_review import _command
+        expert = self.workflow("tick", "routine", "tick-run").discover()[0]
+        worker = self.workflow(expert, "expert", "delegate-run")
+        command, config = _command(), shlex.quote(worker.config_path)
+        legacy = ("Run `{} preflight --config {}` before reading PR content or checks. "
+                  "In a separate local checkout, verify and review the exact pinned head and base commits, "
+                  "not moving branches; run appropriate checks and record actual outcomes. "
+                  "Save JSON with your verified reviewedHead and reviewedBase, verdict APPROVE or COMMENT, "
+                  "coverage, findings "
+                  "(classification blocking or non-blocking, path, line, evidence, correction), and checks "
+                  "(command, outcome, reason when omitted). Run `{} record-result --config {} "
+                  "--result <json-file>` then complete your own task through the native lifecycle. "
+                  "Do not post a review or comment on GitHub.").format(command, config, command, config)
+        with patch.object(worker, "_instructions", return_value=legacy), patch.object(
+                self.client, "update_issue", side_effect=ProtocolError("dependency write failed")):
+            with self.assertRaises(ProtocolError):
+                worker.delegate()
+        review = next(task for task in self.client.tasks if self.client.tasks[task].get("parentId") == expert)
+        original = self.client.documents[review, "plan"]["body"]
+        saved = json.loads(original)
+        self.assertEqual(saved["instructions"], legacy)
+        expected = worker._brief("reviewer", saved["pr"], saved["route"])
+        with self.assertRaises(ReviewError):
+            worker._verify_task_plan(review, expected, expert, exact=True)
+        saved["instructions"] = legacy + " modified"
+        self.client.documents[review, "plan"]["body"] = json.dumps(saved)
+        with self.assertRaises(ReviewError):
+            worker.delegate()
+        self.client.documents[review, "plan"]["body"] = original
+        count = len(self.client.tasks)
+        self.assertEqual(worker.delegate(), review)
+        self.assertEqual(len(self.client.tasks), count)
+        self.assertEqual(self.client.tasks[expert]["blockedByIssueIds"], [review])
+        preflight = self.workflow(review, "reviewer", "review-run").preflight()
+        self.assertEqual((preflight["head"], preflight["base"]), ("h", "b"))
+        self.assertIn("read-only tools", preflight["reviewInstructions"])
+        self.assertIn("Do not execute PR tests or repository scripts", preflight["reviewInstructions"])
+        self.assertIn("CI", preflight["reviewInstructions"])
+        self.assertIn("unavailable", preflight["reviewInstructions"])
+        self.assertEqual(self.client.documents[review, "plan"]["body"], original)
 
     def test_delegate_preserves_expanded_blocker_relations(self):
         expert = self.workflow("tick", "routine", "tick-run").discover()[0]

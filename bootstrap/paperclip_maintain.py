@@ -1110,7 +1110,7 @@ class MaintenanceWorkflow:
         if os.path.realpath(workspace) == os.path.realpath(prepared["prepared"]["workspace"]):
             raise MaintenanceError("Review must use the reviewer's own workspace")
         checked = self._git().verify_bundle(workspace, binary, prepared["prepared"])
-        return {"status": "ready", "prepared": checked, "checksRequired": True}
+        return {"status": "ready", "prepared": checked, "checksRequired": False}
 
     def record_result(self, result, workspace=None):
         if not isinstance(result, dict):
@@ -1159,8 +1159,7 @@ class MaintenanceWorkflow:
                 inspected = self._git().inspect(
                     workspace or result.get("workspace", ""), inputs["pr"], checked["prepared"]["commit"])
                 if inspected["tree"] != checked["prepared"]["tree"]:
-                    raise MaintenanceError("Review checks must run on the exact prepared checkout")
-                self._checks(result.get("checks"))
+                    raise MaintenanceError("Review must use the exact prepared checkout")
                 if outcome == "changes" and not _string(result.get("instructions")):
                     valid = False
                 result = dict(result, reviewed=checked["prepared"], preparedRef=dict(job["preparedRef"]))

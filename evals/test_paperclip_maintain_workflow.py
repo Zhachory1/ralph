@@ -388,16 +388,54 @@ class WorkflowTest(unittest.TestCase):
         self.workflow().poll()
         self.native.finish()
         self.native.actor("step-3", "reviewer", "run-reviewer")
-        self.workflow().prepare_review("/virtual/reviewer")
+        ready = self.workflow().prepare_review("/virtual/reviewer")
+        self.assertFalse(ready["checksRequired"])
         self.workflow().record_result(
-            {"outcome": "approve", "workspace": "/virtual/reviewer",
-             "checks": [{"command": "inspect", "outcome": "passed"}]})
+            {"outcome": "approve", "workspace": "/virtual/reviewer"})
         self.assertIn("verify", self.git.calls)
         self.native.finish()
         self.native.actor("tick-4", "routine", "run-tick-4")
         self.workflow().poll()
         self.assertEqual(self.native.created[-1]["assigneeAgentId"], "builder")
         self.assertEqual(self.native.slot()["active"]["phase"], "effects")
+        self.native.finish()
+        self.native.actor("step-4", "builder", "run-publisher")
+        self.workflow().finish()
+        self.assertEqual(self.git.calls.count("push"), 1)
+
+    def test_reviewer_changes_without_passed_checks_enter_repair(self):
+        for evidence in ({}, {"checks": []}, {"checks": [{"command": "ci", "outcome": "failed"}]}):
+            with self.subTest(evidence=evidence):
+                self.setUp()
+                self.start_writer()
+                self.prepared()
+                self.native.finish()
+                self.native.actor("tick-3", "routine", "run-tick-3")
+                self.workflow().poll()
+                self.native.finish()
+                self.native.actor("step-3", "reviewer", "run-reviewer")
+                with self.assertRaises(maintain.MaintenanceError):
+                    self.workflow().record_result(dict(
+                        {"outcome": "changes", "workspace": "/virtual/reviewer"}, **evidence))
+                self.workflow().record_result(dict(
+                    {"outcome": "changes", "workspace": "/virtual/reviewer", "instructions": "Fix"}, **evidence))
+                self.native.finish()
+                self.native.actor("tick-4", "routine", "run-tick-4")
+                self.workflow().poll()
+                self.assertEqual(self.native.slot()["active"]["phase"], "writer")
+                self.assertEqual(self.native.created[-1]["assigneeAgentId"], "builder")
+                self.assertEqual(self.native.slot()["active"]["steps"][-1]["kind"], "repair")
+
+    def test_writer_preparation_still_requires_passed_checks(self):
+        for evidence in ({}, {"checks": []}, {"checks": [{"command": "test", "outcome": "failed"}]}):
+            with self.subTest(evidence=evidence):
+                self.setUp()
+                self.start_writer()
+                with self.assertRaises(maintain.MaintenanceError):
+                    self.workflow().record_result(dict(
+                        {"outcome": "prepared", "workspace": "/virtual/writer", "commit": "candidate",
+                         "material": True, "fixed": ["comment-v1"]}, **evidence))
+                self.assertNotIn("bundle", self.git.calls)
 
     def test_nonmaterial_preparation_does_not_start_a_reviewer(self):
         self.start_writer(material=False)

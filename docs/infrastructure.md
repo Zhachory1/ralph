@@ -10,6 +10,8 @@ paused pending live actor/gateway qualification; maintenance setup and launch
 are also unauthorized. Instance policy belongs in private configuration:
 [assigned reviews](../compose/PAPERCLIP.md#assigned-pr-reviews-prelaunch) and
 [PR maintenance](../compose/PAPERCLIP.md#pr-maintenance-prelaunch).
+Reviewers inspect pinned code without executing PR tests; writer verification
+and CI test execution remain separate responsibilities.
 
 Where each part of Ralph runs, what it can touch, and how to check it is healthy. Workflows are in [workflows.md](workflows.md); day-to-day operations in [operations.md](operations.md).
 
