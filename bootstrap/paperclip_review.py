@@ -242,10 +242,10 @@ def classify_reviews(reviews, publisher_id, publisher_login, head, marker):
     return found[0] if found else None
 
 
-def render_summary(result, pr, publisher, publisher_id=None):
+def render_summary(result, pr, publisher, publisher_id=None, *, legacy_checks=False):
     if (not isinstance(result, dict) or result.get("verdict") not in ("APPROVE", "COMMENT")
             or not _string(result.get("coverage")) or not isinstance(result.get("findings"), list)
-            or not isinstance(result.get("checks", []), list)
+            or (legacy_checks and not isinstance(result.get("checks", []), list))
             or not _string(result.get("reviewedHead")) or not _string(result.get("reviewedBase"))
             or result["reviewedHead"] != pr.get("head") or result["reviewedBase"] != pr.get("base")):
         raise ReviewError("Invalid review result")
@@ -267,7 +267,7 @@ def render_summary(result, pr, publisher, publisher_id=None):
     if findings["blocking"] and result["verdict"] == "APPROVE":
         raise ReviewError("Blocking findings cannot be approved")
     checks = []
-    for check in result.get("checks", []):
+    for check in (result.get("checks", []) if legacy_checks else ()):
         if (not isinstance(check, dict) or not _string(check.get("command"))
                 or not _string(check.get("outcome"))):
             raise ReviewError("Invalid check evidence")
@@ -822,9 +822,9 @@ class ReviewWorkflow:
         return classify_reviews(reviews, self.config["publisherAccountId"],
                                 self.config["publisherLogin"], pr["head"], marker)
 
-    def _intent(self, plan, result, revision):
+    def _intent(self, plan, result, revision, *, legacy_checks=False):
         event, summary = render_summary(result, plan["pr"], self.config["publisherLogin"],
-                                        self.config["publisherAccountId"])
+                                        self.config["publisherAccountId"], legacy_checks=legacy_checks)
         owner, repo = plan["pr"]["repo"].split("/")
         payload = {"method": "create", "owner": owner, "repo": repo, "pullNumber": plan["pr"]["number"],
                    "commitID": plan["pr"]["head"], "event": event, "body": summary}
@@ -971,7 +971,14 @@ class ReviewWorkflow:
             return {"status": "pending"}
         current_intent = self._intent(plan, *result)
         if intent is not None:
-            if (intent["resultRevisionId"] != result[1] or intent["payload"] != current_intent["payload"]
+            if intent["resultRevisionId"] != result[1]:
+                return {"status": "submission_unknown"}
+            if intent["payload"] != current_intent["payload"]:
+                try:
+                    current_intent = self._intent(plan, *result, legacy_checks=True)
+                except ReviewError:
+                    return {"status": "submission_unknown"}
+            if (intent["payload"] != current_intent["payload"]
                     or intent["payloadHash"] != current_intent["payloadHash"]
                     or intent["marker"] != current_intent["marker"]):
                 return {"status": "submission_unknown"}

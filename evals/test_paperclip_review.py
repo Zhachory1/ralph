@@ -362,20 +362,56 @@ class WorkflowTest(unittest.TestCase):
                 self.assertEqual(self.workflow(expert, "expert", "publish-run").publish()["status"], "submitted")
                 self.assertNotIn("## Checks", self.client.reviews[0]["body"])
 
-    def test_legacy_checks_render_exactly_as_before(self):
+    def test_legacy_checks_are_omitted_from_review_output(self):
         from bootstrap.paperclip_review import render_summary
         pr = {"repo": "o/r", "number": 7, "head": "h", "base": "b", "author": "author"}
         result = {"verdict": "COMMENT", "coverage": "diff", "reviewedHead": "h", "reviewedBase": "b",
                   "findings": [], "checks": [{"command": "test", "outcome": "passed"},
                                              {"command": "lint", "outcome": "not run", "reason": "offline"}]}
-        self.assertEqual(render_summary(result, pr, "publisher")[1],
-                         "Automated review of o/r#7 at head h and base b.\n"
-                         "Coverage: diff\n\n## Blocking findings\nNone\n\n"
-                         "## Non-blocking suggestions\nNone\n\n## Checks\n"
-                         "- `test`: passed\n- `lint`: not run: offline")
-        for checks in (None, "invalid", [{}]):
-            with self.subTest(checks=checks), self.assertRaises(ReviewError):
-                render_summary(dict(result, checks=checks), pr, "publisher")
+        expected = ("Automated review of o/r#7 at head h and base b.\n"
+                    "Coverage: diff\n\n## Blocking findings\nNone\n\n"
+                    "## Non-blocking suggestions\nNone")
+        for checks in (result["checks"], [], None, "ignored", [{}]):
+            with self.subTest(checks=checks):
+                self.assertEqual(render_summary(dict(result, checks=checks), pr, "publisher")[1], expected)
+
+    def test_reserved_old_format_review_keeps_original_payload_on_resume(self):
+        from bootstrap.paperclip_review import render_summary
+        expert = self.prepared()
+        self.client.lose_reservation = True
+
+        def old_summary(*args, **kwargs):
+            event, body = render_summary(*args, **kwargs)
+            if "\n\n## Checks\n" not in body:
+                body += "\n\n## Checks\n- `test`: passed"
+            return event, body
+
+        with patch("bootstrap.paperclip_review.render_summary", side_effect=old_summary):
+            self.assertEqual(self.workflow(expert, "expert", "first-run").publish()["status"],
+                             "submission_unknown")
+        saved = next(doc for (task, key), doc in self.client.documents.items() if key.startswith("send-"))
+        original = saved.copy()
+        self.assertEqual(self.workflow(expert, "expert", "second-run").publish()["status"], "submitted")
+        self.assertEqual(saved, original)
+        self.assertEqual(len(self.client.invocations), 1)
+        self.assertEqual(self.client.reviews[0]["body"], json.loads(original["body"])["payload"]["body"])
+
+    def test_reserved_review_with_nullable_check_metadata_reports_unknown_on_changed_result(self):
+        for new_revision in (False, True):
+            with self.subTest(new_revision=new_revision):
+                self.setUp()
+                expert = self.prepared()
+                self.client.lose_reservation = True
+                self.workflow(expert, "expert", "first-run").publish()
+                doc = next(doc for (task, key), doc in self.client.documents.items() if key == "review-result")
+                result = json.loads(doc["body"])
+                result["result"].update(coverage="changed", checks=None)
+                doc["body"] = json.dumps(result)
+                if new_revision:
+                    doc["latestRevisionId"] += "-changed"
+                self.assertEqual(self.workflow(expert, "expert", "second-run").publish()["status"],
+                                 "submission_unknown")
+                self.assertEqual(self.client.invocations, [])
 
     def test_lost_post_reports_existing_remote_without_inventing_receipt(self):
         expert = self.prepared()
@@ -1069,9 +1105,9 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(event, "COMMENT")
         self.assertIn("Blocking findings", body)
         self.assertIn("Non-blocking suggestions", body)
-        self.assertIn("Checks", body)
+        self.assertNotIn("## Checks", body)
         self.assertIn("src/a.py:4", body)
-        self.assertIn("python -m unittest", body)
+        self.assertNotIn("python -m unittest", body)
 
     def test_obsolete_review_history_flag_is_ignored(self):
         for value in (True, False, "obsolete"):
@@ -1173,15 +1209,15 @@ class ReviewTest(unittest.TestCase):
         with self.assertRaises(ReviewError):
             classify_reviews([review], 9, "bot", "h", "marker")
 
-    def test_not_run_checks_require_reason(self):
+    def test_unused_check_metadata_does_not_gate_review_output(self):
         from bootstrap.paperclip_review import render_summary
         result = {"verdict": "COMMENT", "coverage": "diff", "findings": [], "reviewedHead": "h", "reviewedBase": "b",
                   "checks": [{"command": "test", "outcome": "not run"}]}
         pr = {"repo": "owner/repo", "number": 1, "head": "h", "base": "b", "author": "author"}
-        with self.assertRaises(ReviewError):
-            render_summary(result, pr, "publisher")
+        body = render_summary(result, pr, "publisher")[1]
+        self.assertNotIn("## Checks", body)
         result["checks"][0]["reason"] = "dependencies unavailable"
-        self.assertIn("dependencies unavailable", render_summary(result, pr, "publisher")[1])
+        self.assertEqual(render_summary(result, pr, "publisher")[1], body)
 
     def test_finding_reference_must_be_repository_relative(self):
         from bootstrap.paperclip_review import render_summary

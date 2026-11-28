@@ -302,9 +302,8 @@ The result file contains verified `reviewedHead`, `reviewedBase`, `verdict`,
 `coverage` and `findings`. The reviewer must inspect the pinned head and
 base rather than a moving branch; the helper rejects mismatched declarations.
 Findings use `classification` (`blocking` or `non-blocking`), repository-relative
-`path`, positive `line`, `evidence` and `correction`. Existing results may include
-optional `checks` evidence (`command`, `outcome`, and a `reason` for a skipped
-check); it is not required to record or publish a review.
+`path`, positive `line`, `evidence` and `correction`. Legacy `checks` metadata is
+not displayed and is not required to record or publish a review.
 
 Reviewers inspect the pinned diff and source; a local checkout is not required.
 They do not execute PR tests or repository scripts. Authors and CI own test
@@ -313,8 +312,10 @@ does not block a review.
 Preflight supplies the current reviewer instructions for already queued tasks,
 without rewriting their saved plans or requiring another task.
 Author filtering is a trust decision, not isolation.
-Review summaries include separate Blocking findings, Non-blocking suggestions
-and optional Checks sections, plus file/line references and reviewed head/base.
+Review summaries include scope, Blocking findings and Non-blocking suggestions,
+plus file/line references and reviewed head/base. They have no Checks section.
+Already reserved publication payloads and published reviews are not rewritten
+when the summary format changes.
 
 Publication uses native `pull_request_review_write`, `method: create`, with an
 explicit APPROVE/COMMENT event, commit SHA and marked summary. It never creates
