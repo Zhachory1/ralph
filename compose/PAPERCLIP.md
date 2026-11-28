@@ -327,19 +327,23 @@ Treat the JSON `status` as authoritative, not a successful process exit.
 `submitted` includes a confirmed remote review link; `existing_review` skips
 an already reviewed head. `pending` needs a native continuation.
 `submission_unknown`, `conflict` and stale submissions need reconciliation or
-operator attention, not another POST or a new key. Preserve native send intents
-and receipts across restarts; never delete them to clear a blocked operation.
+operator attention, not a manual POST or a new key. Normal `publish` can resume
+through Paperclip with the original key and payload; the native gateway owns
+write deduplication. Preserve send intents and receipts across restarts.
 
 Each coordinator execution scans and hands off; it does not wait for review
 delivery or a single key's reconciliation. Report partial failures and keep
 operator waits on separate key-specific native tasks, not children/blockers of
 the scan task. Otherwise routine coalescing would hold future ticks.
 
-The configured publishing identity and intended-agent path remain unverified.
-Qualify complete, unfiltered review history before enabling publication; MCP
-lockdown/filtering modes can make bare-array pagination incomplete. The private
-`reviewHistoryUnfiltered` flag defaults false and records that qualification,
-not proof by itself. No live calls were made to establish compatibility.
+The publisher uses the native write/replay receipt and exact GitHub
+account/head/body readback. A replay receipt alone does not prove publication.
+Administrative audit access is not a prerequisite for publishing.
+History reads retain the managed `get_reviews` pagination contract, error and
+page-cap handling, and pending-review conflicts.
+The obsolete `reviewHistoryUnfiltered` field is ignored for compatibility;
+new configuration does not need it. It neither changes history visibility nor
+proves that a review was sent.
 
 No sandbox provider, publisher plugin or spend-limit setup is required. Design
 approval does not authorize launch. A passing fixture, tool catalog or local

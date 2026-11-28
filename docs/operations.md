@@ -11,6 +11,9 @@ Do not apply or enable requests before native qualification and launch approval.
 For an uncertain send, keep its native intent and reconcile GitHub state; never
 force another POST by deleting the ledger or changing its key. Pausing the
 routine stops future intake, not accepted writes from active tasks.
+Resume publication with normal `publish` and the original native operation key.
+Paperclip deduplicates the write; the helper confirms GitHub readback using its
+native receipt, without requiring administrative audit permissions.
 Do not run PR tests as a reviewer or require test-command evidence to record a
 review. Authors and CI own execution; reviewers may read existing CI results.
 See [current status](../compose/PAPERCLIP.md#assigned-pr-reviews-prelaunch).

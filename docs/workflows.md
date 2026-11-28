@@ -43,6 +43,8 @@ the existing gateway. Author policy gates content access; exact head/base
 and eligibility are checked again before a unique send reservation.
 Reviewers do not execute PR tests or repository scripts. CI owns PR test results;
 existing CI evidence is optional review context, not a review admission gate.
+Paperclip owns write deduplication. The publisher uses its native write receipt
+and GitHub readback, not an administrative audit query, to report delivery.
 The Director replaced pending/inline reviews with one submitted summary.
 Routine wiring remains paused and unqualified; see the
 [current status](../compose/PAPERCLIP.md#assigned-pr-reviews-prelaunch).

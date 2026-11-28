@@ -271,6 +271,41 @@ class PaperclipClientTest(unittest.TestCase):
                          {"tool": "right", "parameters": {}, "idempotencyKey": "stable-key"})
         self.assertEqual(transport.calls[2][2]["X-Paperclip-Tool-Gateway-Token"], "placeholder")
 
+    def test_receipt_only_accepts_plain_text_but_read_requires_json(self):
+        session = {"sessionId": "s", "token": "placeholder", "expiresAt": "later",
+                   "toolsUrl": "/unused", "callUrl": "/unused"}
+        catalog = [{"name": "right", "connectionId": "c", "upstreamToolName": "write"}]
+        response = {"invocationId": "i", "status": "completed", "tool": "right",
+                    "result": {"content": "review submitted", "data": {
+                        "content": [{"type": "text", "text": "review submitted"}],
+                        "isError": False, "transport": "mcp_http", "spawnedLocalProcess": False}}}
+        non_text = dict(response, result={"data": {"content": [{"type": "resource"}],
+                                                  "isError": False, "transport": "mcp_http",
+                                                  "spawnedLocalProcess": False}})
+        transport = RecordingTransport([(201, session), (200, catalog), (200, response),
+                                        (200, response), (200, non_text)])
+        client = self.client(transport)
+        client.open_gateway("task", "project")
+        self.assertEqual(client.call_tool("c", "write", {}, "key", decode_result=False), ("i", None))
+        with self.assertRaises(ProtocolError):
+            client.call_tool("c", "write", {}, "other-key")
+        self.assertEqual(client.call_tool("c", "write", {}, "third-key", decode_result=False), ("i", None))
+
+    def test_receipt_only_still_rejects_invalid_native_or_provider_ack(self):
+        session = {"sessionId": "s", "token": "placeholder", "expiresAt": "later",
+                   "toolsUrl": "/unused", "callUrl": "/unused"}
+        catalog = [{"name": "right", "connectionId": "c", "upstreamToolName": "write"}]
+        for invocation, tool, error in ((None, "right", False), ("i", "wrong", False),
+                                        ("i", "right", True)):
+            with self.subTest(invocation=invocation, tool=tool, error=error):
+                response = {"invocationId": invocation, "status": "completed", "tool": tool,
+                            "result": {"data": {"isError": error, "transport": "mcp_http",
+                                                "spawnedLocalProcess": False}}}
+                client = self.client(RecordingTransport([(201, session), (200, catalog), (200, response)]))
+                client.open_gateway("task", "project")
+                with self.assertRaises(ProtocolError):
+                    client.call_tool("c", "write", {}, "key", decode_result=False)
+
     def test_gateway_failed_reopen_discards_old_session(self):
         session = {"sessionId": "s", "token": "placeholder", "expiresAt": "later",
                    "toolsUrl": "/unused", "callUrl": "/unused"}
@@ -328,18 +363,32 @@ class PaperclipClientTest(unittest.TestCase):
                 with self.assertRaises(ProtocolError):
                     client.call_tool("c", "read", {}, "key")
 
-    def test_replayed_gateway_response_is_not_confirmation(self):
+    def test_replayed_gateway_response_is_receipt_not_provider_content(self):
         transport = RecordingTransport([
             (201, {"sessionId": "s", "token": "placeholder", "expiresAt": "later",
                    "toolsUrl": "/unused", "callUrl": "/unused"}),
             (200, [{"name": "right", "connectionId": "c", "upstreamToolName": "write"}]),
-            (200, {"invocationId": "i", "status": "replayed", "tool": "right", "result": {}}),
+            (200, {"invocationId": "i", "status": "replayed", "tool": "right",
+                   "resultSummary": "redacted"}),
         ])
         client = self.client(transport)
         client.open_gateway("task", "project")
-        with self.assertRaises(ProtocolError):
-            client.call_tool("c", "write", {}, "key")
+        self.assertEqual(client.call_tool("c", "write", {}, "key"), ("i", None))
         self.assertEqual(len(transport.calls), 3)
+
+    def test_replayed_gateway_response_requires_matching_tool_and_id(self):
+        for invocation_id, tool in ((None, "right"), (" ", "right"), ("i", "wrong")):
+            with self.subTest(invocation_id=invocation_id, tool=tool):
+                transport = RecordingTransport([
+                    (201, {"sessionId": "s", "token": "placeholder", "expiresAt": "later",
+                           "toolsUrl": "/unused", "callUrl": "/unused"}),
+                    (200, [{"name": "right", "connectionId": "c", "upstreamToolName": "write"}]),
+                    (200, {"invocationId": invocation_id, "status": "replayed", "tool": tool}),
+                ])
+                client = self.client(transport)
+                client.open_gateway("task", "project")
+                with self.assertRaises(ProtocolError):
+                    client.call_tool("c", "write", {}, "key")
 
     def test_gateway_rejects_non_text_fallback_content(self):
         transport = RecordingTransport([

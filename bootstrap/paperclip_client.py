@@ -293,17 +293,19 @@ class PaperclipClient:
             raise ProtocolError("Gateway tool not uniquely configured")
         return matches[0]["name"]
 
-    def call_tool(self, connection_id, upstream_name, parameters, idempotency_key):
+    def call_tool(self, connection_id, upstream_name, parameters, idempotency_key, *, decode_result=True):
         alias = self.tool_name(connection_id, upstream_name)
         if not isinstance(parameters, dict) or not isinstance(idempotency_key, str) or not idempotency_key:
             raise ProtocolError("Invalid gateway invocation")
         result = self._request("POST", "/api/tool-gateway/tools/call", {
             "tool": alias, "parameters": parameters, "idempotencyKey": idempotency_key,
         }, gateway=True)
-        if (not isinstance(result, dict) or result.get("status") != "completed"
+        if (not isinstance(result, dict) or result.get("status") not in ("completed", "replayed")
                 or result.get("tool") != alias or not isinstance(result.get("invocationId"), str)
                 or not result["invocationId"].strip()):
             raise ProtocolError("Gateway result is unresolved")
+        if result["status"] == "replayed":
+            return result["invocationId"], None
         envelope = result.get("result")
         if not isinstance(envelope, dict) or envelope.get("error"):
             raise ProtocolError("Gateway tool returned an error")
@@ -311,6 +313,8 @@ class PaperclipClient:
         if (not isinstance(data, dict) or data.get("isError") is not False
                 or data.get("transport") != "mcp_http" or data.get("spawnedLocalProcess") is not False):
             raise ProtocolError("Invalid gateway result envelope")
+        if not decode_result:
+            return result["invocationId"], None
         blocks = data.get("content")
         if (not isinstance(blocks, list) or any(
                 not isinstance(block, dict) or block.get("type") != "text"

@@ -113,8 +113,6 @@ def validate_config(config):
     if any(not re.fullmatch(r"[A-Za-z0-9-]+", login)
            for login in config["authors"] + [config["assignmentLogin"], config["publisherLogin"]]):
         raise ReviewError("Invalid review login")
-    if type(config.get("reviewHistoryUnfiltered", False)) is not bool:
-        raise ReviewError("Invalid review configuration")
     overrides = config.get("repoOverrides", {})
     if not isinstance(overrides, dict):
         raise ReviewError("Invalid review configuration")
@@ -642,7 +640,7 @@ class ReviewWorkflow:
         self._verify_task_plan(task["id"], plan, reservation.get("ownerTaskId"))
         return reservation["taskId"]
 
-    def _ledger_body(self, key, doc, expected_agent):
+    def _ledger_body(self, key, doc, expected_agent, legacy_send=False):
         revision = self.client.get_revision(self.config["ledgerIssueId"], key, doc["latestRevisionId"])
         if (not isinstance(revision, dict) or revision.get("id") != doc["latestRevisionId"]
                 or revision.get("issueId") != self.config["ledgerIssueId"]
@@ -655,7 +653,14 @@ class ReviewWorkflow:
         try:
             data = json.loads(doc["body"], object_pairs_hook=_unique_object)
         except (ValueError, TypeError):
-            raise ReviewError("Invalid ledger document") from None
+            if not legacy_send or not isinstance(doc["body"], str):
+                raise ReviewError("Invalid ledger document") from None
+            try:
+                data = json.loads(doc["body"].replace("\n", "\\n"), object_pairs_hook=_unique_object)
+                if _encoded(data).replace("\\n", "\n") != doc["body"]:
+                    raise ValueError
+            except (ValueError, TypeError):
+                raise ReviewError("Invalid ledger document") from None
         if not isinstance(data, dict):
             raise ReviewError("Invalid ledger document")
         run = self.client.get_run(revision.get("createdByRunId"))
@@ -867,29 +872,6 @@ class ReviewWorkflow:
                 or saved["payloadHash"] != hashlib.sha256(_encoded(payload).encode()).hexdigest()):
             raise ReviewError("Send digest mismatch")
 
-    def _audit(self, intent):
-        result = self.client.get_decisions(self.config["companyId"], intent["ownerRunId"])
-        if not isinstance(result, dict) or result.get("runId") != intent["ownerRunId"]:
-            return None
-        if not isinstance(result.get("decisions"), list):
-            return None
-        alias = self.client.tool_name(self.connection, "pull_request_review_write")
-        matches = []
-        for item in result["decisions"]:
-            invocation = item.get("invocation") if isinstance(item, dict) else None
-            if (isinstance(invocation, dict)
-                    and invocation.get("companyId") == self.config["companyId"]
-                    and invocation.get("idempotencyKey") == intent["key"]
-                    and invocation.get("agentId") == intent["ownerAgentId"]
-                    and invocation.get("issueId") == intent["ownerTaskId"]
-                    and invocation.get("runId") == intent["ownerRunId"]
-                    and invocation.get("connectionId") == self.connection
-                    and invocation.get("toolName") == alias
-                    and invocation.get("status") in ("succeeded", "failed", "timed_out", "executing")
-                    and _string(invocation.get("startedAt")) and _string(invocation.get("id"))):
-                matches.append(invocation["id"])
-        return matches[0] if len(matches) == 1 else None
-
     def _receipt_review(self, intent):
         pr = intent["pr"]
         owner, repo = pr["repo"].split("/")
@@ -916,30 +898,33 @@ class ReviewWorkflow:
             raise ReviewError("Ambiguous review receipt")
         return found[0] if found else None
 
-    def _reconcile(self, intent, plan):
+    def _reconcile(self, intent, plan, invocation=None):
         unknown = {"status": "submission_unknown"}
         try:
             review = self._receipt_review(intent)
-            invocation = self._audit(intent)
-            if (not isinstance(review, dict) or not invocation
-                    or review.get("body") != intent["payload"]["body"]
-                    or review.get("state", "").upper() != (
-                        "APPROVED" if intent["payload"]["event"] == "APPROVE" else "COMMENTED")):
+            if not isinstance(review, dict):
                 return unknown
             url = "https://github.com/{}/pull/{}#pullrequestreview-{}".format(
                 intent["pr"]["repo"], intent["pr"]["number"], review["id"])
-            receipt = {"key": intent["key"], "reviewId": review["id"], "url": url,
-                       "invocationId": invocation, "payloadHash": intent["payloadHash"],
-                       "resultRevisionId": intent["resultRevisionId"],
-                       "ownerTaskId": intent["ownerTaskId"]}
             name = _document_key("receipt", intent["key"])
             try:
                 existing = self.client.get_document(self.config["ledgerIssueId"], name)
             except DocumentNotFound:
+                if not _string(invocation):
+                    return {"status": "existing_review", "url": url}
+                receipt = {"key": intent["key"], "reviewId": review["id"], "url": url,
+                           "invocationId": invocation, "payloadHash": intent["payloadHash"],
+                           "resultRevisionId": intent["resultRevisionId"],
+                           "ownerTaskId": intent["ownerTaskId"]}
                 self.client.create_document(self.config["ledgerIssueId"], name, _encoded(receipt))
             else:
                 stored = self._ledger_body(name, existing, intent["ownerAgentId"])
-                if stored != receipt:
+                receipt = {"key": intent["key"], "reviewId": review["id"], "url": url,
+                           "invocationId": stored.get("invocationId"), "payloadHash": intent["payloadHash"],
+                           "resultRevisionId": intent["resultRevisionId"],
+                           "ownerTaskId": intent["ownerTaskId"]}
+                if (not _string(stored.get("invocationId")) or stored != receipt
+                        or (invocation is not None and invocation != stored["invocationId"])):
                     return unknown
             try:
                 self._actor()
@@ -956,39 +941,60 @@ class ReviewWorkflow:
 
     def publish(self):
         plan = self._plan("expert")
-        if self.config.get("reviewHistoryUnfiltered", False) is not True:
-            raise ReviewError("Unfiltered review history is not qualified")
         ledger, name = self.config["ledgerIssueId"], _document_key("send", plan["key"])
         try:
             existing = self.client.get_document(ledger, name)
         except DocumentNotFound:
             existing = None
         if existing is not None:
-            saved = self._ledger_body(name, existing, self.context["agentId"])
             try:
+                saved = self._ledger_body(name, existing, self.context["agentId"], legacy_send=True)
                 self._validate_intent(plan, saved)
-            except (ReviewError, KeyError, TypeError):
+            except (ReviewError, ProtocolError, KeyError, TypeError):
                 return {"status": "submission_unknown"}
             revision = self.client.get_revision(ledger, name, existing["latestRevisionId"])
             if revision.get("createdByRunId") != saved["ownerRunId"]:
                 return {"status": "submission_unknown"}
-            return self._reconcile(saved, plan)
+            try:
+                if self._receipt_review(saved) is not None:
+                    return self._reconcile(saved, plan)
+            except (ReviewError, ProtocolError, KeyError, TypeError):
+                return {"status": "submission_unknown"}
+            intent = saved
+        else:
+            intent = None
         self._actor()
         self._identity()
         self._fresh_pr(plan["pr"])
         result = self._result(plan)
         if result is None:
             return {"status": "pending"}
-        intent = self._intent(plan, *result)
+        current_intent = self._intent(plan, *result)
+        if intent is not None:
+            if (intent["resultRevisionId"] != result[1] or intent["payload"] != current_intent["payload"]
+                    or intent["payloadHash"] != current_intent["payloadHash"]
+                    or intent["marker"] != current_intent["marker"]):
+                return {"status": "submission_unknown"}
+        else:
+            intent = current_intent
         prior = self._reviews(plan["pr"], intent["marker"])
         if prior == "conflict":
             return {"status": "conflict"}
+        if isinstance(prior, dict):
+            try:
+                exact = self._receipt_review(intent)
+            except (ReviewError, ProtocolError, KeyError, TypeError):
+                return {"status": "submission_unknown"}
+            if exact is None:
+                return {"status": "submission_unknown"}
+            return self._reconcile(intent, plan)
         if prior is not None:
             return {"status": "existing_review"}
-        try:
-            self.client.create_document(ledger, name, _encoded(intent))
-        except ProtocolError:
-            return {"status": "submission_unknown"}
+        if existing is None:
+            try:
+                self.client.create_document(ledger, name, _encoded(intent))
+            except ProtocolError:
+                return {"status": "submission_unknown"}
         try:
             self._actor()
             self._identity()
@@ -1002,11 +1008,11 @@ class ReviewWorkflow:
             self._actor()
             self._identity()
             self._fresh_pr(plan["pr"])
-            self.client.call_tool(self.connection, "pull_request_review_write",
-                                  intent["payload"], intent["key"])
+            invocation, _ = self.client.call_tool(self.connection, "pull_request_review_write",
+                                                  intent["payload"], intent["key"], decode_result=False)
         except (ProtocolError, ReviewError):
             return self._reconcile(intent, plan)
-        return self._reconcile(intent, plan)
+        return self._reconcile(intent, plan, invocation)
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Native Paperclip assigned PR review helper.")

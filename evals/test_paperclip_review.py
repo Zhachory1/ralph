@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from bootstrap.paperclip_client import DocumentNotFound, ProtocolError
+from bootstrap.paperclip_client import DocumentNotFound, PermissionDenied, ProtocolError
 from bootstrap.paperclip_review import (
     ReviewError, allowed_pr, publication_key, validate_config, validate_ledger_issue,
     validate_publisher_identity, validate_result_revision, validate_run,
@@ -60,7 +60,7 @@ class NativeFake:
     def tool_name(self, connection, name):
         return name
 
-    def call_tool(self, connection, name, parameters, idempotency_key):
+    def call_tool(self, connection, name, parameters, idempotency_key, *, decode_result=True):
         self.calls.append((name, parameters, idempotency_key))
         if name == "get_me":
             return "read", {"id": 9, "login": "publisher"}
@@ -78,6 +78,12 @@ class NativeFake:
         if name == "pull_request_read" and parameters["method"] == "get_reviews":
             return "read", list(self.reviews)
         if name == "pull_request_review_write":
+            if decode_result:
+                raise AssertionError("Publisher must request only the native receipt")
+            previous = next((inv for inv in self.invocations
+                             if inv["idempotencyKey"] == idempotency_key), None)
+            if previous:
+                return previous["id"], None
             self.invocations.append({"id": "inv", "companyId": "company",
                                      "idempotencyKey": idempotency_key, "agentId": self.agent,
                                      "issueId": self.task, "runId": self.run,
@@ -88,7 +94,7 @@ class NativeFake:
                                  "commit_id": parameters["commitID"], "body": parameters["body"]})
             if self.lose_post:
                 raise ProtocolError("outcome unknown")
-            return "inv", {"message": "pull request review submitted successfully"}
+            return "inv", None
         raise AssertionError(name)
 
     def get_decisions(self, company, run):
@@ -156,8 +162,7 @@ class WorkflowTest(unittest.TestCase):
                        "expertAgentId": "expert", "reviewerAgentId": "reviewer",
                        "gatewayConnectionId": "connection", "ledgerIssueId": "ledger",
                        "assignmentLogin": "publisher", "publisherLogin": "publisher",
-                       "publisherAccountId": 9, "authors": ["author"], "repoFilter": [],
-                       "reviewHistoryUnfiltered": True}
+                       "publisherAccountId": 9, "authors": ["author"], "repoFilter": []}
         self.client = NativeFake()
 
     def workflow(self, task, agent, run):
@@ -182,6 +187,7 @@ class WorkflowTest(unittest.TestCase):
 
     def test_discover_delegate_and_publish_one_submitted_summary(self):
         expert = self.prepared()
+        self.client.get_decisions = lambda *args: (_ for _ in ()).throw(PermissionDenied("denied"))
         result = self.workflow(expert, "expert", "publish-run").publish()
         self.assertEqual(result["status"], "submitted")
         writes = [call for call in self.client.calls if call[0] == "pull_request_review_write"]
@@ -192,6 +198,152 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("#pullrequestreview-31", result["url"])
         self.assertEqual(self.workflow(expert, "expert", "restart-run").publish()["status"], "submitted")
         self.assertEqual(len([call for call in self.client.calls if call[0] == "pull_request_review_write"]), 1)
+
+    def test_pending_native_dispatch_retries_same_key_across_runs(self):
+        expert = self.prepared()
+        call = self.client.call_tool
+        def pending(connection, name, parameters, key, **kwargs):
+            if name == "pull_request_review_write":
+                self.client.calls.append((name, parameters, key))
+                self.client.invocations.append({"id": "pending", "idempotencyKey": key})
+                raise ProtocolError("lost acknowledgement")
+            return call(connection, name, parameters, key, **kwargs)
+        self.client.call_tool = pending
+        self.assertEqual(self.workflow(expert, "expert", "first-run").publish()["status"], "submission_unknown")
+        self.client.call_tool = call
+        self.assertEqual(self.workflow(expert, "expert", "second-run").publish()["status"], "submission_unknown")
+        writes = [c for c in self.client.calls if c[0] == "pull_request_review_write"]
+        self.assertEqual(len(writes), 2)
+        self.assertEqual(writes[0][1:], writes[1][1:])
+        self.assertEqual(len(self.client.invocations), 1)
+        self.assertEqual(self.client.reviews, [])
+
+    def test_legacy_lf_intent_reuses_original_without_rewriting(self):
+        expert = self.prepared()
+        self.client.lose_reservation = True
+        self.assertEqual(self.workflow(expert, "expert", "first-run").publish()["status"], "submission_unknown")
+        doc = next(doc for (task, key), doc in self.client.documents.items() if key.startswith("send-"))
+        doc["body"] = doc["body"].replace("\\n", "\n")
+        original = doc.copy()
+        self.client.lose_reservation = False
+        self.assertEqual(self.workflow(expert, "expert", "second-run").publish()["status"], "submitted")
+        self.assertEqual(doc, original)
+        self.assertEqual(len(self.client.reviews), 1)
+        self.assertEqual(len(self.client.invocations), 1)
+
+    def test_lost_ack_with_delayed_readback_replays_same_key_across_runs(self):
+        expert = self.prepared()
+        call = self.client.call_tool
+        hidden = []
+        def delayed(connection, name, parameters, key, **kwargs):
+            if name == "pull_request_review_write" and not self.client.invocations:
+                self.client.lose_post = True
+                try:
+                    return call(connection, name, parameters, key, **kwargs)
+                finally:
+                    hidden.extend(self.client.reviews)
+                    self.client.reviews.clear()
+                    self.client.lose_post = False
+            if name == "pull_request_review_write":
+                response = call(connection, name, parameters, key, **kwargs)
+                self.client.reviews.extend(hidden)
+                return response
+            return call(connection, name, parameters, key, **kwargs)
+        self.client.call_tool = delayed
+        self.assertEqual(self.workflow(expert, "expert", "first-run").publish()["status"], "submission_unknown")
+        self.assertEqual(self.workflow(expert, "expert", "second-run").publish()["status"], "submitted")
+        writes = [c for c in self.client.calls if c[0] == "pull_request_review_write"]
+        self.assertEqual(len(writes), 2)
+        self.assertEqual(writes[0][1:], writes[1][1:])
+        self.assertEqual(len(self.client.invocations), 1)
+        self.assertEqual(len(self.client.reviews), 1)
+        receipt = next(doc for (task, key), doc in self.client.documents.items() if key.startswith("receipt-"))
+        self.assertEqual(receipt["run"], "second-run")
+        send = next(doc for (task, key), doc in self.client.documents.items() if key.startswith("send-"))
+        self.assertEqual(json.loads(send["body"])["ownerRunId"], "first-run")
+
+    def test_mismatched_remote_review_never_proves_submission(self):
+        for field in ("body", "account", "head", "state", "malformed"):
+            with self.subTest(field=field):
+                self.setUp()
+                expert = self.prepared()
+                call = self.client.call_tool
+                def change(connection, name, params, key, **kwargs):
+                    response = call(connection, name, params, key, **kwargs)
+                    if name == "pull_request_review_write":
+                        review = self.client.reviews[0]
+                        if field == "body":
+                            review["body"] += "different"
+                        elif field == "account":
+                            review["user"]["id"] = 10
+                        elif field == "head":
+                            review["commit_id"] = "other"
+                        elif field == "state":
+                            review["state"] = "COMMENTED"
+                        else:
+                            review["user"] = None
+                    return response
+                self.client.call_tool = change
+                self.assertNotEqual(self.workflow(expert, "expert", "publish-run").publish()["status"], "submitted")
+                self.assertFalse([key for task, key in self.client.documents if key.startswith("receipt-")])
+
+    def test_legacy_lf_digest_mismatch_never_dispatches(self):
+        expert = self.prepared()
+        self.client.lose_reservation = True
+        self.workflow(expert, "expert", "first-run").publish()
+        doc = next(doc for (task, key), doc in self.client.documents.items() if key.startswith("send-"))
+        doc["body"] = doc["body"].replace("\\n", "\n").replace("Coverage: diff", "Coverage: changed")
+        original = doc.copy()
+        self.assertEqual(self.workflow(expert, "expert", "second-run").publish()["status"], "submission_unknown")
+        self.assertEqual(doc, original)
+        self.assertEqual(self.client.invocations, [])
+
+    def test_legacy_lf_receipt_after_result_changes_does_not_resend(self):
+        expert = self.prepared()
+        self.assertEqual(self.workflow(expert, "expert", "first-run").publish()["status"], "submitted")
+        send = next(doc for (task, key), doc in self.client.documents.items() if key.startswith("send-"))
+        send["body"] = send["body"].replace("\\n", "\n")
+        result = next(doc for (task, key), doc in self.client.documents.items() if key == "review-result")
+        result["latestRevisionId"] += "-changed"
+        self.assertEqual(self.workflow(expert, "expert", "second-run").publish()["status"], "submitted_stale")
+        self.assertEqual(len(self.client.invocations), 1)
+
+    def test_saved_intent_retry_checks_result_and_pending_conflict(self):
+        for change in ("revision", "payload", "pending"):
+            with self.subTest(change=change):
+                self.setUp()
+                expert = self.prepared()
+                self.client.lose_reservation = True
+                self.workflow(expert, "expert", "first-run").publish()
+                if change == "pending":
+                    self.client.reviews.append({"id": 32, "state": "PENDING",
+                                                "user": {"id": 9, "login": "publisher"},
+                                                "commit_id": "h", "body": "pending"})
+                else:
+                    doc = next(doc for (task, key), doc in self.client.documents.items()
+                               if key == "review-result")
+                    if change == "revision":
+                        doc["latestRevisionId"] += "-changed"
+                    else:
+                        result = json.loads(doc["body"])
+                        result["result"]["coverage"] = "different"
+                        doc["body"] = json.dumps(result)
+                outcome = self.workflow(expert, "expert", "second-run").publish()
+                self.assertEqual(outcome["status"], "conflict" if change == "pending" else "submission_unknown")
+                self.assertEqual(self.client.invocations, [])
+
+    def test_nonexact_marked_review_never_completes_saved_intent(self):
+        expert = self.prepared()
+        self.client.lose_reservation = True
+        self.workflow(expert, "expert", "first-run").publish()
+        send = next(doc for (task, key), doc in self.client.documents.items() if key.startswith("send-"))
+        intent = json.loads(send["body"])
+        self.client.reviews.append({"id": 31, "state": "APPROVED",
+                                    "user": {"id": 9, "login": "publisher"}, "commit_id": "h",
+                                    "body": "different " + intent["marker"]})
+        self.assertEqual(self.workflow(expert, "expert", "second-run").publish()["status"],
+                         "submission_unknown")
+        self.assertEqual(self.client.invocations, [])
 
     def test_review_without_checks_records_and_publishes_without_checks_section(self):
         for evidence in ({}, {"checks": []}):
@@ -225,41 +377,57 @@ class WorkflowTest(unittest.TestCase):
             with self.subTest(checks=checks), self.assertRaises(ReviewError):
                 render_summary(dict(result, checks=checks), pr, "publisher")
 
-    def test_lost_post_reconciles_remote_and_native_audit_without_resend(self):
+    def test_lost_post_reports_existing_remote_without_inventing_receipt(self):
         expert = self.prepared()
         self.client.lose_post = True
-        self.assertEqual(self.workflow(expert, "expert", "publish-run").publish()["status"], "submitted")
+        outcome = self.workflow(expert, "expert", "publish-run").publish()
+        self.assertEqual(outcome["status"], "existing_review")
+        self.assertIn("#pullrequestreview-31", outcome["url"])
+        self.assertFalse([key for task, key in self.client.documents if key.startswith("receipt-")])
+        self.assertEqual(self.workflow(expert, "expert", "restart-run").publish(), outcome)
         self.assertEqual(len([call for call in self.client.calls if call[0] == "pull_request_review_write"]), 1)
 
-    def test_lost_reservation_ack_never_posts(self):
+    def test_lost_reservation_ack_can_resume_with_original_key(self):
         expert = self.prepared()
         self.client.lose_reservation = True
         self.assertEqual(self.workflow(expert, "expert", "publish-run").publish()["status"],
                          "submission_unknown")
-        self.assertEqual(self.workflow(expert, "expert", "restart-run").publish()["status"],
-                         "submission_unknown")
-        self.assertFalse([call for call in self.client.calls if call[0] == "pull_request_review_write"])
+        self.assertEqual(self.workflow(expert, "expert", "restart-run").publish()["status"], "submitted")
+        self.assertEqual(len(self.client.invocations), 1)
 
-    def test_missing_remote_or_native_audit_never_causes_resend(self):
+    def test_missing_remote_replay_never_causes_duplicate_provider_dispatch(self):
         expert = self.prepared()
         self.client.lose_post = True
-        self.client.get_decisions = lambda company, run: {"runId": run, "decisions": []}
         self.assertEqual(self.workflow(expert, "expert", "publish-run").publish()["status"],
-                         "submission_unknown")
+                         "existing_review")
         self.client.reviews.clear()
         self.assertEqual(self.workflow(expert, "expert", "restart-run").publish()["status"],
                          "submission_unknown")
-        self.assertEqual(len([call for call in self.client.calls if call[0] == "pull_request_review_write"]), 1)
+        writes = [call for call in self.client.calls if call[0] == "pull_request_review_write"]
+        self.assertEqual(len(writes), 2)
+        self.assertEqual(writes[0][1:], writes[1][1:])
+        self.assertEqual(len(self.client.invocations), 1)
 
-    def test_unqualified_history_and_unfinished_reviewer_never_write(self):
+    def test_unfinished_reviewer_never_writes(self):
         expert = self.prepared()
-        self.config["reviewHistoryUnfiltered"] = False
-        with self.assertRaises(ReviewError):
-            self.workflow(expert, "expert", "publish-run").publish()
-        self.config["reviewHistoryUnfiltered"] = True
         self.client.runs["review-run"]["status"] = "running"
         self.assertEqual(self.workflow(expert, "expert", "publish-run-2").publish()["status"], "pending")
         self.assertFalse([call for call in self.client.calls if call[0] == "pull_request_review_write"])
+
+    def test_obsolete_history_flag_neither_blocks_nor_bypasses_pending(self):
+        for value in (True, False):
+            with self.subTest(value=value):
+                self.setUp()
+                self.config["reviewHistoryUnfiltered"] = value
+                expert = self.prepared()
+                self.client.reviews.append({"id": 1, "state": "PENDING",
+                                            "user": {"id": 9, "login": "publisher"},
+                                            "commit_id": "h", "body": "pending"})
+                self.assertEqual(self.workflow(expert, "expert", "first-run").publish()["status"], "conflict")
+                self.assertEqual(self.client.invocations, [])
+                self.client.reviews.clear()
+                self.assertEqual(self.workflow(expert, "expert", "second-run").publish()["status"], "submitted")
+                self.assertEqual(len(self.client.invocations), 1)
 
     def test_manual_review_and_publisher_pending_stop_before_reservation(self):
         expert = self.prepared()
@@ -314,8 +482,8 @@ class WorkflowTest(unittest.TestCase):
     def test_message_only_response_is_not_a_receipt(self):
         expert = self.prepared()
         call = self.client.call_tool
-        def without_remote(connection, name, parameters, key):
-            response = call(connection, name, parameters, key)
+        def without_remote(connection, name, parameters, key, **kwargs):
+            response = call(connection, name, parameters, key, **kwargs)
             if name == "pull_request_review_write":
                 self.client.reviews.clear()
             return response
@@ -356,8 +524,8 @@ class WorkflowTest(unittest.TestCase):
                 expert = self.prepared()
                 original = self.client.call_tool
                 scans = []
-                def history_race(connection, name, params, key):
-                    value = original(connection, name, params, key)
+                def history_race(connection, name, params, key, **kwargs):
+                    value = original(connection, name, params, key, **kwargs)
                     if name == "pull_request_read" and params["method"] == "get_reviews":
                         scans.append(1)
                         if len(scans) == 2:
@@ -375,8 +543,8 @@ class WorkflowTest(unittest.TestCase):
         expert = self.prepared()
         original = self.client.call_tool
         scans = []
-        def stop_run(connection, name, params, key):
-            value = original(connection, name, params, key)
+        def stop_run(connection, name, params, key, **kwargs):
+            value = original(connection, name, params, key, **kwargs)
             if name == "pull_request_read" and params["method"] == "get_reviews":
                 scans.append(1)
                 if len(scans) == 2:
@@ -414,12 +582,8 @@ class WorkflowTest(unittest.TestCase):
             with self.subTest(state=state):
                 self.setUp()
                 expert = self.prepared()
-                decisions = self.client.get_decisions
-                self.client.get_decisions = lambda company, run: {"runId": run, "decisions": []}
-                self.client.lose_post = True
                 self.assertEqual(self.workflow(expert, "expert", "publish-run").publish()["status"],
-                                 "submission_unknown")
-                self.client.get_decisions = decisions
+                                 "submitted")
                 self.client.reviews.append({"id": 32, "state": state,
                                             "user": {"id": 9, "login": "publisher"},
                                             "commit_id": "h", "body": "manual"})
@@ -429,10 +593,7 @@ class WorkflowTest(unittest.TestCase):
 
     def test_duplicate_exact_receipts_are_unknown(self):
         expert = self.prepared()
-        decisions = self.client.get_decisions
-        self.client.get_decisions = lambda company, run: {"runId": run, "decisions": []}
         self.workflow(expert, "expert", "publish-run").publish()
-        self.client.get_decisions = decisions
         self.client.reviews.append(dict(self.client.reviews[0], id=32))
         self.assertEqual(self.workflow(expert, "expert", "restart-run").publish()["status"],
                          "submission_unknown")
@@ -710,12 +871,8 @@ class WorkflowTest(unittest.TestCase):
 
     def test_reconcile_after_result_missing_or_changed_without_post(self):
         expert = self.prepared()
-        self.client.lose_post = True
-        decisions = self.client.get_decisions
-        self.client.get_decisions = lambda company, run: {"runId": run, "decisions": []}
         self.assertEqual(self.workflow(expert, "expert", "publish-run").publish()["status"],
-                         "submission_unknown")
-        self.client.get_decisions = decisions
+                         "submitted")
         result_key = next(key for key in self.client.documents if key[1] == "review-result")
         del self.client.documents[result_key]
         self.assertEqual(self.workflow(expert, "expert", "restart-run").publish()["status"],
@@ -724,11 +881,8 @@ class WorkflowTest(unittest.TestCase):
 
     def test_reconcile_after_result_changed_without_extra_post(self):
         expert = self.prepared()
-        decisions = self.client.get_decisions
-        self.client.get_decisions = lambda company, run: {"runId": run, "decisions": []}
         self.assertEqual(self.workflow(expert, "expert", "publish-run").publish()["status"],
-                         "submission_unknown")
-        self.client.get_decisions = decisions
+                         "submitted")
         result_key = next(key for key in self.client.documents if key[1] == "review-result")
         self.client.documents[result_key]["latestRevisionId"] += "-changed"
         self.assertEqual(self.workflow(expert, "expert", "restart-run").publish()["status"],
@@ -757,44 +911,23 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(intent["payloadHash"], hashlib.sha256(encoded.encode()).hexdigest())
         self.assertEqual(saved["resultRevisionId"], intent["resultRevisionId"])
 
-    def test_started_failed_and_timed_out_send_records_reconcile(self):
-        for status in ("failed", "timed_out", "executing"):
-            with self.subTest(status=status):
-                self.setUp()
-                expert = self.prepared()
-                self.client.lose_post = True
-                decisions = self.client.get_decisions
-                def changed(company, run):
-                    response = decisions(company, run)
-                    for item in response["decisions"]:
-                        item["invocation"]["status"] = status
-                    return response
-                self.client.get_decisions = changed
-                self.assertEqual(self.workflow(expert, "expert", "publish-run").publish()["status"], "submitted")
-
-    def test_nonstarted_or_denied_audit_cannot_prove_delivery(self):
-        for status, started in (("authorized", "now"), ("denied", "now"),
-                                ("awaiting_approval", "now"), ("failed", None)):
-            with self.subTest(status=status, started=started):
-                self.setUp()
-                expert = self.prepared()
-                decisions = self.client.get_decisions
-                def changed(company, run):
-                    response = decisions(company, run)
-                    for item in response["decisions"]:
-                        item["invocation"]["status"] = status
-                        item["invocation"]["startedAt"] = started
-                    return response
-                self.client.get_decisions = changed
-                self.assertEqual(self.workflow(expert, "expert", "publish-run").publish()["status"],
-                                 "submission_unknown")
-                self.assertFalse([key for task, key in self.client.documents if key.startswith("receipt-")])
+    def test_replay_ack_requires_exact_remote_review(self):
+        expert = self.prepared()
+        call = self.client.call_tool
+        def replay_without_review(connection, name, parameters, key, **kwargs):
+            if name == "pull_request_review_write":
+                return "inv", None
+            return call(connection, name, parameters, key, **kwargs)
+        self.client.call_tool = replay_without_review
+        self.assertEqual(self.workflow(expert, "expert", "publish-run").publish()["status"],
+                         "submission_unknown")
+        self.assertFalse([key for task, key in self.client.documents if key.startswith("receipt-")])
 
     def test_remote_confirmation_records_receipt_when_base_drifts_after_post(self):
         expert = self.prepared()
         call = self.client.call_tool
-        def change_after_post(connection, name, parameters, key):
-            result = call(connection, name, parameters, key)
+        def change_after_post(connection, name, parameters, key, **kwargs):
+            result = call(connection, name, parameters, key, **kwargs)
             if name == "pull_request_review_write":
                 self.client.base = "new"
             return result
@@ -940,11 +1073,10 @@ class ReviewTest(unittest.TestCase):
         self.assertIn("src/a.py:4", body)
         self.assertIn("python -m unittest", body)
 
-    def test_unqualified_review_history_rejects_non_boolean(self):
-        config = json.loads(EXAMPLE.read_text())
-        config["reviewHistoryUnfiltered"] = "true"
-        with self.assertRaises(ReviewError):
-            validate_config(config)
+    def test_obsolete_review_history_flag_is_ignored(self):
+        for value in (True, False, "obsolete"):
+            with self.subTest(value=value):
+                validate_config(dict(json.loads(EXAMPLE.read_text()), reviewHistoryUnfiltered=value))
 
     def test_search_pagination_refuses_incomplete_results(self):
         from bootstrap.paperclip_review import search_pages
