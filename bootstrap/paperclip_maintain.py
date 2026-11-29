@@ -1021,14 +1021,14 @@ class MaintenanceWorkflow:
             self.git = GitWorkspace(env=self.github.env)
         return self.git
 
-    def _checks(self, checks):
+    def _checks(self, checks, *, require_passed=True):
         if (not isinstance(checks, list) or not checks or any(
                 not isinstance(check, dict) or not _string(check.get("command"))
                 or check.get("outcome") not in ("passed", "failed", "not_run")
                 or (check.get("outcome") == "not_run" and not _string(check.get("reason")))
                 for check in checks)):
             raise MaintenanceError("Actual check evidence is required")
-        if any(check["outcome"] != "passed" for check in checks):
+        if require_passed and any(check["outcome"] != "passed" for check in checks):
             raise MaintenanceError("Required verification has not passed")
         return checks
 
@@ -1160,7 +1160,7 @@ class MaintenanceWorkflow:
                     workspace or result.get("workspace", ""), inputs["pr"], checked["prepared"]["commit"])
                 if inspected["tree"] != checked["prepared"]["tree"]:
                     raise MaintenanceError("Review checks must run on the exact prepared checkout")
-                self._checks(result.get("checks"))
+                self._checks(result.get("checks"), require_passed=outcome == "approve")
                 if outcome == "changes" and not _string(result.get("instructions")):
                     valid = False
                 result = dict(result, reviewed=checked["prepared"], preparedRef=dict(job["preparedRef"]))
@@ -1748,7 +1748,14 @@ class MaintenanceWorkflow:
     def _poll(self):
         self._identity()
         outcomes, errors, seen = [], [], set()
-        candidates = [(pr, None) for pr in self.github.open_prs(self.config["authorLogin"])]
+        discovery_ok = True
+        try:
+            candidates = [(pr, None) for pr in self.github.open_prs(self.config["authorLogin"])]
+        except MaintenanceError:
+            discovery_ok = False
+            candidates = []
+            errors.append({"source": "discovery", "status": "held",
+                           "reason": "Complete GitHub author search unavailable"})
         for item in self.client.list_documents(self.config["ledgerIssueId"]):
             key = item.get("key", "")
             if not isinstance(key, str) or not key.startswith("maint1-"):
@@ -1806,7 +1813,7 @@ class MaintenanceWorkflow:
                         outcomes.append(self._close(key, doc, data))
                         continue
                     outcomes.append(self._advance(key, doc, data))
-                elif needs_job(evidence, data):
+                elif discovery_ok and needs_job(evidence, data):
                     outcomes.append(self._new_job(key, doc, data, evidence))
             except (MaintenanceError, ProtocolError, ReviewError, KeyError, TypeError):
                 errors.append({"number": raw.get("number"), "status": "held"})

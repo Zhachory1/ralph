@@ -81,6 +81,25 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(self.native.created, [])
         self.assertTrue(result["errors"])
 
+    def test_search_window_failure_advances_existing_job_without_new_admission(self):
+        self.start_expert()
+        job_id = self.native.slot()["active"]["id"]
+        self.workflow().record_result(
+            {"outcome": "plan", "writer": "builder", "instructions": "Fix", "material": True})
+        self.checker()
+
+        def search(author):
+            raise maintain.MaintenanceError("GitHub search exceeds the complete result window")
+
+        self.github.open_prs = search
+        result = self.workflow().poll()
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(self.native.tasks["tick-next"]["status"], "done")
+        self.assertEqual(self.native.slot()["active"]["phase"], "writer")
+        self.assertEqual(self.native.slot()["active"]["id"], job_id)
+        self.assertEqual([task["assigneeAgentId"] for task in self.native.created], ["expert", "builder"])
+        self.assertEqual([error["source"] for error in result["errors"]], ["discovery"])
+
     def test_obsolete_capture_does_not_start_expert_when_ci_turns_green(self):
         self.github.evidence.update(failed=["build"], pending=False)
         create = self.native.create_document

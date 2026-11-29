@@ -223,6 +223,42 @@ class HoldTest(unittest.TestCase):
             "instructions": "Repair the incorrect branch",
             "checks": [{"command": "inspect", "outcome": "passed"}]})
 
+    def test_failed_review_check_is_recorded_and_advances_to_repair(self):
+        self.start_reviewer()
+        checks = [{"command": "regression test", "outcome": "failed"}]
+        result = self.workflow().record_result({
+            "outcome": "changes", "workspace": "/virtual/reviewer",
+            "instructions": "Fix the failing regression", "checks": checks})
+        self.assertEqual(result["status"], "recorded")
+        self.assertEqual(self.native.tasks["step-3"]["status"], "done")
+        saved = self.native.get_document("step-3", result["result"]["key"])
+        self.assertEqual(json.loads(saved["body"])["checks"], checks)
+        self.checker()
+        self.workflow().poll()
+        job = self.native.slot()["active"]
+        self.assertEqual(job["phase"], "writer")
+        self.assertEqual(job["steps"][-1]["kind"], "repair")
+        self.assertEqual(job["corrections"], 1)
+        self.assertNotIn("push", self.git.calls)
+
+    def test_failed_review_check_cannot_approve(self):
+        self.start_reviewer()
+        with self.assertRaisesRegex(maintain.MaintenanceError, "Required verification has not passed"):
+            self.workflow().record_result({
+                "outcome": "approve", "workspace": "/virtual/reviewer",
+                "checks": [{"command": "regression test", "outcome": "failed"}]})
+        self.assertEqual(self.native.tasks["step-3"]["status"], "in_progress")
+        self.assertFalse(any(key.startswith("result-") for task, key in self.native.documents if task == "step-3"))
+
+    def test_malformed_review_check_cannot_record_changes(self):
+        self.start_reviewer()
+        with self.assertRaisesRegex(maintain.MaintenanceError, "Actual check evidence is required"):
+            self.workflow().record_result({
+                "outcome": "changes", "workspace": "/virtual/reviewer",
+                "instructions": "Fix the failing regression", "checks": [{"outcome": "failed"}]})
+        self.assertEqual(self.native.tasks["step-3"]["status"], "in_progress")
+        self.assertFalse(any(key.startswith("result-") for task, key in self.native.documents if task == "step-3"))
+
     def test_second_review_rejection_is_a_human_hold_not_another_repair(self):
         self.start_reviewer()
         self.reject_review()
