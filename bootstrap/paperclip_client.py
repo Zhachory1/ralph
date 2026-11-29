@@ -99,7 +99,7 @@ class PaperclipClient:
             raise DocumentNotFound("Document not found")
         if document_put and status == 409:
             raise DocumentConflict("Document conflict")
-        if status != expected:
+        if status not in (expected if isinstance(expected, tuple) else (expected,)):
             raise ProtocolError("Paperclip request failed or outcome unknown")
         return result
 
@@ -226,8 +226,10 @@ class PaperclipClient:
         return self._request("GET", path)
 
     def create_issue(self, company_id, body):
+        key = body.get("idempotencyKey") if isinstance(body, dict) else None
+        expected = (200, 201) if isinstance(key, str) and key.strip() else 201
         return self._request("POST", "/api/companies/" + _segment(company_id) + "/issues",
-                             body, expected=201)
+                             body, expected=expected)
 
     def get_document(self, issue_id, key):
         path = "/api/issues/{}/documents/{}".format(_segment(issue_id), _segment(key))

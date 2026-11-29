@@ -250,6 +250,31 @@ class PaperclipClientTest(unittest.TestCase):
         self.assertEqual(headers["X-Paperclip-Run-Id"], "run-1")
         self.assertEqual(body, {"title": "Review"})
 
+    def test_idempotent_issue_create_accepts_native_replay(self):
+        body = {"title": "Review", "idempotencyKey": "stable-key"}
+        transport = RecordingTransport([(201, {"id": "issue-1"}), (200, {"id": "issue-1"})])
+        client = self.client(transport)
+        self.assertEqual(client.create_issue("company-1", body), {"id": "issue-1"})
+        self.assertEqual(client.create_issue("company-1", body), {"id": "issue-1"})
+        self.assertEqual(transport.calls[0][3], body)
+        self.assertEqual(transport.calls[1][3], body)
+        self.assertEqual(len(transport.calls), 2)
+
+    def test_idempotent_issue_create_rejects_other_success_status(self):
+        transport = RecordingTransport([(202, {"id": "issue-1"})])
+        with self.assertRaises(ProtocolError):
+            self.client(transport).create_issue("company-1", {"idempotencyKey": "stable-key"})
+        self.assertEqual(len(transport.calls), 1)
+
+    def test_issue_create_rejects_replay_without_idempotency_key(self):
+        for body in ({"title": "Review"}, {"idempotencyKey": ""}, {"idempotencyKey": " "},
+                     {"idempotencyKey": None}):
+            with self.subTest(body=body):
+                transport = RecordingTransport([(200, {"id": "issue-1"})])
+                with self.assertRaises(ProtocolError):
+                    self.client(transport).create_issue("company-1", body)
+                self.assertEqual(len(transport.calls), 1)
+
     def test_gateway_resolves_alias_by_connection_and_upstream_name(self):
         transport = RecordingTransport([
             (201, {"sessionId": "session-1", "token": "placeholder", "expiresAt": "later",
