@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from bootstrap.paperclip_client import DocumentNotFound, PermissionDenied, ProtocolError
+from bootstrap.paperclip_client import DocumentNotFound, PaperclipClient, PermissionDenied, ProtocolError
 from bootstrap.paperclip_review import (
     ReviewError, allowed_pr, publication_key, validate_config, validate_ledger_issue,
     validate_publisher_identity, validate_result_revision, validate_run,
@@ -47,6 +47,7 @@ class NativeFake:
 
     def actor(self, task, agent, run):
         self.task, self.agent, self.run = task, agent, run
+        self._headers = {"X-Paperclip-Run-Id": run}
         self.runs[run] = {"id": run, "companyId": "company", "agentId": agent,
                           "issueId": task, "status": "running"}
 
@@ -59,6 +60,8 @@ class NativeFake:
 
     def get_run(self, run):
         return self.runs[run].copy()
+
+    resolve_context = PaperclipClient.resolve_context
 
     def open_gateway(self, task, project):
         self.gateway_opens += 1
@@ -668,21 +671,26 @@ class WorkflowTest(unittest.TestCase):
 
     def test_cli_discover_runs_using_native_environment_and_plan(self):
         from bootstrap.paperclip_review import main
-        self.client.actor("tick", "routine", "tick-run")
-        env = {"PAPERCLIP_COMPANY_ID": "company", "PAPERCLIP_AGENT_ID": "routine",
-               "PAPERCLIP_RUN_ID": "tick-run", "PAPERCLIP_TASK_ID": "tick",
-               "PAPERCLIP_API_URL": "https://example.invalid", "PAPERCLIP_API_KEY": "placeholder"}
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "config.json"
-            path.write_text(json.dumps(self.config))
-            stdout = io.StringIO()
-            with patch.dict(os.environ, env, clear=True), patch(
-                    "bootstrap.paperclip_review.PaperclipClient", return_value=self.client), redirect_stdout(stdout):
-                self.assertEqual(main(["discover", "--config", str(path)]), 0)
-            expert = json.loads(stdout.getvalue())[0]
-            plan = json.loads(self.client.get_document(expert, "plan")["body"])
-            self.assertEqual(plan["kind"], "expert")
-            self.assertIn("delegate --config", plan["instructions"])
+        for task_env in (True, False):
+            with self.subTest(task_env=task_env):
+                self.setUp()
+                self.client.actor("tick", "routine", "tick-run")
+                env = {"PAPERCLIP_COMPANY_ID": "company", "PAPERCLIP_AGENT_ID": "routine",
+                       "PAPERCLIP_RUN_ID": "tick-run", "PAPERCLIP_API_URL": "https://example.invalid",
+                       "PAPERCLIP_API_KEY": "placeholder"}
+                if task_env:
+                    env["PAPERCLIP_TASK_ID"] = "tick"
+                with tempfile.TemporaryDirectory() as directory:
+                    path = Path(directory) / "config.json"
+                    path.write_text(json.dumps(self.config))
+                    stdout = io.StringIO()
+                    with patch.dict(os.environ, env, clear=True), patch(
+                            "bootstrap.paperclip_review.PaperclipClient", return_value=self.client), redirect_stdout(stdout):
+                        self.assertEqual(main(["discover", "--config", str(path)]), 0)
+                    expert = json.loads(stdout.getvalue())[0]
+                    plan = json.loads(self.client.get_document(expert, "plan")["body"])
+                    self.assertEqual(plan["kind"], "expert")
+                    self.assertIn("delegate --config", plan["instructions"])
 
     def test_self_approval_uses_numeric_author_identity(self):
         from bootstrap.paperclip_review import render_summary

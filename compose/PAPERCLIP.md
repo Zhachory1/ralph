@@ -285,8 +285,9 @@ interpreter, helper and private-config paths. Regenerate them if those paths
 move; do not apply copied temporary/CI previews.
 
 Only normal Paperclip task runs may use the other actions. They require the
-injected `PAPERCLIP_API_URL`, `PAPERCLIP_API_KEY`, company/agent/run/task IDs
-and matching native authority. Run them in that task's terminal with the
+injected `PAPERCLIP_API_URL`, `PAPERCLIP_API_KEY`, company/agent/run IDs and a
+matching native task binding. The process checker resolves that task from its run.
+Run them in that task's terminal with the
 injected environment, not a code-execution tool that strips credential
 variables. Do not substitute board credentials or the operator's `gh` identity.
 

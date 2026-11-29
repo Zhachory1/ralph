@@ -1090,12 +1090,11 @@ def main(argv=None):
         else:
             if (args.command == "record-result") != bool(args.result):
                 raise ReviewError("Result file is required only for record-result")
-            context = {"companyId": os.environ["PAPERCLIP_COMPANY_ID"],
-                       "agentId": os.environ["PAPERCLIP_AGENT_ID"],
-                       "runId": os.environ["PAPERCLIP_RUN_ID"],
-                       "taskId": os.environ["PAPERCLIP_TASK_ID"]}
             client = PaperclipClient(os.environ["PAPERCLIP_API_URL"], os.environ["PAPERCLIP_API_KEY"],
-                                     context["runId"])
+                                     os.environ["PAPERCLIP_RUN_ID"])
+            context = client.resolve_context(os.environ["PAPERCLIP_COMPANY_ID"],
+                                             os.environ["PAPERCLIP_AGENT_ID"],
+                                             os.environ.get("PAPERCLIP_TASK_ID"))
             workflow = ReviewWorkflow(client, config, context, os.path.abspath(args.config))
             if args.command == "record-result":
                 with open(args.result, encoding="utf-8") as result_file:
