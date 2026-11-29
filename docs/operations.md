@@ -27,6 +27,7 @@ run and managed GitHub launcher for non-rendering actions. On an unknown
 effect, preserve its intent and reconcile with readback; do not reset or resend.
 An unpublished candidate needs no pre-push GitHub comparison: the helper checks
 its local Git evidence and current PR pins, then confirms publication by readback.
+If the final check already sees the candidate, missing readback does not trigger a push.
 This does not authorize resending an unknown push outcome.
 On a partial poll, inspect its individual jobs and errors: other PRs may have
 advanced. Discovery errors do not discard saved requests. Keep their ledger

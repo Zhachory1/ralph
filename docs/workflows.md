@@ -30,6 +30,8 @@ supplying passed-check evidence; the writer and CI retain those responsibilities
 For a first push, the helper uses the approved local candidate and fresh remote
 head/base pins. GitHub cannot compare an unpublished candidate. Post-push
 readback and uncertain-outcome reconciliation still require remote confirmation.
+If the final PR check already sees the candidate as head, the helper only
+checks for a receipt; it does not push.
 One clarification and one review correction are allowed. A blocker closes write
 admission and asks one human-only native question; the answer settles the old
 job, never executes its text or resumes its budget. Unknown writes require

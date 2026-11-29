@@ -63,6 +63,24 @@ class MaintenanceRegressionTest(unittest.TestCase):
         self.assertTrue(receipt["observed"])
         self.assertNotIn("push", self.git.calls)
 
+    def test_candidate_seen_during_preflight_cannot_dispatch_if_readback_loses_it(self):
+        self.start_writer(material=False)
+        self.prepared(material=False)
+        self.github.pr["head"]["sha"] = "candidate"
+        self.github.contains = lambda *args: False
+        with self.assertRaises(maintain.MaintenanceError):
+            self.workflow().apply_effect("push")
+        self.assertNotIn("push", self.git.calls)
+        self.assertEqual([effect["status"] for effect in self.native.slot()["effects"].values()], ["not_sent"])
+
+    def test_prepared_commit_equal_to_pinned_head_is_observed_without_push(self):
+        self.github.pr["head"]["sha"] = "candidate"
+        self.start_writer(material=False)
+        self.prepared(material=False)
+        receipt = self.workflow().apply_effect("push")
+        self.assertTrue(receipt["observed"])
+        self.assertNotIn("push", self.git.calls)
+
     def test_final_publication_head_or_base_drift_never_pushes(self):
         for field in ("head", "base"):
             with self.subTest(field=field):
