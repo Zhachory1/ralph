@@ -26,10 +26,12 @@ EXAMPLE = ROOT / "compose" / "pr-review.example.json"
 class NativeFake:
     def __init__(self):
         self.tasks = {"tick": {"id": "tick", "companyId": "company", "projectId": "project",
-                               "parentId": None, "assigneeAgentId": "routine", "status": "in_progress"},
+                               "parentId": None, "assigneeAgentId": "routine", "status": "in_progress",
+                               "responsibleUserId": "operator"},
                       "ledger": {"id": "ledger", "companyId": "company", "projectId": "project",
                                  "assigneeAgentId": None, "assigneeUserId": None}}
         self.documents = {}
+        self.issue_keys = {}
         self.runs = {}
         self.reviews = []
         self.calls = []
@@ -39,6 +41,9 @@ class NativeFake:
         self.assignees = ["publisher"]
         self.lose_post = False
         self.lose_reservation = False
+        self.adapter_type = "process"
+        self.runtime_config = {}
+        self.gateway_opens = 0
 
     def actor(self, task, agent, run):
         self.task, self.agent, self.run = task, agent, run
@@ -46,7 +51,8 @@ class NativeFake:
                           "issueId": task, "status": "running"}
 
     def get_me(self):
-        return {"id": self.agent, "companyId": "company"}
+        return {"id": self.agent, "companyId": "company", "adapterType": self.adapter_type,
+                "runtimeConfig": self.runtime_config}
 
     def get_issue(self, task):
         return self.tasks[task].copy()
@@ -55,7 +61,7 @@ class NativeFake:
         return self.runs[run].copy()
 
     def open_gateway(self, task, project):
-        pass
+        self.gateway_opens += 1
 
     def tool_name(self, connection, name):
         return name
@@ -130,11 +136,17 @@ class NativeFake:
         return doc.copy()
 
     def create_issue(self, company, body):
+        key = body.get("idempotencyKey")
+        if key in self.issue_keys:
+            return self.tasks[self.issue_keys[key]].copy()
         task = "task-" + str(len(self.tasks))
         self.tasks[task] = {"id": task, "companyId": company, "projectId": body["projectId"],
                             "parentId": body["parentId"], "assigneeAgentId": body["assigneeAgentId"],
-                            "status": "todo", "assigneeUserId": None, "blockedByIssueIds": []}
+                            "status": body.get("status", "todo"), "assigneeUserId": body.get("assigneeUserId"),
+                            "blockedByIssueIds": []}
         self.create_document(task, "plan", body["initialPlan"])
+        if key:
+            self.issue_keys[key] = task
         return self.tasks[task].copy()
 
     def update_issue(self, task, body):
@@ -184,6 +196,133 @@ class WorkflowTest(unittest.TestCase):
         self.client.tasks[review]["status"] = "done"
         self.client.runs["review-run"]["status"] = "succeeded"
         return expert
+
+    def test_discovery_refuses_nonprocess_or_ai_actor_before_gateway(self):
+        for adapter, runtime in (("claude_local", {}), ("process", {"aiConnection": "model"})):
+            with self.subTest(adapter=adapter, runtime=runtime):
+                self.client.adapter_type, self.client.runtime_config = adapter, runtime
+                with self.assertRaises(ReviewError):
+                    self.workflow("tick", "routine", "tick-run")
+                self.assertEqual(self.client.gateway_opens, 0)
+                self.assertEqual(len(self.client.tasks), 2)
+
+    def test_discovery_closes_owned_scan_on_complete(self):
+        outcome = self.workflow("tick", "routine", "tick-run").discover()
+        self.assertEqual(len(outcome), 1)
+        self.assertEqual(self.client.tasks["tick"]["status"], "done")
+
+    def test_discovery_closes_owned_scan_on_gateway_identity_and_search_errors(self):
+        for failure in ("gateway", "identity", "search"):
+            with self.subTest(failure=failure):
+                self.setUp()
+                worker = self.workflow("tick", "routine", "tick-run")
+                call = self.client.call_tool
+                if failure == "gateway":
+                    self.client.open_gateway = lambda *args: (_ for _ in ()).throw(ProtocolError("unavailable"))
+                else:
+                    def fail(connection, name, params, key):
+                        if name == ("get_me" if failure == "identity" else "search_pull_requests"):
+                            raise ProtocolError("unavailable")
+                        return call(connection, name, params, key)
+                    self.client.call_tool = fail
+                outcome = worker.discover()
+                self.assertEqual(outcome["status"], "partial")
+                self.assertEqual(self.client.tasks["tick"]["status"], "done")
+                self.assertEqual(len(self.client.tasks), 2)
+
+    def test_discovery_checks_completion_acknowledgement(self):
+        worker = self.workflow("tick", "routine", "tick-run")
+        self.client.update_issue = lambda *args: {"id": "tick", "status": "in_progress"}
+        with self.assertRaises(ReviewError):
+            worker.discover()
+
+    def test_discovery_does_not_complete_a_scan_held_or_reassigned_during_search(self):
+        for change in ("blocked", "cancelled", "reassigned"):
+            with self.subTest(change=change):
+                self.setUp()
+                worker = self.workflow("tick", "routine", "tick-run")
+                call = self.client.call_tool
+
+                def changed(connection, name, params, key):
+                    if name == "search_pull_requests":
+                        field = "assigneeAgentId" if change == "reassigned" else "status"
+                        self.client.tasks["tick"][field] = "other" if change == "reassigned" else change
+                        return "read", {"total_count": 0, "incomplete_results": False, "items": []}
+                    return call(connection, name, params, key)
+
+                self.client.call_tool = changed
+                with patch.object(self.client, "update_issue", wraps=self.client.update_issue) as update:
+                    with self.assertRaises(ReviewError):
+                        worker.discover()
+                update.assert_not_called()
+
+    def test_discovery_rechecks_process_actor_before_gateway(self):
+        worker = self.workflow("tick", "routine", "tick-run")
+        self.client.runtime_config = {"aiConnection": "model"}
+        with self.assertRaises(ReviewError):
+            worker.discover()
+        self.assertEqual(self.client.gateway_opens, 0)
+
+    def test_partial_gateway_failure_closes_scan_and_cli_exits_two(self):
+        from bootstrap.paperclip_review import main
+        self.client.actor("tick", "routine", "tick-run")
+        self.client.open_gateway = lambda *args: (_ for _ in ()).throw(ProtocolError("unavailable"))
+        env = {"PAPERCLIP_COMPANY_ID": "company", "PAPERCLIP_AGENT_ID": "routine",
+               "PAPERCLIP_RUN_ID": "tick-run", "PAPERCLIP_TASK_ID": "tick",
+               "PAPERCLIP_API_URL": "https://example.invalid", "PAPERCLIP_API_KEY": "placeholder"}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text(json.dumps(self.config))
+            out = io.StringIO()
+            with patch.dict(os.environ, env, clear=True), patch(
+                    "bootstrap.paperclip_review.PaperclipClient", return_value=self.client), redirect_stdout(out):
+                code = main(["discover", "--config", str(path)])
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(out.getvalue())["status"], "partial")
+        self.assertEqual(self.client.tasks["tick"]["status"], "done")
+        self.assertEqual(len(self.client.tasks), 2)
+
+    def test_quiet_handoff_preserves_history_and_new_head_dispatches(self):
+        from bootstrap.paperclip_review import _document_key
+        old = self.workflow("tick", "routine", "old-run").discover()[0]
+        plan = json.loads(self.client.get_document(old, "plan")["body"])
+        self.client.create_document("ledger", _document_key("send", plan["key"]), "{}")
+        self.client.tasks[old]["status"] = "done"
+        self.client.tasks["tick"]["assigneeAgentId"] = "checker"
+        self.config["routineAgentId"] = "checker"
+        get_document = self.client.get_document
+        def no_old_plan(task, key):
+            if task == old and key == "plan":
+                raise AssertionError("historical plan must not be read")
+            return get_document(task, key)
+        self.client.get_document = no_old_plan
+        self.assertEqual(self.workflow("tick", "checker", "new-run").discover(), [])
+        self.assertEqual(len(self.client.tasks), 3)
+        self.client.head = "new-head"
+        self.assertEqual(len(self.workflow("tick", "checker", "next-run").discover()), 1)
+        self.assertEqual(len(self.client.tasks), 4)
+
+    def test_handoff_without_old_send_or_review_fails_closed(self):
+        old = self.workflow("tick", "routine", "old-run").discover()[0]
+        self.client.tasks[old]["status"] = "done"
+        self.client.tasks["tick"]["assigneeAgentId"] = "checker"
+        self.config["routineAgentId"] = "checker"
+        outcome = self.workflow("tick", "checker", "new-run").discover()
+        self.assertEqual(outcome["status"], "partial")
+        self.assertEqual(outcome["dispatched"], [])
+        self.assertEqual(len(self.client.tasks), 3)
+
+    def test_routine_renders_process_adapter(self):
+        from bootstrap.paperclip_review import routine_requests
+        checker = routine_requests(self.config, "/private/config.json")["checker"]
+        self.assertEqual(checker["method"], "PATCH")
+        self.assertEqual(checker["path"], "/api/agents/routine")
+        self.assertEqual(checker["body"], {
+            "adapterType": "process", "runner": "legacy", "runtimeConfig": {},
+            "adapterConfig": {"command": sys.executable,
+                              "args": [str(ROOT / "bootstrap" / "paperclip_review.py"),
+                                       "discover", "--config", "/private/config.json"],
+                              "cwd": str(ROOT), "timeoutSec": 180}})
 
     def test_discover_delegate_and_publish_one_submitted_summary(self):
         expert = self.prepared()
@@ -636,6 +775,7 @@ class WorkflowTest(unittest.TestCase):
 
     def test_unknown_first_dispatch_does_not_starve_second(self):
         from bootstrap.paperclip_review import _document_key, fetch_pr
+        self.client.tasks["tick"]["responsibleUserId"] = None
         enable_two_prs(self.client)
         tick = self.workflow("tick", "routine", "tick-run")
         pr = fetch_pr(self.client, "connection", "o/r", 7)
@@ -648,9 +788,45 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(outcome["blocked"][0]["head"], "h")
         self.assertEqual(outcome["blocked"][0]["key"], brief["key"])
         self.assertEqual(len(outcome["dispatched"]), 1)
+        followup = outcome["blocked"][0]["followupTaskId"]
+        self.assertIsNone(self.client.tasks[followup]["assigneeUserId"])
+        self.client.tasks[followup].update(assigneeUserId="operator", status="todo")
         repeat = self.workflow("tick", "routine", "tick-run-2").discover()
         self.assertEqual(repeat["dispatched"], outcome["dispatched"])
-        self.assertEqual(len(self.client.tasks), 3)
+        self.assertEqual(repeat["blocked"][0]["followupTaskId"], followup)
+        self.assertEqual(self.client.tasks[followup]["assigneeUserId"], "operator")
+        self.assertIsNone(self.client.tasks[followup]["assigneeAgentId"])
+        self.assertIsNone(self.client.tasks[followup]["parentId"])
+        self.assertEqual(len(self.client.tasks), 4)
+
+    def test_transient_dispatch_read_failure_does_not_create_an_operator_followup(self):
+        get_document = self.client.get_document
+
+        def unavailable(task, key):
+            if key.startswith("expert-"):
+                raise ProtocolError("Temporary read failure")
+            return get_document(task, key)
+
+        self.client.get_document = unavailable
+        outcome = self.workflow("tick", "routine", "tick-run").discover()
+        self.assertEqual(outcome["status"], "partial")
+        self.assertNotIn("followupTaskId", outcome["blocked"][0])
+        self.assertEqual(len(self.client.tasks), 2)
+        self.assertEqual(self.client.tasks["tick"]["status"], "done")
+
+    def test_failed_operator_followup_remains_partial_and_closes_scan(self):
+        from bootstrap.paperclip_review import _document_key, fetch_pr
+        worker = self.workflow("tick", "routine", "tick-run")
+        pr = fetch_pr(self.client, "connection", "o/r", 7)
+        plan = worker._brief("expert", pr, worker._route(pr["repo"]))
+        self.client.create_document("ledger", _document_key("expert", plan["analysisKey"]), json.dumps({
+            "key": plan["analysisKey"], "kind": "expert", "ownerTaskId": "tick", "nonce": "unknown"}))
+        self.client.create_issue = lambda *args: (_ for _ in ()).throw(ProtocolError("Unavailable"))
+        outcome = worker.discover()
+        self.assertEqual(outcome["status"], "partial")
+        self.assertTrue(outcome["blocked"][0]["followupUnavailable"])
+        self.assertNotIn("followupTaskId", outcome["blocked"][0])
+        self.assertEqual(self.client.tasks["tick"]["status"], "done")
 
     def test_lost_task_creation_ack_blocks_only_that_pr_and_is_not_retried(self):
         enable_two_prs(self.client)
@@ -696,8 +872,9 @@ class WorkflowTest(unittest.TestCase):
                 raise PermissionDenied("denied")
             return create(task, key, body)
         self.client.create_document = deny
-        with self.assertRaises(PermissionDenied):
-            self.workflow("tick", "routine", "tick-run").discover()
+        outcome = self.workflow("tick", "routine", "tick-run").discover()
+        self.assertEqual(outcome["status"], "partial")
+        self.assertEqual(self.client.tasks["tick"]["status"], "done")
         self.assertEqual(len(self.client.tasks), 2)
 
     def test_history_page_cap_blocks_only_that_pr(self):
@@ -747,6 +924,11 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(outcome["blocked"][0]["number"], 7)
         self.assertEqual(outcome["blocked"][0]["error"], "review conflict")
         self.assertEqual(len(outcome["dispatched"]), 1)
+        followup = self.client.tasks[outcome["blocked"][0]["followupTaskId"]]
+        self.assertEqual(followup["assigneeUserId"], "operator")
+        self.assertIsNone(followup["assigneeAgentId"])
+        self.assertIsNone(followup["parentId"])
+        self.assertEqual(self.client.tasks["tick"]["status"], "done")
 
     def test_incomplete_repository_search_remains_global_failure(self):
         enable_two_prs(self.client)
@@ -759,8 +941,9 @@ class WorkflowTest(unittest.TestCase):
                     return "read", {"total_count": 1, "incomplete_results": True, "items": []}
             return call(connection, name, params, key)
         self.client.call_tool = incomplete
-        with self.assertRaises(ReviewError):
-            self.workflow("tick", "routine", "tick-run").discover()
+        outcome = self.workflow("tick", "routine", "tick-run").discover()
+        self.assertEqual(outcome["status"], "partial")
+        self.assertEqual(self.client.tasks["tick"]["status"], "done")
         self.assertEqual(len(self.client.tasks), 2)
 
     def test_explicit_history_permission_denial_remains_global_failure(self):
@@ -772,8 +955,9 @@ class WorkflowTest(unittest.TestCase):
                 raise PermissionDenied("denied")
             return call(connection, name, params, key)
         self.client.call_tool = denied
-        with self.assertRaises(PermissionDenied):
-            self.workflow("tick", "routine", "tick-run").discover()
+        outcome = self.workflow("tick", "routine", "tick-run").discover()
+        self.assertEqual(outcome["status"], "partial")
+        self.assertEqual(self.client.tasks["tick"]["status"], "done")
         self.assertEqual(len(self.client.tasks), 2)
 
     def test_one_pull_request_metadata_failure_does_not_starve_another(self):
@@ -789,12 +973,11 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(outcome["blocked"][0]["number"], 7)
         self.assertEqual(len(outcome["dispatched"]), 1)
 
-    def test_routine_finishes_scan_and_uses_separate_followup_for_blocked_keys(self):
+    def test_routine_description_is_code_only(self):
         from bootstrap.paperclip_review import routine_requests
         description = routine_requests(self.config, "/private/config.json")["routine"]["body"]["description"]
-        self.assertIn("separate", description)
-        self.assertIn("finish", description.casefold())
-        self.assertIn("not a child or blocker", description)
+        self.assertIn("Code-only discovery:", description)
+        self.assertIn("completes its native execution", description)
 
     def test_wrong_reported_commit_is_rejected_at_publication(self):
         expert = self.prepared()
@@ -1059,8 +1242,8 @@ class WorkflowTest(unittest.TestCase):
             result = subprocess.run([sys.executable, str(script), "routine", "--config", str(EXAMPLE)],
                                     cwd=directory, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            description = json.loads(result.stdout)["routine"]["body"]["description"]
-            command = shlex.split(description.split("`")[1])
+            checker = json.loads(result.stdout)["checker"]["body"]["adapterConfig"]
+            command = [checker["command"]] + checker["args"]
             self.assertEqual(command[:2], [sys.executable, str(script)])
             self.assertEqual(command[-1], str(EXAMPLE))
         expert = self.workflow("tick", "routine", "tick-run").discover()[0]

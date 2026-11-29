@@ -53,6 +53,10 @@ The current helpers dispatch native expert/reviewer tasks, validate the
 completed result and submit one classified APPROVE/COMMENT summary through
 the existing gateway. Author policy gates content access; exact head/base
 and eligibility are checked again before a unique send reservation.
+Discovery itself is a Python-only process. It closes its own scan on complete
+or partial outcomes without waiting for downstream reviews.
+Durable dispatch/review conflicts get an idempotent operator followup; transient
+read errors do not start another agent.
 Reviewers do not execute PR tests or repository scripts. CI owns PR test results;
 existing CI evidence is optional review context, not a review admission gate.
 Paperclip owns write deduplication. The publisher uses its native write receipt

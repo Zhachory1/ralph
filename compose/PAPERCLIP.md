@@ -276,8 +276,8 @@ Inspect the disabled requests without credentials or API calls:
 python3 bootstrap/paperclip_review.py routine --config compose/pr-review.example.json
 ```
 
-This prints JSON only, with a paused routine and disabled trigger. Do not apply
-it or enable the routine yet. Keep real
+This prints JSON only: a Python process-checker configuration, paused routine and
+disabled trigger. Do not apply it or enable the routine yet. Keep real
 identities, routing and native company/project/connection references in private
 configuration, not this public example.
 Generate requests from the permanent installed checkout: commands embed the
@@ -292,7 +292,7 @@ variables. Do not substitute board credentials or the operator's `gh` identity.
 
 | Action | Intended caller | Effect |
 | --- | --- | --- |
-| `discover` | Native routine's coordinator | Filter assigned open/non-draft PRs by author/repository policy; dispatch keyed standalone expert tasks. |
+| `discover` | Native routine's process checker | Filter assigned open/non-draft PRs by author/repository policy; dispatch keyed standalone expert tasks and close the scan. |
 | `delegate` | Expert task | Create an independent reviewer child with a self-contained plan and a native dependency. |
 | `preflight` | Reviewer task | Revalidate pinned metadata and policy before reading contents. |
 | `record-result --result <json-file>` | Reviewer task | Save its structured result in its own `review-result` document. The reviewer then completes its native task. |
@@ -332,10 +332,15 @@ operator attention, not a manual POST or a new key. Normal `publish` can resume
 through Paperclip with the original key and payload; the native gateway owns
 write deduplication. Preserve send intents and receipts across restarts.
 
-Each coordinator execution scans and hands off; it does not wait for review
-delivery or a single key's reconciliation. Report partial failures and keep
-operator waits on separate key-specific native tasks, not children/blockers of
-the scan task. Otherwise routine coalescing would hold future ticks.
+Discovery uses a dedicated process agent without a model or AI connection.
+Python closes its owned scan after complete or partial results; expert and
+reviewer work remains independent. Partial results still exit 2.
+Durable dispatch uncertainty or a pending-review conflict creates one
+key-specific operator task, not a model task or a blocker of the scan.
+Transient read failures remain partial scans without operator-task churn.
+For a coordinator identity change, pause discovery and finish old requests first.
+Retain their send documents and the existing ledger, then update `routineAgentId`
+and the routine assignee together. Do not convert a shared CTO agent or rewrite history.
 
 The publisher uses the native write/replay receipt and exact GitHub
 account/head/body readback. A replay receipt alone does not prove publication.

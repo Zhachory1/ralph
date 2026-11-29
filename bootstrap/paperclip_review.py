@@ -293,20 +293,24 @@ def render_summary(result, pr, publisher, publisher_id=None, *, legacy_checks=Fa
 
 def routine_requests(config, config_path="<private-config-path>"):
     validate_config(config)
+    arguments = [os.path.abspath(__file__), "discover", "--config", os.path.abspath(config_path)]
     return {
+        "checker": {
+            "method": "PATCH",
+            "path": "/api/agents/" + quote(config["routineAgentId"], safe=""),
+            "body": {"adapterType": "process", "runner": "legacy", "runtimeConfig": {},
+                     "adapterConfig": {"command": sys.executable, "args": arguments,
+                                       "cwd": os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                       "timeoutSec": 180}},
+        },
         "routine": {
             "method": "POST",
             "path": "/api/companies/" + quote(config["companyId"], safe="") + "/routines",
             "body": {
                 "projectId": config["projectId"],
                 "title": "PR review discovery",
-                "description": "Run `{} discover --config {}` in the native routine task. "
-                               "Finish the scan with a complete or PARTIAL report; do not wait for reviews. "
-                               "For blocked keys requiring human reconciliation, use the Paperclip skill to create "
-                               "a separate native key-specific followup, not a child or blocker of this scan. "
-                               "Do not reset "
-                               "unknown intents or claim full completion from the CLI exit alone.".format(
-                    _command(), shlex.quote(os.path.abspath(config_path))),
+                "description": "Code-only discovery: " + shlex.join([sys.executable] + arguments)
+                               + "; completes its native execution.",
                 "assigneeAgentId": config["routineAgentId"],
                 "priority": "medium",
                 "status": "paused",
@@ -453,8 +457,9 @@ class ReviewWorkflow:
         self._actor()
         validate_ledger_issue(client.get_issue(config["ledgerIssueId"]),
                               config["companyId"], config["projectId"])
-        client.open_gateway(context["taskId"], config["projectId"])
-        self._identity()
+        if context["agentId"] != config["routineAgentId"]:
+            client.open_gateway(context["taskId"], config["projectId"])
+            self._identity()
 
     def _actor(self):
         agent = self.client.get_me()
@@ -467,6 +472,11 @@ class ReviewWorkflow:
                 or task.get("assigneeAgentId") != self.context["agentId"]
                 or task.get("assigneeUserId") is not None):
             raise ReviewError("Native actor or task mismatch")
+        if self.context["agentId"] == self.config["routineAgentId"]:
+            runtime = agent.get("runtimeConfig")
+            if (agent.get("adapterType") != "process" or not isinstance(runtime, dict)
+                    or "aiConnection" in runtime):
+                raise ReviewError("Discovery requires a process actor without an AI connection")
         validate_run(self.client.get_run(self.context["runId"]), self.context["runId"],
                      self.config["companyId"], self.context["agentId"],
                      self.context["taskId"], "running")
@@ -670,9 +680,47 @@ class ReviewWorkflow:
                      data.get("ownerTaskId"), run["status"])
         return data
 
+    def _operator_followup(self, plan):
+        owner = self._actor().get("responsibleUserId")
+        pr = plan["pr"]
+        description = (
+            "Review request {} for {}#{} at {} needs dispatch or pending-review reconciliation. "
+            "Inspect the retained native records; do not reset an intent or post a duplicate review."
+        ).format(plan["key"], pr["repo"], pr["number"], pr["head"])
+        task = self.client.create_issue(self.config["companyId"], {
+            "projectId": self.config["projectId"], "parentId": None,
+            "assigneeAgentId": None, "assigneeUserId": owner,
+            "status": "todo" if owner else "backlog",
+            "title": "Reconcile review {}#{} at {}".format(pr["repo"], pr["number"], pr["head"][:8]),
+            "description": description, "initialPlan": description,
+            "idempotencyKey": _document_key("review-followup", plan["key"]),
+        })
+        if (not isinstance(task, dict) or not _string(task.get("id"))
+                or task.get("companyId") != self.config["companyId"]
+                or task.get("projectId") != self.config["projectId"]
+                or task.get("parentId") is not None or task.get("assigneeAgentId") is not None):
+            raise ReviewError("Operator followup acknowledgement unavailable")
+        return task["id"]
+
     def discover(self):
         if self.context["agentId"] != self.config["routineAgentId"]:
             raise ReviewError("Discovery requires routine actor")
+        self._actor()
+        try:
+            self.client.open_gateway(self.context["taskId"], self.config["projectId"])
+            self._identity()
+            output = self._discover()
+        except (ReviewError, ProtocolError):
+            output = {"status": "partial", "dispatched": None, "blocked": [{
+                "error": "Discovery authority or complete evidence unavailable"}]}
+        if self._actor().get("status") not in ("todo", "in_progress", "done"):
+            raise ReviewError("Scan execution is held")
+        task = self.client.update_issue(self.context["taskId"], {"status": "done"})
+        if task.get("id") != self.context["taskId"] or task.get("status") != "done":
+            raise ReviewError("Scan execution completion unavailable")
+        return output
+
+    def _discover(self):
         if not self.config["authors"]:
             return []
         query = "is:pr is:open assignee:" + self.config["assignmentLogin"]
@@ -731,9 +779,15 @@ class ReviewWorkflow:
                 dispatched.append(self._reserve_task(plan["analysisKey"], plan, None, route["expertAgentId"]))
             except (PermissionDenied, SearchIncomplete):
                 raise
-            except (ReviewError, ProtocolError):
-                blocked.append({"repo": pr["repo"], "number": pr["number"], "head": pr["head"],
-                                "key": plan["key"] if plan else None, "error": reason})
+            except (ReviewError, ProtocolError) as error:
+                item = {"repo": pr["repo"], "number": pr["number"], "head": pr["head"],
+                        "key": plan["key"] if plan else None, "error": reason}
+                if plan and (isinstance(error, DispatchUnknown) or reason == "review conflict"):
+                    try:
+                        item["followupTaskId"] = self._operator_followup(plan)
+                    except (ReviewError, ProtocolError):
+                        item["followupUnavailable"] = True
+                blocked.append(item)
         if blocked:
             return {"status": "partial", "dispatched": dispatched, "blocked": blocked}
         return dispatched

@@ -4,8 +4,11 @@
 > the current platform setup and recovery. The procedures below describe the
 > previous implementation.
 
-For native assigned-PR reviews, `routine` only prints paused routine and disabled
-trigger requests. The other helper actions require a real owning Paperclip run;
+For native assigned-PR reviews, `routine` only prints process-checker configuration,
+paused routine and disabled trigger requests. Use a dedicated checker identity,
+not a shared CTO. Pause and finish old requests before changing that identity;
+retain the ledger and send documents. The other helper actions require a real
+owning Paperclip run;
 they are not manual operator substitutes for the normal expert/reviewer path.
 Do not apply or enable requests before native qualification and launch approval.
 For an uncertain send, keep its native intent and reconcile GitHub state; never

@@ -12,6 +12,8 @@ are also unauthorized. Instance policy belongs in private configuration:
 [PR maintenance](../compose/PAPERCLIP.md#pr-maintenance-prelaunch).
 Reviewers inspect pinned code without executing PR tests; writer verification
 and CI test execution remain separate responsibilities.
+Assigned-review discovery uses a dedicated Python process checker with no AI
+connection; expert and reviewer agents remain separate.
 Per-PR requests use the existing native ledger and task storage; discovery and
 individual PR failures do not require another queue or service.
 Active-only maintenance polling reuses this ledger without discovering or admitting new jobs.
