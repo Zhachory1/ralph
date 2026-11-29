@@ -25,6 +25,112 @@ class MaintenanceRegressionTest(unittest.TestCase):
         doc = self.native.get_document("ledger", key)
         self.native.update_document("ledger", key, json.dumps(state), doc["latestRevisionId"])
 
+    def test_approved_unpublished_candidate_pushes_before_remote_comparison(self):
+        self.start_writer()
+        self.prepared()
+        self.native.finish()
+        self.native.actor("tick-3", "routine", "run-tick-3")
+        self.workflow().poll()
+        self.native.finish()
+        self.native.actor("step-3", "reviewer", "run-reviewer")
+        self.workflow().record_result({"outcome": "approve", "workspace": "/virtual/reviewer"})
+        self.native.finish()
+        self.native.actor("tick-4", "routine", "run-tick-4")
+        self.workflow().poll()
+        self.native.finish()
+        self.native.actor("step-4", "builder", "run-publisher")
+        comparisons = []
+
+        def contains(repo, ancestor, descendant):
+            comparisons.append((ancestor, descendant, self.git.calls.count("push")))
+            if descendant == "h":
+                raise maintain.MaintenanceError("Unpublished candidate: compare returned 404")
+            return ancestor == descendant
+
+        self.github.contains = contains
+        receipt = self.workflow().apply_effect("push")
+        self.assertEqual(self.git.calls.count("push"), 1)
+        self.assertEqual(comparisons, [("candidate", "candidate", 1)])
+        self.assertEqual(receipt["commit"], "candidate")
+        self.assertFalse(receipt["observed"])
+
+    def test_already_published_candidate_is_confirmed_without_push(self):
+        self.start_writer(material=False)
+        self.prepared(material=False)
+        self.github.pr["head"]["sha"] = "candidate"
+        receipt = self.workflow().apply_effect("push")
+        self.assertEqual(receipt["commit"], "candidate")
+        self.assertTrue(receipt["observed"])
+        self.assertNotIn("push", self.git.calls)
+
+    def test_final_publication_head_or_base_drift_never_pushes(self):
+        for field in ("head", "base"):
+            with self.subTest(field=field):
+                self.setUp()
+                self.start_writer(material=False)
+                self.prepared(material=False)
+                read = self.github.read_pr
+                reads = []
+
+                def changed(repo, number):
+                    reads.append(1)
+                    pr = read(repo, number)
+                    if len(reads) == 4:
+                        pr[field]["sha"] = "changed"
+                    return pr
+
+                self.github.read_pr = changed
+                with self.assertRaises(maintain.MaintenanceError):
+                    self.workflow().apply_effect("push")
+                self.assertEqual(len(reads), 4)
+                self.assertNotIn("push", self.git.calls)
+                self.assertEqual(next(iter(self.native.slot()["effects"].values()))["status"], "not_sent")
+
+    def test_unknown_push_with_failed_comparison_never_resends(self):
+        self.start_writer(material=False)
+        self.prepared(material=False)
+
+        def uncertain_push(workspace, prepared):
+            self.git.calls.append("push")
+            raise maintain.MaintenanceError("Push outcome unknown")
+
+        def failed_comparison(repo, ancestor, descendant):
+            raise maintain.MaintenanceError("Compare unavailable")
+
+        self.git.push = uncertain_push
+        self.github.contains = failed_comparison
+        with self.assertRaises(maintain.MaintenanceError):
+            self.workflow().apply_effect("push")
+        self.assertEqual(next(iter(self.native.slot()["effects"].values()))["status"], "unknown")
+        with self.assertRaises(maintain.MaintenanceError):
+            self.workflow().apply_effect("push")
+        self.assertEqual(self.git.calls.count("push"), 1)
+
+    def test_not_sent_push_retries_only_after_prior_run_settles(self):
+        self.start_writer(material=False)
+        self.prepared(material=False)
+        push = self.git.push
+
+        def not_started(workspace, prepared):
+            raise maintain.DispatchNotStarted("Git did not start")
+
+        self.git.push = not_started
+        with self.assertRaises(maintain.MaintenanceError):
+            self.workflow().apply_effect("push")
+        previous = next(iter(self.native.slot()["effects"].values()))
+        self.assertEqual(previous["status"], "not_sent")
+        with self.assertRaisesRegex(maintain.MaintenanceError, "Prior attempt is not proved settled"):
+            self.workflow().apply_effect("push")
+        self.native.finish()
+        self.native.tasks["step-2"]["status"] = "in_progress"
+        self.native.actor("step-2", "builder", "run-builder-retry")
+        self.git.push = push
+        receipt = self.workflow().apply_effect("push")
+        self.assertEqual(receipt["commit"], "candidate")
+        self.assertEqual(self.git.calls.count("push"), 1)
+        self.assertNotEqual(next(iter(self.native.slot()["effects"].values()))["intentRef"], previous["intentRef"])
+        self.assertIsNotNone(self.native.get_document(previous["intentRef"]["taskId"], previous["intentRef"]["key"]))
+
     def test_reply_readback_spawn_failure_never_authorizes_duplicate_post(self):
         self.start_writer(material=False)
         self.prepared(material=False)

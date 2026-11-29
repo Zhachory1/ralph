@@ -25,6 +25,9 @@ launch remain paused. Configured author login/account ID must identify the
 actual PR author; publisher identity is separate. Use only the owning native
 run and managed GitHub launcher for non-rendering actions. On an unknown
 effect, preserve its intent and reconcile with readback; do not reset or resend.
+An unpublished candidate needs no pre-push GitHub comparison: the helper checks
+its local Git evidence and current PR pins, then confirms publication by readback.
+This does not authorize resending an unknown push outcome.
 On a partial poll, inspect its individual jobs and errors: other PRs may have
 advanced. Discovery errors do not discard saved requests. Keep their ledger
 claims and task identities so the next poll can resume without duplicates.

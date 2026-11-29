@@ -1419,14 +1419,20 @@ class MaintenanceWorkflow:
             refreshed = self._payload(operation, source, body, data, job, preparation)
             if refreshed != payload:
                 raise MaintenanceError("Publication payload changed after admission")
-            self._publication_pr(self.github.read_pr(data["repo"], data["number"]), job, preparation,
-                                 fix=operation != "push")
+            current = self.github.read_pr(data["repo"], data["number"])
+            self._publication_pr(current, job, preparation, fix=operation != "push")
         except (MaintenanceError, ProtocolError):
             entry.update(status="not_sent", proof="final_preflight_rejected_before_transport")
             self._effect_outcome(key, logical, entry)
             raise
         try:
-            receipt = self._confirm(operation, payload)
+            if (operation == "push" and not preparation["existing"]
+                    and current["head"]["sha"] == preparation["prepared"]["head"]
+                    and current["head"]["sha"] != preparation["prepared"]["commit"]):
+                # GitHub cannot compare a candidate it has not received yet.
+                receipt = None
+            else:
+                receipt = self._confirm(operation, payload)
         except (MaintenanceError, ProtocolError):
             receipt, not_sent = None, True
         if receipt is None and not not_sent:

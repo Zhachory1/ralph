@@ -27,6 +27,9 @@ and records a prepared result. Material changes require review of the exact
 attached commit/tree/base before checked push, replies and thread resolution.
 The independent reviewer inspects that candidate without executing PR tests or
 supplying passed-check evidence; the writer and CI retain those responsibilities.
+For a first push, the helper uses the approved local candidate and fresh remote
+head/base pins. GitHub cannot compare an unpublished candidate. Post-push
+readback and uncertain-outcome reconciliation still require remote confirmation.
 One clarification and one review correction are allowed. A blocker closes write
 admission and asks one human-only native question; the answer settles the old
 job, never executes its text or resumes its budget. Unknown writes require

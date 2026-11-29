@@ -422,7 +422,10 @@ them.
 
 Writers diagnose, test, and fetch/merge the actual target base in a separate
 checkout; reviewers independently inspect the prepared candidate. Writer
-verification and CI-status handling remain unchanged. The helper exposes no
+verification and CI-status handling remain unchanged. The helper admits a first
+push from approved local ancestry/tree evidence and fresh PR pins; GitHub cannot
+compare an unpublished candidate. Remote readback confirms publication, and
+unknown outcomes remain reconciliation-only. The helper exposes no
 arbitrary-command runner. No merge, rebase,
 force-push or permission bypass is allowed. Repository permissions remain the
 real trust boundary; this is not a full-shell sandbox. On errors or unknown

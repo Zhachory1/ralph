@@ -14,6 +14,8 @@ Reviewers inspect pinned code without executing PR tests; writer verification
 and CI test execution remain separate responsibilities.
 Per-PR requests use the existing native ledger and task storage; discovery and
 individual PR failures do not require another queue or service.
+Maintenance first-push admission uses approved local Git objects and fresh PR
+pins; remote confirmation remains the publication and recovery evidence.
 Review publication reuses the native gateway's invocation receipt and stable
 operation key. It does not require a separate administrative audit integration.
 
