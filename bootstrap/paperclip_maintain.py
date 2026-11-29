@@ -497,12 +497,22 @@ def _binding(run):
 
 
 def _pin(pr):
+    def optional_object(parent, key, path):
+        value = parent.get(key)
+        if value is None:
+            return {}
+        if not isinstance(value, dict):
+            raise MaintenanceError("Invalid pull request pin object: " + path)
+        return value
+
+    if not isinstance(pr, dict):
+        raise MaintenanceError("Invalid pull request pin object")
     result = [pr.get("number"), pr.get("state"), pr.get("body")]
-    author = pr.get("user") or {}
+    author = optional_object(pr, "user", "user")
     result.extend([author.get("id"), str(author.get("login", "")).casefold()])
     for kind in ("head", "base"):
-        value = pr.get(kind) or {}
-        repo = value.get("repo") or {}
+        value = optional_object(pr, kind, kind)
+        repo = optional_object(value, "repo", kind + ".repo")
         result.extend([value.get("sha"), value.get("ref"), repo.get("id"),
                        str(repo.get("full_name", "")).casefold()])
     return result

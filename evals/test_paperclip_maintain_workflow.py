@@ -307,6 +307,31 @@ class WorkflowTest(unittest.TestCase):
         key = maintain.slot_key("company", 13, 2)
         self.assertEqual(json.loads(self.native.documents["ledger", key]["body"])["active"]["phase"], "expert")
 
+    def test_malformed_snapshot_is_isolated_before_reading_content(self):
+        self.actionable()
+        self.github.open_pr_refs = lambda author: [("owner/repo", 1), ("owner/repo", 2)]
+        first = copy.deepcopy(self.github.pr)
+        second = dict(first, number=2)
+        self.github.read_pr = lambda repo, number: copy.deepcopy({1: first, 2: second}[number])
+        second_evidence = dict(self.github.evidence, pr=second)
+
+        malformed = copy.deepcopy(first)
+        malformed["head"]["repo"] = "not an object"
+        gh = object.__new__(maintain.GitHubCLI)
+        gh.read_pr = lambda *args: copy.deepcopy(malformed)
+        gh._pages = gh._threads = gh._checks = lambda *args: self.fail("PR 1 content was read")
+        self.github.snapshot = lambda repo, number, *args, **kwargs: (
+            gh.snapshot(repo, number, *args, **kwargs) if number == 1 else copy.deepcopy(second_evidence)
+        )
+
+        result = self.workflow().poll()
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual([error["number"] for error in result["errors"]], [1])
+        self.assertEqual(self.native.tasks["tick"]["status"], "done")
+        self.assertEqual(len(self.native.created), 1)
+        key = maintain.slot_key("company", 13, 2)
+        self.assertEqual(json.loads(self.native.documents["ledger", key]["body"])["active"]["phase"], "expert")
+
     def test_identity_drift_before_snapshot_cannot_admit_job_or_read_content(self):
         self.actionable()
         gh = object.__new__(maintain.GitHubCLI)
