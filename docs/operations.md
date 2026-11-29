@@ -43,6 +43,7 @@ The checker cannot create or answer that human-only question on the owner's beha
 On a partial poll, inspect its individual jobs and errors: other PRs may have
 advanced. Discovery errors do not discard saved requests. Keep their ledger
 claims and task identities so the next poll can resume without duplicates.
+Use `poll --active-only` in the owning native run to advance accepted jobs without new intake.
 Pausing future intake does not quiesce admitted jobs. See
 [PR maintenance status and boundaries](../compose/PAPERCLIP.md#pr-maintenance-prelaunch).
 

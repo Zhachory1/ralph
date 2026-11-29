@@ -1878,12 +1878,12 @@ class MaintenanceWorkflow:
             return self._new_step(key, doc, data, "publish", job["writer"])
         raise MaintenanceError("Unknown maintenance result")
 
-    def poll(self):
+    def poll(self, active_only=False):
         if self.context["agentId"] != self.config["routineAgentId"]:
             raise MaintenanceError("Polling requires the code checker")
         self._authority()
         try:
-            output = self._poll()
+            output = self._poll(active_only=active_only)
         except (MaintenanceError, ProtocolError, ReviewError, KeyError, TypeError):
             output = {"status": "partial", "jobs": [], "errors": [{
                 "status": "held", "reason": "Complete managed GitHub or native evidence unavailable",
@@ -1893,14 +1893,15 @@ class MaintenanceWorkflow:
             raise MaintenanceError("Poll execution completion unavailable")
         return output
 
-    def _poll(self):
+    def _poll(self, active_only=False):
         self._identity()
         outcomes, errors, seen = [], [], set()
-        try:
-            refs = self.github.open_pr_refs(self.config["authorLogin"])
-        except (MaintenanceError, ProtocolError, ReviewError, KeyError, TypeError):
-            refs = []
-            errors.append({"status": "held", "reason": "Complete GitHub discovery unavailable"})
+        refs = []
+        if not active_only:
+            try:
+                refs = self.github.open_pr_refs(self.config["authorLogin"])
+            except (MaintenanceError, ProtocolError, ReviewError, KeyError, TypeError):
+                errors.append({"status": "held", "reason": "Complete GitHub discovery unavailable"})
         candidates = []
         for item in self.client.list_documents(self.config["ledgerIssueId"]):
             key = item.get("key", "")
@@ -1967,7 +1968,7 @@ class MaintenanceWorkflow:
                         outcomes.append(self._close(key, doc, data))
                         continue
                     outcomes.append(self._advance(key, doc, data))
-                elif needs_job(evidence, data):
+                elif not active_only and needs_job(evidence, data):
                     outcomes.append(self._new_job(key, doc, data, evidence))
             except (MaintenanceError, ProtocolError, ReviewError, KeyError, TypeError):
                 errors.append({"number": number, "status": "held"})
@@ -1983,6 +1984,7 @@ def main(argv=None):
     parser.add_argument("--workspace")
     parser.add_argument("--source")
     parser.add_argument("--body")
+    parser.add_argument("--active-only", action="store_true")
     args = parser.parse_args(argv)
     try:
         with open(args.config, encoding="utf-8") as file:
@@ -1991,7 +1993,8 @@ def main(argv=None):
         if ((args.command == "record-result") != bool(args.result)
                 or (args.command in ("reply", "resolve")) != bool(args.source)
                 or (args.command == "reply") != bool(args.body)
-                or (args.command == "prepare-review" and not args.workspace)):
+                or (args.command == "prepare-review" and not args.workspace)
+                or (args.active_only and args.command != "poll")):
             raise MaintenanceError("Arguments do not match the selected action")
         if args.command == "routine":
             output = routine_requests(config, args.config)
@@ -2018,6 +2021,8 @@ def main(argv=None):
                             break
                 else:
                     raise MaintenanceError("Concurrent readback continuation limit reached")
+            elif args.command == "poll" and args.active_only:
+                output = workflow.poll(active_only=True)
             else:
                 output = getattr(workflow, args.command)()
         print(json.dumps(output, indent=2))
