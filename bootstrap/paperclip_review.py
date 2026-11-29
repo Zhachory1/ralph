@@ -113,6 +113,8 @@ def validate_config(config):
     if any(not re.fullmatch(r"[A-Za-z0-9-]+", login)
            for login in config["authors"] + [config["assignmentLogin"], config["publisherLogin"]]):
         raise ReviewError("Invalid review login")
+    if type(config.get("reviewHistoryUnfiltered", False)) is not bool:
+        raise ReviewError("Invalid review configuration")
     overrides = config.get("repoOverrides", {})
     if not isinstance(overrides, dict):
         raise ReviewError("Invalid review configuration")
@@ -907,16 +909,18 @@ class ReviewWorkflow:
             url = "https://github.com/{}/pull/{}#pullrequestreview-{}".format(
                 intent["pr"]["repo"], intent["pr"]["number"], review["id"])
             name = _document_key("receipt", intent["key"])
+            status = "submitted"
             try:
                 existing = self.client.get_document(self.config["ledgerIssueId"], name)
             except DocumentNotFound:
-                if not _string(invocation):
-                    return {"status": "existing_review", "url": url}
-                receipt = {"key": intent["key"], "reviewId": review["id"], "url": url,
-                           "invocationId": invocation, "payloadHash": intent["payloadHash"],
-                           "resultRevisionId": intent["resultRevisionId"],
-                           "ownerTaskId": intent["ownerTaskId"]}
-                self.client.create_document(self.config["ledgerIssueId"], name, _encoded(receipt))
+                if _string(invocation):
+                    receipt = {"key": intent["key"], "reviewId": review["id"], "url": url,
+                               "invocationId": invocation, "payloadHash": intent["payloadHash"],
+                               "resultRevisionId": intent["resultRevisionId"],
+                               "ownerTaskId": intent["ownerTaskId"]}
+                    self.client.create_document(self.config["ledgerIssueId"], name, _encoded(receipt))
+                else:
+                    status = "existing_review"
             else:
                 stored = self._ledger_body(name, existing, intent["ownerAgentId"])
                 receipt = {"key": intent["key"], "reviewId": review["id"], "url": url,
@@ -935,7 +939,7 @@ class ReviewWorkflow:
                     raise ReviewError("Result revision changed after submission")
             except (ReviewError, ProtocolError, KeyError, TypeError):
                 return {"status": "submitted_stale", "url": url}
-            return {"status": "submitted", "url": url}
+            return {"status": status, "url": url}
         except (ReviewError, ProtocolError, KeyError, TypeError):
             return unknown
 
@@ -997,6 +1001,8 @@ class ReviewWorkflow:
             return self._reconcile(intent, plan)
         if prior is not None:
             return {"status": "existing_review"}
+        if self.config.get("reviewHistoryUnfiltered") is not True:
+            raise ReviewError("Unfiltered review history is not qualified")
         if existing is None:
             try:
                 self.client.create_document(ledger, name, _encoded(intent))

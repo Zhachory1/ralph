@@ -45,6 +45,8 @@ Reviewers do not execute PR tests or repository scripts. CI owns PR test results
 existing CI evidence is optional review context, not a review admission gate.
 Paperclip owns write deduplication. The publisher uses its native write receipt
 and GitHub readback, not an administrative audit query, to report delivery.
+Exact readback is checked against the current publisher, PR pin and reviewer
+result revision even when the gateway acknowledgement was lost.
 The Director replaced pending/inline reviews with one submitted summary.
 Routine wiring remains paused and unqualified; see the
 [current status](../compose/PAPERCLIP.md#assigned-pr-reviews-prelaunch).
