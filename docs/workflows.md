@@ -31,7 +31,10 @@ For a first push, the helper uses the approved local candidate and fresh remote
 head/base pins. GitHub cannot compare an unpublished candidate. Post-push
 readback and uncertain-outcome reconciliation still require remote confirmation.
 One clarification and one review correction are allowed. A blocker closes write
-admission and asks one human-only native question; the answer settles the old
+admission, and the owning step asks one human-only native question from its own
+run. The checker cannot ask it on another task's behalf. A retained held step
+without a question uses the existing interaction API through its live owner.
+The answer settles the old
 job, never executes its text or resumes its budget. Unknown writes require
 readback, not retries. A fresh expert receives the verified human decision.
 No merge, rebase or force-push is permitted.

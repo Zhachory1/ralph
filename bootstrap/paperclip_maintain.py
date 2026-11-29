@@ -1181,8 +1181,8 @@ class MaintenanceWorkflow:
         step["resultRef"] = self._ref(self.context["taskId"], result_key, record)
         self._result_state(job, step, result)
         if job["phase"] == "held":
-            self._save(key, doc, data)
-            return {"status": "held", "result": step["resultRef"]}
+            doc = self._save(key, doc, data)
+            return dict(self._hold(key, doc, data, request=True), result=step["resultRef"])
         self._save(key, doc, data)
         if result["outcome"] == "prepared" and not result["material"]:
             return {"status": "ready", "result": step["resultRef"]}
@@ -1575,24 +1575,33 @@ class MaintenanceWorkflow:
                 raise MaintenanceError("Completed publication no longer has exact GitHub evidence")
         return completed
 
-    def _hold(self, key, doc, data):
+    def _hold(self, key, doc, data, request=False):
         job = data["active"]
         step = next(value for value in job["steps"] if value["id"] == job["current"])
+        if job["blockerRef"]["taskId"] != step["taskId"]:
+            raise MaintenanceError("Human blocker execution mismatch")
         result = self._evidence(job["blockerRef"], step["agentId"])
+        if (result.get("jobId") != job["id"] or result.get("stepId") != step["id"]
+                or result.get("outcome") not in ("block", "changes")):
+            raise MaintenanceError("Human blocker result mismatch")
         reason = result.get("reason", "Material review correction budget exhausted: " + result.get("instructions", ""))
         unblock = result.get("unblock", "Review the requested corrections and provide a scoped direction for a new job.")
         question = {"schema": "paperclip.question_set.v1", "questions": [{
             "id": "unblock", "prompt": reason + "\n\nRequired action: " + unblock,
             "required": True, "answerMode": "text", "textValidation": {"minLength": 1}}]}
         token = _key("hold", job["id"])
+        body = {"kind": "ask_user_questions", "idempotencyKey": token, "resolverPolicy": "human_only",
+                "continuationPolicy": "wake_assignee", "title": "PR maintenance blocked",
+                "payload": {"version": 1, "questionSet": question}}
+        if request and (self.context["taskId"] != step["taskId"] or self.context["agentId"] != step["agentId"]):
+            raise MaintenanceError("Human blocker owner mismatch")
         matches = [item for item in self.client.list_interactions(step["taskId"])
                    if item.get("idempotencyKey") == token]
         if not matches:
+            if not request:
+                return {"status": "held", "taskId": step["taskId"], "request": body}
             self._authority()
-            self.client.create_interaction(step["taskId"], {
-                "kind": "ask_user_questions", "idempotencyKey": token, "resolverPolicy": "human_only",
-                "continuationPolicy": "wake_assignee", "title": "PR maintenance blocked",
-                "payload": {"version": 1, "questionSet": question}})
+            self.client.create_interaction(step["taskId"], body)
             matches = [item for item in self.client.list_interactions(step["taskId"])
                        if item.get("idempotencyKey") == token]
         if len(matches) != 1:
@@ -1600,21 +1609,30 @@ class MaintenanceWorkflow:
         item = matches[0]
         if (item.get("issueId") != step["taskId"] or item.get("companyId") != self.config["companyId"]
                 or item.get("kind") != "ask_user_questions"
-                or item.get("createdByAgentId") != self.config["routineAgentId"]
+                or item.get("createdByAgentId") != step["agentId"]
                 or item.get("effectiveResolverPolicy") != "human_only"
                 or item.get("continuationPolicy") != "wake_assignee"
                 or (item.get("payload") or {}).get("questionSet") != question):
             raise MaintenanceError("Human blocker request identity mismatch")
         source = self.client.get_run(item.get("sourceRunId"))
         source_task = self.client.get_issue(_binding(source))
-        if (source_task.get("companyId") != self.config["companyId"]
+        if (source_task.get("id") != step["taskId"] or source_task.get("companyId") != self.config["companyId"]
                 or source_task.get("projectId") != self.config["projectId"]):
             raise MaintenanceError("Human blocker request origin mismatch")
         try:
             validate_run(source, item["sourceRunId"], self.config["companyId"],
-                         self.config["routineAgentId"], source_task["id"], source.get("status"))
+                         step["agentId"], step["taskId"], source.get("status"))
         except ReviewError:
             raise MaintenanceError("Human blocker request provenance mismatch") from None
+        waiting = {"status": "held", "taskId": step["taskId"], "interactionId": item["id"]}
+        if item.get("status") == "pending":
+            task = self.client.get_issue(step["taskId"])
+            if task.get("status") != "in_review":
+                waiting.update(taskStatus=task.get("status"), ownerAction=(
+                    "Do not recreate the card. The owning actor must use native API/completion for the "
+                    "in_review waiting posture; respect any new human block, cancellation, or reassignment."))
+        if request:
+            return waiting
         answer = item.get("result") or {}
         answers = answer.get("answers") or []
         resolved = (item.get("status") == "answered" and _string(item.get("resolvedByUserId"))
@@ -1623,7 +1641,7 @@ class MaintenanceWorkflow:
                     and any(value.get("questionId") == "unblock" and _string(value.get("otherText"))
                             for value in answers))
         if not resolved or any(self.client.live_runs(value["taskId"]) for value in job["steps"] if value["taskId"]):
-            return {"status": "held", "taskId": step["taskId"], "interactionId": item["id"]}
+            return waiting
         if any(effect.get("status") not in ("confirmed", "not_sent") for effect in job["effects"].values()):
             return {"status": "unknown", "taskId": step["taskId"], "interactionId": item["id"]}
         # A human answer permits a fresh job, never execution of answer text or extra old-job retries.

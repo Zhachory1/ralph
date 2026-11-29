@@ -406,7 +406,14 @@ passed-check evidence. Every result has an `outcome` field.
 Material changes require independent approval of the exact prepared
 commit/tree/base and result revision, from a clean reviewer checkout at that
 commit. `block` must name `reason` and the exact human `unblock` action.
-Holds use one native `human_only` question, not Chat or routine reports.
+Holds use one native `human_only` question from the blocked step's own run, not
+Chat or routine reports. Paperclip binds the question's source run to its target
+task; the checker only observes and reconciles it. For an older held step with
+no question, its live owner can submit the helper's request through Paperclip's
+existing interaction API. This does not admit PR work or reopen writes. A pending
+question requires the owning actor to leave its task `in_review` through the
+native API or completion path. The helper reports missing waiting posture but
+does not overwrite a newer human hold, cancellation, or assignment.
 An answer closes the old job after all admitted runs and writes settle. A fresh
 expert receives the verified human decision as context, not executable
 instructions or extra old-job budget. Pending human input or a held ancestor

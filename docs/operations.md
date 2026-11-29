@@ -28,6 +28,12 @@ effect, preserve its intent and reconcile with readback; do not reset or resend.
 An unpublished candidate needs no pre-push GitHub comparison: the helper checks
 its local Git evidence and current PR pins, then confirms publication by readback.
 This does not authorize resending an unknown push outcome.
+If an older held step has no question, resume its owning actor only to submit the
+helper's rendered request through Paperclip's interaction API. This does not admit
+fixes or publication. The owning actor leaves the pending question in `in_review`.
+If card creation succeeds before that transition, use the existing card and the
+native completion/API path; do not recreate it or overwrite a newer human hold.
+The checker cannot create or answer that human-only question on the owner's behalf.
 On a partial poll, inspect its individual jobs and errors: other PRs may have
 advanced. Discovery errors do not discard saved requests. Keep their ledger
 claims and task identities so the next poll can resume without duplicates.

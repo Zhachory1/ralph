@@ -67,6 +67,8 @@ class Native:
         return self.get_issue(task)
 
     def create_interaction(self, task, body):
+        if self.runs[self.run]["issueId"] != task:
+            raise ProtocolError("Run is not bound to interaction task")
         identifier = "question-" + str(len(self.interactions) + 1)
         result = dict(body, id=identifier, issueId=task, companyId="company", status="pending",
                       createdByAgentId=self.agent, sourceRunId=self.run, effectiveResolverPolicy="human_only")

@@ -16,6 +16,9 @@ Per-PR requests use the existing native ledger and task storage; discovery and
 individual PR failures do not require another queue or service.
 Maintenance first-push admission uses approved local Git objects and fresh PR
 pins; remote confirmation remains the publication and recovery evidence.
+Maintenance hold questions originate in their owning task's run. Paperclip's
+run-to-target interaction check enforces that boundary; the checker only observes
+and reconciles the question.
 Review publication reuses the native gateway's invocation receipt and stable
 operation key. It does not require a separate administrative audit integration.
 
