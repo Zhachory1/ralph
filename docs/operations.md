@@ -25,6 +25,11 @@ launch remain paused. Configured author login/account ID must identify the
 actual PR author; publisher identity is separate. Use only the owning native
 run and managed GitHub launcher for non-rendering actions. On an unknown
 effect, preserve its intent and reconcile with readback; do not reset or resend.
+For a structured `waiting` result, the owning actor yields this execution with
+monitor continuation, then reruns `finish` on wake. The monitor allows three
+checks within the original fifteen-minute timeout. Exhaustion or inability to
+schedule requires the ordinary owner hold; do not replace an unrelated monitor
+or migrate existing human-held tasks.
 An unpublished candidate needs no pre-push GitHub comparison: the helper checks
 its local Git evidence and current PR pins, then confirms publication by readback.
 If the final check already sees the candidate, missing readback does not trigger a push.

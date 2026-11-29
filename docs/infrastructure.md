@@ -17,6 +17,8 @@ individual PR failures do not require another queue or service.
 Maintenance first-push admission uses approved local Git objects and requires
 the fresh PR head to match the pinned old head and differ from the candidate.
 Remote confirmation remains the publication and recovery evidence.
+Uncertain maintenance writes use the owning task's native issue monitor for up
+to three readback wakes within fifteen minutes; no new queue is introduced.
 Maintenance hold questions originate in their owning task's run. Paperclip's
 run-to-target interaction check enforces that boundary; the checker only observes
 and reconciles the question.

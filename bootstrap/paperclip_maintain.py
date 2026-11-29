@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit
 
@@ -30,12 +31,23 @@ SEARCH_RESULT_WINDOW = 1000
 TIMEOUT_SECONDS = 30
 TERMINAL_RUN_STATUSES = ("succeeded", "failed", "cancelled", "timed_out")
 DOCUMENT_KEY_MAX = 64
+READBACK_ATTEMPTS = 3
+READBACK_TIMEOUT = timedelta(minutes=15)
+READBACK_INTERVAL = timedelta(minutes=1)
 LOGIN = re.compile(r"[A-Za-z0-9-]+\Z")
 REPO = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+\Z")
 
 
 class MaintenanceError(ValueError):
     """Maintenance authority or complete evidence was not established."""
+
+
+class PublicationPending(MaintenanceError):
+    """An admitted publication requires read-only reconciliation."""
+
+
+class GitHubNotFound(MaintenanceError):
+    """The managed CLI returned GitHub's explicit not-found response."""
 
 
 class DispatchNotStarted(MaintenanceError):
@@ -266,9 +278,16 @@ class GitHubCLI:
             result = self.runner([self.executable, "api", "--hostname", "github.com"] + arguments,
                                  input=json.dumps(body) if body is not None else None,
                                  text=True, capture_output=True, timeout=TIMEOUT_SECONDS, env=self.env)
-            if result.returncode or "continuing without" in result.stderr.casefold():
+            if "continuing without" in result.stderr.casefold():
+                raise MaintenanceError("Managed GitHub read failed")
+            if result.returncode:
+                error = json.loads(result.stdout, object_pairs_hook=unique_object)
+                if isinstance(error, dict) and error.get("status") == "404":
+                    raise GitHubNotFound("Managed GitHub object not found")
                 raise MaintenanceError("Managed GitHub read failed")
             return json.loads(result.stdout, object_pairs_hook=unique_object)
+        except GitHubNotFound:
+            raise
         except OSError:
             raise DispatchNotStarted("Managed GitHub process did not start") from None
         except (subprocess.SubprocessError, ValueError, TypeError):
@@ -459,11 +478,16 @@ class GitHubCLI:
         if comment_id is not None:
             if type(comment_id) is not int or comment_id < 1:
                 raise MaintenanceError("Invalid response comment ID")
-            return [self._rest("repos/{}/{}{}".format(payload["repo"], collection, comment_id))]
+            try:
+                return [self._rest("repos/{}/{}{}".format(payload["repo"], collection, comment_id))]
+            except GitHubNotFound:
+                pass
         endpoint = "repos/{}/{}/{}/comments".format(
             payload["repo"], "pulls" if payload["kind"] == "thread" else "issues", payload["number"])
-        return [comment for comment in self._pages(endpoint)
-                if payload["marker"] in comment.get("body", "")
+        comments = self._pages(endpoint)
+        if comment_id is not None:
+            return [comment for comment in comments if comment.get("id") == comment_id]
+        return [comment for comment in comments if payload["marker"] in comment.get("body", "")
                 and (comment.get("user") or {}).get("id") == payload["accountId"]]
 
     def post_reply(self, payload):
@@ -1268,7 +1292,7 @@ class MaintenanceWorkflow:
                            + "\n\n" + marker)
         return payload
 
-    def _confirm(self, operation, payload, response_id=None):
+    def _confirm(self, operation, payload, response_id=None, old_head=None):
         if operation == "push":
             current = self.github.read_pr(payload["repo"], payload["number"])
             head = current["head"]
@@ -1276,6 +1300,8 @@ class MaintenanceWorkflow:
                     or head["repo"]["id"] != payload["headRepoId"]
                     or head["repo"]["full_name"].casefold() != payload["headRepo"].casefold()
                     or head["ref"] != payload["headRef"]):
+                return None
+            if head["sha"] == old_head and head["sha"] != payload["commit"]:
                 return None
             if self.github.contains(payload["headRepo"], payload["commit"], head["sha"]):
                 return {"commit": payload["commit"], "head": head["sha"]}
@@ -1329,7 +1355,10 @@ class MaintenanceWorkflow:
             if effect["status"] not in ("dispatching", "unknown"):
                 continue
             intent = self._intent(effect["intentRef"])
-            receipt = self._confirm(intent["operation"], intent["payload"], effect.get("responseId"))
+            old_head = None
+            if intent["operation"] == "push" and (data.get("active") or {}).get("id") == intent["jobId"]:
+                old_head = self._inputs(data["active"])["pr"]["head"]["sha"]
+            receipt = self._confirm(intent["operation"], intent["payload"], effect.get("responseId"), old_head)
             if receipt is None:
                 continue
             effect["status"], effect["receipt"] = "confirmed", receipt
@@ -1368,13 +1397,12 @@ class MaintenanceWorkflow:
             return dict(previous["receipt"], historical=True)
         if previous and previous["status"] in ("dispatching", "unknown"):
             intent = self._intent(previous["intentRef"])
-            receipt = self._confirm(operation, intent["payload"], previous.get("responseId"))
+            receipt = self._confirm(operation, intent["payload"], previous.get("responseId"),
+                                    preparation["prepared"]["head"])
             if receipt is None:
-                raise MaintenanceError("External outcome remains unknown; no resend")
+                raise PublicationPending("External outcome remains unknown; no resend")
             previous.update(status="confirmed", receipt=receipt)
-            self._set_effect(data, logical, previous)
-            self._save(key, doc, data)
-            return receipt
+            return self._effect_outcome(key, logical, previous)["receipt"]
         self.preflight()
         self._identity()
         payload = self._payload(operation, source, body, data, job, preparation)
@@ -1413,6 +1441,7 @@ class MaintenanceWorkflow:
         self._set_effect(data, logical, entry)
         doc = self._save(key, doc, data)
         response_id, not_sent, invoked = None, False, False
+        confirmation_error = None
         try:
             self.preflight()
             self._identity()
@@ -1452,9 +1481,10 @@ class MaintenanceWorkflow:
             except (MaintenanceError, ProtocolError):
                 pass
             try:
-                receipt = self._confirm(operation, payload, response_id)
-            except (MaintenanceError, ProtocolError):
+                receipt = self._confirm(operation, payload, response_id, preparation["prepared"]["head"])
+            except (MaintenanceError, ProtocolError) as error:
                 receipt = None
+                confirmation_error = error
         entry.update(status="confirmed" if receipt is not None else "not_sent" if not_sent else "unknown")
         if response_id is not None:
             entry["responseId"] = response_id
@@ -1463,8 +1493,103 @@ class MaintenanceWorkflow:
         entry = self._effect_outcome(key, logical, entry)
         receipt = entry.get("receipt") if entry["status"] == "confirmed" else None
         if receipt is None:
+            if confirmation_error is not None:
+                raise confirmation_error
+            if entry["status"] in ("dispatching", "unknown"):
+                raise PublicationPending("Publication outcome unknown; no resend")
             raise MaintenanceError("Publication not confirmed; preserve its intent")
         return receipt
+
+    def wait_for_readback(self):
+        self.preflight()
+        _, _, _, job, step = self._current()
+        if (job["phase"] != "effects" or job["writer"] != self.context["agentId"]
+                or not any(effect.get("status") in ("dispatching", "unknown", "confirmed")
+                           and effect.get("taskId") == self.context["taskId"]
+                           for effect in job["effects"].values())):
+            raise MaintenanceError("No current publication needs reconciliation")
+        task = self.client.get_issue(self.context["taskId"])
+        if (task.get("status") != "in_progress" or task.get("assigneeAgentId") != self.context["agentId"]
+                or task.get("assigneeUserId") is not None):
+            raise MaintenanceError("Native wait ownership unavailable")
+        self._human_gate(task)
+        # The checker may have confirmed the write before this owner installed its wait.
+        if not any(effect.get("status") in ("dispatching", "unknown") for effect in job["effects"].values()):
+            return {"status": "confirmed"}
+        policy = task.get("executionPolicy")
+        if policy is not None and not isinstance(policy, dict):
+            raise MaintenanceError("Invalid execution policy")
+        state = task.get("executionState") or {}
+        if not isinstance(state, dict):
+            raise MaintenanceError("Invalid execution state")
+        existing = (policy or {}).get("monitor")
+        prior = state.get("monitor")
+        service = "maintenance-readback-" + step["id"]
+        for monitor in (existing, prior):
+            if monitor is not None and (not isinstance(monitor, dict)
+                    or monitor.get("kind") != "external_service"
+                    or monitor.get("serviceName") != service
+                    or monitor.get("externalRef") not in (step["id"], "[redacted]")):
+                raise MaintenanceError("Unrelated native monitor cannot be replaced")
+        if existing and existing.get("externalRef") != step["id"]:
+            raise MaintenanceError("Native monitor reference changed")
+        saved = existing or prior
+        attempts = task.get("monitorAttemptCount", 0) or 0
+        if (type(attempts) is not int or attempts < 0 or attempts >= READBACK_ATTEMPTS
+                or (not saved and attempts)
+                or (prior and prior.get("attemptCount", attempts) != attempts)):
+            raise MaintenanceError("Publication readback attempts exhausted")
+        now = datetime.now(timezone.utc)
+        if saved:
+            if saved.get("maxAttempts") != READBACK_ATTEMPTS:
+                raise MaintenanceError("Publication readback bounds changed")
+            try:
+                timeout = datetime.fromisoformat(saved["timeoutAt"].replace("Z", "+00:00"))
+                if timeout.utcoffset() is None:
+                    raise ValueError
+            except (KeyError, AttributeError, TypeError, ValueError):
+                raise MaintenanceError("Publication readback timeout unavailable") from None
+        else:
+            timeout = now + READBACK_TIMEOUT
+        next_time = now + READBACK_INTERVAL
+        if now >= timeout or (not existing and next_time >= timeout):
+            raise MaintenanceError("Publication readback timeout exhausted")
+        if existing:
+            next_check = task.get("monitorNextCheckAt")
+            try:
+                scheduled = datetime.fromisoformat(next_check.replace("Z", "+00:00"))
+                if (scheduled.utcoffset() is None or not now < scheduled < timeout
+                        or existing.get("nextCheckAt") != next_check):
+                    raise ValueError
+            except (AttributeError, TypeError, ValueError):
+                raise MaintenanceError("Native readback schedule invalid") from None
+            monitor = existing
+        else:
+            next_check = next_time.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            monitor = {"kind": "external_service", "serviceName": service, "externalRef": step["id"],
+                       "nextCheckAt": next_check, "scheduledBy": "assignee",
+                       "timeoutAt": timeout.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+                       "maxAttempts": READBACK_ATTEMPTS,
+                       "notes": "Leave the task in_progress. Do not record a result or mark it done. "
+                                "Yield with monitor continuation; on wake, run finish. Never resend an unknown write."}
+            updated = dict(policy or {}, monitor=monitor)
+            task = self.client.update_issue(self.context["taskId"],
+                                            {"executionPolicy": updated, "expectedExecutionPolicy": policy})
+        for task in (task, self.client.get_issue(self.context["taskId"])):
+            returned_monitor = (task.get("executionPolicy") or {}).get("monitor") or {}
+            if (task.get("id") != self.context["taskId"] or task.get("status") != "in_progress"
+                    or task.get("assigneeAgentId") != self.context["agentId"]
+                    or task.get("assigneeUserId") is not None
+                    or task.get("monitorNextCheckAt") != next_check
+                    or any(returned_monitor.get(name) != monitor.get(name)
+                           for name in ("kind", "serviceName", "externalRef", "nextCheckAt",
+                                        "timeoutAt", "maxAttempts"))):
+                raise MaintenanceError("Native readback monitor acknowledgement unavailable")
+        self._human_gate(task)
+        return {"status": "waiting", "reason": "Read-only reconciliation; do not resend unknown publication.",
+                "nextCheckAt": next_check,
+                "ownerAction": "Leave the task in_progress. Do not record a result or mark it done. "
+                               "Yield with monitor continuation; on wake, run finish."}
 
     def finish(self):
         self.preflight()
@@ -1881,9 +2006,18 @@ def main(argv=None):
                 output = workflow.record_result(result, workspace=args.workspace)
             elif args.command == "prepare-review":
                 output = workflow.prepare_review(args.workspace)
-            elif args.command in ("push", "reply", "resolve"):
-                output = workflow.apply_effect(args.command, source=args.source, body=args.body,
-                                               workspace=args.workspace)
+            elif args.command in ("push", "reply", "resolve", "finish"):
+                for _ in range(READBACK_ATTEMPTS + 1):
+                    try:
+                        output = (workflow.finish() if args.command == "finish" else workflow.apply_effect(
+                            args.command, source=args.source, body=args.body, workspace=args.workspace))
+                        break
+                    except PublicationPending:
+                        output = workflow.wait_for_readback()
+                        if output["status"] == "waiting":
+                            break
+                else:
+                    raise MaintenanceError("Concurrent readback continuation limit reached")
             else:
                 output = getattr(workflow, args.command)()
         print(json.dumps(output, indent=2))
