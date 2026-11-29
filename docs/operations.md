@@ -27,6 +27,7 @@ run and managed GitHub launcher for non-rendering actions. On an unknown
 effect, preserve its intent and reconcile with readback; do not reset or resend.
 An unpublished candidate needs no pre-push GitHub comparison: the helper checks
 its local Git evidence and current PR pins, then confirms publication by readback.
+If the final check already sees the candidate, missing readback does not trigger a push.
 This does not authorize resending an unknown push outcome.
 If an older held step has no question, resume its owning actor only to submit the
 helper's rendered request through Paperclip's interaction API. This does not admit

@@ -1425,20 +1425,18 @@ class MaintenanceWorkflow:
             entry.update(status="not_sent", proof="final_preflight_rejected_before_transport")
             self._effect_outcome(key, logical, entry)
             raise
+        # The pinned old head is a verified local ancestor; GitHub may not have the candidate yet.
+        push_from_pin = (operation == "push" and not preparation["existing"]
+                         and current["head"]["sha"] == preparation["prepared"]["head"]
+                         and current["head"]["sha"] != payload["commit"])
         try:
-            if (operation == "push" and not preparation["existing"]
-                    and current["head"]["sha"] == preparation["prepared"]["head"]
-                    and current["head"]["sha"] != preparation["prepared"]["commit"]):
-                # GitHub cannot compare a candidate it has not received yet.
-                receipt = None
-            else:
-                receipt = self._confirm(operation, payload)
+            receipt = None if push_from_pin else self._confirm(operation, payload)
         except (MaintenanceError, ProtocolError):
             receipt, not_sent = None, True
         if receipt is None and not not_sent:
             try:
-                if operation == "push" and preparation["existing"]:
-                    raise DispatchNotStarted("An existing fix cannot trigger a Git push")
+                if operation == "push" and not push_from_pin:
+                    raise DispatchNotStarted("Git push requires the pinned pre-publication head")
                 invoked = True
                 if operation == "push":
                     self._git().push(workspace or preparation["prepared"]["workspace"], preparation["prepared"])
