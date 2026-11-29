@@ -332,6 +332,43 @@ class WorkflowTest(unittest.TestCase):
         key = maintain.slot_key("company", 13, 2)
         self.assertEqual(json.loads(self.native.documents["ledger", key]["body"])["active"]["phase"], "expert")
 
+    def test_malformed_thread_comment_is_isolated_from_other_prs(self):
+        self.actionable()
+        self.github.open_pr_refs = lambda author: [("owner/repo", 1), ("owner/repo", 2)]
+        first = self.github.pr
+        second = dict(first, number=2)
+        self.github.read_pr = lambda repo, number: copy.deepcopy({1: first, 2: second}[number])
+        second_evidence = dict(self.github.evidence, pr=second)
+
+        def connection(nodes):
+            return {"nodes": nodes, "pageInfo": {"hasNextPage": False}}
+
+        replies = iter([
+            {"repository": {"pullRequest": {"reviewThreads": connection([
+                {"id": "thread-1", "isResolved": False},
+            ])}}},
+            {"node": {"comments": connection([None])}},
+        ])
+        gh = object.__new__(maintain.GitHubCLI)
+        gh.read_pr = self.github.read_pr
+        gh._graphql = lambda query, variables: next(replies)
+        gh._pages = lambda endpoint: []
+        gh._checks = lambda repo, sha: ([], [])
+        self.github.snapshot = lambda repo, number, *args, **kwargs: (
+            gh.snapshot(repo, number, *args, **kwargs) if number == 1 else copy.deepcopy(second_evidence)
+        )
+
+        result = self.workflow().poll()
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual([error["number"] for error in result["errors"]], [1])
+        self.assertEqual(self.native.tasks["tick"]["status"], "done")
+        self.assertEqual(len(self.native.created), 1)
+        self.assertEqual(self.native.created[0]["assigneeAgentId"], "expert")
+        first_key = maintain.slot_key("company", 13, 1)
+        self.assertIsNone(json.loads(self.native.documents["ledger", first_key]["body"])["active"])
+        key = maintain.slot_key("company", 13, 2)
+        self.assertEqual(json.loads(self.native.documents["ledger", key]["body"])["active"]["phase"], "expert")
+
     def test_identity_drift_before_snapshot_cannot_admit_job_or_read_content(self):
         self.actionable()
         gh = object.__new__(maintain.GitHubCLI)

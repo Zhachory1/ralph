@@ -21,8 +21,9 @@ See [as-built behavior and gates](../compose/PAPERCLIP.md#pr-maintenance-prelaun
 Discovery supplies new PR references. Saved per-PR jobs continue through direct
 PR reads if discovery fails, and one PR's read or dispatch failure does not stop
 other jobs. If the initial snapshot metadata is malformed, the poll reports the
-affected PR without reading its reviews or checks. Durable claims and tasks
-survive interrupted polls and are reused.
+affected PR without reading its reviews or checks. Malformed review comments
+also hold only the affected PR. Durable claims and tasks survive interrupted
+polls and are reused.
 
 The writer diagnoses and tests in a separate checkout, merges the actual base,
 and records a prepared result. Material changes require review of the exact

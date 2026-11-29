@@ -145,11 +145,13 @@ def _feedback_items(reviews, threads, confirmed_receipt_ids):
             raise MaintenanceError("Incomplete review comments") from None
         if not isinstance(comments, list):
             raise MaintenanceError("Incomplete review comments")
-        root = comments[0].get("databaseId") if comments else None
-        for comment in comments:
+        root = None
+        for index, comment in enumerate(comments):
             if (not isinstance(comment, dict) or not _string(comment.get("id"))
                     or not isinstance(comment.get("body"), str) or not _string(comment.get("updatedAt"))):
                 raise MaintenanceError("Incomplete review comment")
+            if index == 0:
+                root = comment.get("databaseId")
             if (comment["id"] in confirmed
                     or (type(comment.get("databaseId")) is int and comment["databaseId"] in confirmed)):
                 continue
