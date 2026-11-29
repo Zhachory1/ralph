@@ -282,6 +282,7 @@ class WorkflowTest(unittest.TestCase):
                 code = main(["discover", "--config", str(path)])
         self.assertEqual(code, 2)
         self.assertEqual(json.loads(out.getvalue())["status"], "partial")
+        self.assertEqual(json.loads(out.getvalue())["blocked"][0]["error"], "unavailable")
         self.assertEqual(self.client.tasks["tick"]["status"], "done")
         self.assertEqual(len(self.client.tasks), 2)
 

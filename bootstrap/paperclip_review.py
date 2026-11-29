@@ -710,9 +710,9 @@ class ReviewWorkflow:
             self.client.open_gateway(self.context["taskId"], self.config["projectId"])
             self._identity()
             output = self._discover()
-        except (ReviewError, ProtocolError):
+        except (ReviewError, ProtocolError) as error:
             output = {"status": "partial", "dispatched": None, "blocked": [{
-                "error": "Discovery authority or complete evidence unavailable"}]}
+                "error": str(error)}]}
         if self._actor().get("status") not in ("todo", "in_progress", "done"):
             raise ReviewError("Scan execution is held")
         task = self.client.update_issue(self.context["taskId"], {"status": "done"})
