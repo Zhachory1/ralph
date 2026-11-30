@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
@@ -19,6 +20,7 @@ APPROVALS = ("prd", *DESIGNS, "launch-packet")
 MAX_PASSES = 2
 SHA = re.compile(r"[0-9a-f]{40}")
 TEMPLATES = Path(__file__).resolve().parents[1] / "compose" / "feature-delivery"
+RESULT_MONITOR_PREFIX = "feature-result-"
 
 
 class FeatureError(ValueError):
@@ -43,7 +45,9 @@ def approval_request(target, director):
     return {"kind": "request_confirmation", "idempotencyKey": key_for("approval", target),
             "resolverPolicy": "human_only", "continuationPolicy": "wake_assignee",
             "addresseeUserId": director, "title": "Director approval: " + target["key"],
-            "payload": {"version": 1, "target": target, "supersedeOnUserComment": True}}
+            "payload": {"version": 1, "target": target, "supersedeOnUserComment": True,
+                        "prompt": f"Director: approve {target['key']} revision {target['revisionNumber']}, "
+                                  "or return it for revision?"}}
 
 
 def _target(card):
@@ -186,6 +190,7 @@ class FeatureDelivery:
         run = self.client.get_run(run_id)
         require(run.get("status") in allowed_status, "Feature evidence run did not finish successfully")
         review.validate_run(run, run_id, self.company, agent, issue, run["status"])
+        return run["status"]
 
     def _current(self, targets):
         require(all(self._pin(pin["issueId"], pin["key"]) == pin for pin in targets),
@@ -227,9 +232,10 @@ class FeatureDelivery:
 
     def _root_ready(self):
         require(self.task == self.root, "Only the feature root may admit stages")
-        self._owns("expert", None)
+        task = self._owns("expert", None)
         require(not any(card.get("status") == "pending" for card in self.client.list_interactions(self.root)),
                 "Feature root already has a pending human decision")
+        return task
 
     def _check_inputs(self, stage, inputs):
         self._goal()
@@ -279,10 +285,69 @@ class FeatureDelivery:
         if task["status"] != "done":
             return None, {"status": "waiting_for_child", "stage": stage, "issueId": task["id"]}
         doc, rev = self._revision(task["id"], "result")
-        self._provenance(rev, self.roles[stage], task["id"], ("succeeded",))
+        status = self._provenance(rev, self.roles[stage], task["id"], ("running", "succeeded"))
+        wait = self._result_monitor(task["id"], rev["createdByRunId"], status == "running")
+        if wait:
+            return None, dict(wait, stage=stage, issueId=task["id"])
         result = json.loads(doc["body"], object_pairs_hook=maintain.unique_object)
         require(isinstance(result, dict) and result.get("inputs") == inputs, "Worker result input mismatch")
         return result, self._doc_pin(doc)
+
+    def _result_monitor(self, child, run_id, running):
+        task = self._root_ready()
+        policy = task.get("executionPolicy")
+        existing = (policy or {}).get("monitor")
+        prior = (task.get("executionState") or {}).get("monitor")
+        service = RESULT_MONITOR_PREFIX + key_for(child, run_id)
+
+        def own(monitor):
+            return (monitor.get("kind") == "external_service" and monitor.get("scheduledBy") == "assignee"
+                    and re.fullmatch(RESULT_MONITOR_PREFIX + r"feature-v1-[0-9a-f]{64}",
+                                     monitor.get("serviceName") or ""))
+
+        if not running:
+            if existing and own(existing) and existing["serviceName"] == service:
+                updated = self.client.update_issue(self.root, {
+                    "executionPolicy": dict(policy, monitor=None), "expectedExecutionPolicy": policy})
+                require(not updated.get("monitorNextCheckAt")
+                        and not (updated.get("executionPolicy") or {}).get("monitor"),
+                        "Feature result monitor removal not acknowledged")
+            return None
+
+        require((not existing or (own(existing) and existing["serviceName"] == service))
+                and (not prior or own(prior)) and (existing or not task.get("monitorNextCheckAt")),
+                "Unrelated native monitor cannot be replaced")
+        previous = existing or (prior if prior and prior["serviceName"] == service else None)
+        now = datetime.now(timezone.utc)
+        timeout = now + maintain.READBACK_TIMEOUT
+        if previous:
+            require(previous.get("maxAttempts") == maintain.READBACK_ATTEMPTS,
+                    "Feature result monitor bounds changed")
+            timeout = datetime.fromisoformat(previous["timeoutAt"].replace("Z", "+00:00"))
+        next_time = now + maintain.READBACK_INTERVAL
+        if (task.get("monitorAttemptCount", 0) >= maintain.READBACK_ATTEMPTS or now >= timeout
+                or (not existing and (next_time >= timeout or (previous and prior["status"] != "triggered")))):
+            return {"status": "hold", "reason": "Feature result recheck exhausted or cleared; preserve the hold"}
+
+        def stamp(when):
+            return when.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+        monitor = existing or {"kind": "external_service", "serviceName": service,
+                               "scheduledBy": "assignee", "nextCheckAt": stamp(next_time),
+                               "timeoutAt": stamp(timeout), "maxAttempts": maintain.READBACK_ATTEMPTS,
+                               "notes": "Wait for the feature worker run to finish; rerun advance on wake."}
+        if not existing:
+            task = self.client.update_issue(self.root, {
+                "executionPolicy": dict(policy or {}, monitor=monitor), "expectedExecutionPolicy": policy})
+        saved = (task.get("executionPolicy") or {}).get("monitor") or {}
+        scheduled = datetime.fromisoformat(monitor["nextCheckAt"].replace("Z", "+00:00"))
+        require(task.get("id") == self.root and task.get("status") == "in_progress"
+                and task.get("assigneeAgentId") == self.roles["expert"] and not task.get("assigneeUserId")
+                and scheduled < timeout
+                and task.get("monitorNextCheckAt") == monitor["nextCheckAt"]
+                and all(saved.get(key) == value for key, value in monitor.items()),
+                "Feature result monitor not acknowledged")
+        return {"status": "waiting_for_result", "nextCheckAt": monitor["nextCheckAt"]}
 
     def _publish(self, key, result):
         body = result.get("body")
@@ -422,6 +487,10 @@ class FeatureDelivery:
         self._check_inputs(stage, plan["inputs"])
         if plan["pr"] and (stage == "review" or not recording):
             self._verify_pr(plan["pr"])
+        root = self._issue(self.root, "expert", None)
+        require(root.get("status") == "in_progress" and all(item.get("status") == "done" for item in root["blockedBy"])
+                and not any(card.get("status") == "pending" for card in self.client.list_interactions(self.root)),
+                "Feature root is not active or has a human hold")
         return plan
 
     def record(self, result):

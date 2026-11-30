@@ -2,8 +2,9 @@
 
 The opt-in [native feature adapter](../compose/PAPERCLIP.md#native-feature-delivery-merge-disabled)
 uses existing Paperclip issue, document and interaction APIs plus managed
-GitHub readback. It adds no daemon, service, runner, credential or upstream
-workspace setting.
+GitHub readback. The native issue monitor can wake the owning expert to
+recheck a still-running producer; it does not add a daemon, service, runner,
+credential or upstream workspace setting.
 
 > **v4 clean slate:** The Paperclip and PostgreSQL platform is described in
 > [compose/PAPERCLIP.md](../compose/PAPERCLIP.md). The infrastructure below

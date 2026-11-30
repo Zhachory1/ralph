@@ -31,6 +31,20 @@ class ApprovalTests(unittest.TestCase):
         self.assertFalse(feature.approved([self.card], pin(revision="revision-3"), "director"))
         self.assertFalse(feature.approved([self.card], dict(self.target, revisionNumber=3), "director"))
 
+    def test_confirmation_request_matches_native_payload_contract(self):
+        target = dict(self.target, issueId="11111111-1111-4111-8111-111111111111",
+                      documentId="22222222-2222-4222-8222-222222222222",
+                      revisionId="33333333-3333-4333-8333-333333333333")
+        request = feature.approval_request(target, "director")
+        self.assertEqual(request["kind"], "request_confirmation")
+        self.assertEqual(request["resolverPolicy"], "human_only")
+        self.assertEqual(request["continuationPolicy"], "wake_assignee")
+        self.assertEqual(request["addresseeUserId"], "director")
+        payload = request["payload"]
+        self.assertEqual(payload["version"], 1)
+        self.assertTrue(1 <= len(payload.get("prompt", "").strip()) <= 1000)
+        self.assertEqual(payload["target"], target)
+
     def test_non_acceptance_never_authorizes(self):
         for changes in ({"resolvedByUserId": "another-user"}, {"resolvedByAgentId": "agent"},
                         {"dismissedAt": "now"}, {"status": "pending"}, {"status": "rejected"},
@@ -151,8 +165,24 @@ class Native:
 
     def update_issue(self, issue, body):
         self.updates.append((issue, body))
-        self.issues[issue]["status"] = body["status"]
+        task = self.issues[issue]
+        if "status" in body:
+            task["status"] = body["status"]
+        if "executionPolicy" in body:
+            if task.get("executionPolicy") != body["expectedExecutionPolicy"]:
+                raise ProtocolError("execution policy changed")
+            task["executionPolicy"] = deepcopy(body["executionPolicy"])
+            monitor = (task["executionPolicy"] or {}).get("monitor")
+            task["monitorNextCheckAt"] = monitor["nextCheckAt"] if monitor else None
         return self.get_issue(issue)
+
+    def trigger_monitor(self):
+        monitor = self.root["executionPolicy"].pop("monitor")
+        self.root["executionPolicy"] = self.root["executionPolicy"] or None
+        self.root["monitorNextCheckAt"] = None
+        attempts = self.root["monitorAttemptCount"] = self.root.get("monitorAttemptCount", 0) + 1
+        self.root["executionState"] = {"monitor": dict(monitor, status="triggered", attemptCount=attempts,
+                                                      nextCheckAt=None)}
 
     def create_interaction(self, issue, body):
         card = dict(body, id=f"card-{len(self.cards) + 1}", issueId=issue, status="pending",
@@ -164,10 +194,10 @@ class Native:
         self.cards[-1].update(status="accepted", resolvedByUserId="director", result={"outcome": "accepted"})
         self.root["status"] = "in_progress"
 
-    def finish(self, issue, result, author=None):
+    def finish(self, issue, result, author=None, status="succeeded"):
         task = self.issues[issue]
         run = "run-" + issue
-        self.runs[run] = dict(self.runs["run"], id=run, issueId=issue, status="succeeded",
+        self.runs[run] = dict(self.runs["run"], id=run, issueId=issue, status=status,
                               agentId=author or task["assigneeAgentId"])
         plan = json.loads(self.documents[issue, "plan"]["body"])
         self.create_document(issue, "result", json.dumps(dict(result, inputs=plan["inputs"])), run)
@@ -239,6 +269,91 @@ class DispatchTests(unittest.TestCase):
         with self.assertRaisesRegex(feature.FeatureError, "writer mismatch"):
             self.advance()
         self.assertEqual(len(self.native.by_key), 1)
+
+    def test_done_before_run_success_schedules_bounded_recheck_and_recovers(self):
+        self.finish("research", {"body": "findings"}, status="running")
+        wait = self.advance()
+        self.assertEqual(wait["status"], "waiting_for_result")
+        root = self.native.root
+        first_monitor = deepcopy(root["executionPolicy"]["monitor"])
+        self.assertEqual(wait["nextCheckAt"], root["monitorNextCheckAt"])
+        self.assertEqual(len(self.native.by_key), 1)
+        self.assertEqual(self.advance(), wait)
+        self.native.trigger_monitor()
+        self.assertEqual(self.advance()["status"], "waiting_for_result")
+        monitor = root["executionPolicy"]["monitor"]
+        for field in ("serviceName", "timeoutAt", "maxAttempts"):
+            self.assertEqual(monitor[field], first_monitor[field])
+        self.native.runs["run-child"]["status"] = "succeeded"
+        self.assertEqual(self.advance()["stage"], "prd")
+        self.assertIsNone(root["monitorNextCheckAt"])
+
+    def test_rechecks_stop_at_native_bound_and_failed_producer_is_not_consumed(self):
+        self.finish("research", {"body": "findings"}, status="running")
+        self.assertEqual(self.advance()["status"], "waiting_for_result")
+        self.assertEqual(self.native.root["executionPolicy"]["monitor"]["maxAttempts"], 3)
+        for _ in range(2):
+            self.native.trigger_monitor()
+            self.assertEqual(self.advance()["status"], "waiting_for_result")
+        self.native.trigger_monitor()
+        self.assertEqual(self.advance()["status"], "hold")
+        self.assertIsNone(self.native.root["monitorNextCheckAt"])
+        self.native.runs["run-child"]["status"] = "failed"
+        with self.assertRaisesRegex(feature.FeatureError, "did not finish successfully"):
+            self.advance()
+        self.assertEqual(len(self.native.by_key), 1)
+
+    def test_unrelated_monitor_is_not_replaced(self):
+        self.finish("research", {"body": "findings"}, status="running")
+        self.native.root["executionPolicy"] = {"monitor": {"serviceName": "other", "scheduledBy": "board"}}
+        before = deepcopy(self.native.updates)
+        with self.assertRaisesRegex(feature.FeatureError, "Unrelated native monitor"):
+            self.advance()
+        self.assertEqual(self.native.updates, before)
+
+    def test_monitor_policy_cas_preserves_concurrent_board_schedule(self):
+        self.finish("research", {"body": "findings"}, status="running")
+        update = self.native.update_issue
+        board_policy = {"monitor": {"serviceName": "other", "scheduledBy": "board"}}
+
+        def concurrent_schedule(issue, body):
+            if issue == "feature":
+                self.native.root["executionPolicy"] = board_policy
+            return update(issue, body)
+
+        self.native.update_issue = concurrent_schedule
+        with self.assertRaisesRegex(ProtocolError, "execution policy changed"):
+            self.advance()
+        self.assertEqual(self.native.root["executionPolicy"], board_policy)
+        self.assertEqual(len(self.native.by_key), 1)
+
+    def test_running_evidence_with_wrong_issue_does_not_schedule_a_wait(self):
+        self.finish("research", {"body": "findings"}, status="running")
+        self.native.runs["run-child"]["issueId"] = "another-issue"
+        before = deepcopy(self.native.updates)
+        with self.assertRaisesRegex(ValueError, "Run provenance mismatch"):
+            self.advance()
+        self.assertEqual(self.native.updates, before)
+
+    def test_worker_rechecks_root_before_begin_and_record_without_root_checkout(self):
+        child = self.advance()["issueId"]
+        self.native.child["status"] = "in_progress"
+        self.native.root["checkoutRunId"] = None  # Expert has yielded to the child.
+        worker = feature.FeatureDelivery(self.native, None, self.native.config, "researcher", child)
+        self.assertEqual(worker.worker_plan()["stage"], "research")
+        for change in ({"status": "cancelled"}, {"status": "in_review"}, {"assigneeAgentId": "other"},
+                       {"assigneeUserId": "human"}, {"blockedBy": [{"status": "blocked"}]}):
+            with self.subTest(change=change):
+                original = deepcopy(self.native.root)
+                self.native.root.update(change)
+                with self.assertRaises(feature.FeatureError):
+                    worker.worker_plan()
+                with self.assertRaises(feature.FeatureError):
+                    worker.record({"body": "findings"})
+                self.assertNotIn((child, "result"), self.native.documents)
+                self.native.root.clear()
+                self.native.root.update(original)
+        self.assertEqual(worker.record({"body": "findings"})["key"], "result")
 
     def test_document_create_conflict_is_not_overwritten(self):
         self.finish("research", {"body": "findings"})

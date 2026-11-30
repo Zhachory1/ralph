@@ -13,6 +13,9 @@ Each workflow: entry, exit, owners, and how it fails. Where the parts run is in 
 An assigned expert advances one explicitly enrolled root. Each worker has a
 flat native task with a read-back initial plan and dependency edges. The root
 advances on child completion; `done` opens a dependency, not an evidence gate.
+Only succeeded producer runs supply evidence. If the child is already done
+while its verified producer is still running, the root yields to a bounded
+native recheck without admitting the next stage.
 PRD and Council-reviewed design decisions are Director-only confirmations of
 the exact current native revision. Changed pins require requalification.
 Council and code review each allow one correction; another adverse result
