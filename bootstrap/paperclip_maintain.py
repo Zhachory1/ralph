@@ -236,7 +236,8 @@ def needs_job(evidence, slot):
 
 def routine_requests(config, config_path="<private-config-path>"):
     validate_config(config)
-    arguments = [os.path.abspath(__file__), "poll", "--config", os.path.abspath(config_path)]
+    arguments = [str(Path(__file__).resolve().with_name("paperclip_direct.py")),
+                 "poll", "--flow", "maintenance", "--maintenance-config", os.path.abspath(config_path)]
     command = shlex.join([sys.executable] + arguments)
     return {
         "checker": {"method": "PATCH", "path": "/api/agents/" + quote(config["routineAgentId"], safe=""),
@@ -2028,6 +2029,9 @@ def main(argv=None):
     parser.add_argument("--body")
     parser.add_argument("--active-only", action="store_true")
     args = parser.parse_args(argv)
+    if args.command == "poll" and not args.active_only:
+        print("Legacy admission is retired; use paperclip_direct.py for new maintenance.", file=sys.stderr)
+        return 2
     try:
         with open(args.config, encoding="utf-8") as file:
             config = json.load(file, object_pairs_hook=unique_object)

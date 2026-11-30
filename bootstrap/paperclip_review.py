@@ -295,7 +295,8 @@ def render_summary(result, pr, publisher, publisher_id=None, *, legacy_checks=Fa
 
 def routine_requests(config, config_path="<private-config-path>"):
     validate_config(config)
-    arguments = [os.path.abspath(__file__), "discover", "--config", os.path.abspath(config_path)]
+    arguments = [os.path.join(os.path.dirname(os.path.abspath(__file__)), "paperclip_direct.py"),
+                 "poll", "--flow", "review", "--review-config", os.path.abspath(config_path)]
     return {
         "checker": {
             "method": "PATCH",
@@ -1054,7 +1055,7 @@ class ReviewWorkflow:
                 return {"status": "submission_unknown"}
             return self._reconcile(intent, plan)
         if prior is not None:
-            return {"status": "existing_review"}
+            return {"status": "existing_review" if existing is None else "submission_unknown"}
         if self.config.get("reviewHistoryUnfiltered") is not True:
             raise ReviewError("Unfiltered review history is not qualified")
         if existing is None:
@@ -1088,6 +1089,9 @@ def main(argv=None):
     parser.add_argument("--config", required=True)
     parser.add_argument("--result")
     args = parser.parse_args(argv)
+    if args.command in ("discover", "delegate"):
+        print("Legacy admission is retired; use paperclip_direct.py for new reviews.", file=sys.stderr)
+        return 2
     try:
         with open(args.config, encoding="utf-8") as config_file:
             config = json.load(config_file, object_pairs_hook=_unique_object)

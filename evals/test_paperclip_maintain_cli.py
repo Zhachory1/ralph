@@ -32,20 +32,23 @@ class MaintenanceCLITest(unittest.TestCase):
         self.assertEqual(body["adapterType"], "process")
         self.assertNotIn("aiConnection", body["runtimeConfig"])
         self.assertEqual(body["adapterConfig"]["args"][-1], str(self.config))
-        self.assertIn("poll", body["adapterConfig"]["args"])
+        self.assertEqual(body["adapterConfig"]["args"][1:4], ["poll", "--flow", "maintenance"])
+        self.assertTrue(body["adapterConfig"]["args"][0].endswith("paperclip_direct.py"))
 
     def test_poll_requires_native_run_credentials(self):
         with patch.dict(os.environ, {}, clear=True):
             self.assertNotEqual(self.call("poll"), 0)
 
-    def test_poll_uses_workflow_and_returns_partial_failure(self):
+    def test_legacy_fresh_poll_is_refused_before_native_authority(self):
         env = {"PAPERCLIP_API_URL": "http://127.0.0.1:3100",
                "PAPERCLIP_API_KEY": "placeholder", "PAPERCLIP_RUN_ID": "run"}
-        with patch.dict(os.environ, env, clear=True), patch.object(maintain, "PaperclipClient"), \
-                patch.object(maintain, "GitHubCLI"), patch.object(maintain, "MaintenanceWorkflow") as workflow:
+        with patch.dict(os.environ, env, clear=True), patch.object(
+                maintain, "PaperclipClient", side_effect=AssertionError("Legacy admission ran")) as client, \
+                patch.object(maintain, "MaintenanceWorkflow") as workflow:
             workflow.return_value.poll.return_value = {"status": "partial"}
             self.assertNotEqual(self.call("poll"), 0)
-            workflow.return_value.poll.assert_called_once_with()
+        client.assert_not_called()
+        workflow.assert_not_called()
 
     def test_record_result_routes_structured_file_and_workspace(self):
         result = Path(self.directory.name) / "result.json"

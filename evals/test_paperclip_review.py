@@ -4,7 +4,7 @@ import json
 import io
 import hashlib
 import shlex
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import os
 from pathlib import Path
 import subprocess
@@ -267,23 +267,11 @@ class WorkflowTest(unittest.TestCase):
             worker.discover()
         self.assertEqual(self.client.gateway_opens, 0)
 
-    def test_partial_gateway_failure_closes_scan_and_cli_exits_two(self):
-        from bootstrap.paperclip_review import main
-        self.client.actor("tick", "routine", "tick-run")
+    def test_partial_gateway_failure_closes_retained_legacy_scan(self):
         self.client.open_gateway = lambda *args: (_ for _ in ()).throw(ProtocolError("unavailable"))
-        env = {"PAPERCLIP_COMPANY_ID": "company", "PAPERCLIP_AGENT_ID": "routine",
-               "PAPERCLIP_RUN_ID": "tick-run", "PAPERCLIP_TASK_ID": "tick",
-               "PAPERCLIP_API_URL": "https://example.invalid", "PAPERCLIP_API_KEY": "placeholder"}
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "config.json"
-            path.write_text(json.dumps(self.config))
-            out = io.StringIO()
-            with patch.dict(os.environ, env, clear=True), patch(
-                    "bootstrap.paperclip_review.PaperclipClient", return_value=self.client), redirect_stdout(out):
-                code = main(["discover", "--config", str(path)])
-        self.assertEqual(code, 2)
-        self.assertEqual(json.loads(out.getvalue())["status"], "partial")
-        self.assertEqual(json.loads(out.getvalue())["blocked"][0]["error"], "unavailable")
+        result = self.workflow("tick", "routine", "tick-run").discover()
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["blocked"][0]["error"], "unavailable")
         self.assertEqual(self.client.tasks["tick"]["status"], "done")
         self.assertEqual(len(self.client.tasks), 2)
 
@@ -325,8 +313,8 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(checker["body"], {
             "adapterType": "process", "runner": "legacy", "runtimeConfig": {},
             "adapterConfig": {"command": sys.executable,
-                              "args": [str(ROOT / "bootstrap" / "paperclip_review.py"),
-                                       "discover", "--config", "/private/config.json"],
+                              "args": [str(ROOT / "bootstrap" / "paperclip_direct.py"),
+                                       "poll", "--flow", "review", "--review-config", "/private/config.json"],
                               "cwd": str(ROOT), "timeoutSec": 180}})
 
     def test_discover_delegate_and_publish_one_submitted_summary(self):
@@ -667,6 +655,22 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(self.workflow(expert, "expert", "publish-run-2").publish()["status"], "conflict")
         self.assertFalse([key for task, key in self.client.documents if key.startswith("send-")])
 
+    def test_saved_send_is_not_completed_by_a_later_manual_review(self):
+        expert = self.prepared()
+        self.client.lose_reservation = True
+        self.assertEqual(self.workflow(expert, "expert", "reserve-run").publish()["status"],
+                         "submission_unknown")
+        original = {key: doc.copy() for (task, key), doc in self.client.documents.items()
+                    if key.startswith("send-")}
+        self.client.lose_reservation = False
+        self.client.reviews.append({"id": 32, "state": "COMMENTED", "user": {"id": 9, "login": "publisher"},
+                                    "commit_id": "h", "body": "A later manual review"})
+        self.assertEqual(self.workflow(expert, "expert", "resume-run").publish()["status"],
+                         "submission_unknown")
+        self.assertEqual({key: doc for (task, key), doc in self.client.documents.items()
+                          if key.startswith("send-")}, original)
+        self.assertEqual(self.client.invocations, [])
+
     def test_head_drift_stops_before_reservation(self):
         expert = self.prepared()
         self.client.head = "new"
@@ -719,28 +723,19 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(self.workflow(expert, "expert", "publish-run").publish()["status"],
                          "submission_unknown")
 
-    def test_cli_discover_runs_using_native_environment_and_plan(self):
+    def test_legacy_cli_refuses_new_discovery_and_delegation_before_authority(self):
         from bootstrap.paperclip_review import main
-        for task_env in (True, False):
-            with self.subTest(task_env=task_env):
-                self.setUp()
-                self.client.actor("tick", "routine", "tick-run")
-                env = {"PAPERCLIP_COMPANY_ID": "company", "PAPERCLIP_AGENT_ID": "routine",
-                       "PAPERCLIP_RUN_ID": "tick-run", "PAPERCLIP_API_URL": "https://example.invalid",
-                       "PAPERCLIP_API_KEY": "placeholder"}
-                if task_env:
-                    env["PAPERCLIP_TASK_ID"] = "tick"
-                with tempfile.TemporaryDirectory() as directory:
-                    path = Path(directory) / "config.json"
-                    path.write_text(json.dumps(self.config))
-                    stdout = io.StringIO()
-                    with patch.dict(os.environ, env, clear=True), patch(
-                            "bootstrap.paperclip_review.PaperclipClient", return_value=self.client), redirect_stdout(stdout):
-                        self.assertEqual(main(["discover", "--config", str(path)]), 0)
-                    expert = json.loads(stdout.getvalue())[0]
-                    plan = json.loads(self.client.get_document(expert, "plan")["body"])
-                    self.assertEqual(plan["kind"], "expert")
-                    self.assertIn("delegate --config", plan["instructions"])
+        env = {"PAPERCLIP_COMPANY_ID": "company", "PAPERCLIP_AGENT_ID": "routine",
+               "PAPERCLIP_RUN_ID": "run", "PAPERCLIP_TASK_ID": "tick",
+               "PAPERCLIP_API_URL": "https://example.invalid", "PAPERCLIP_API_KEY": "placeholder"}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text(json.dumps(self.config))
+            with patch.dict(os.environ, env, clear=True), redirect_stderr(io.StringIO()), patch(
+                    "bootstrap.paperclip_review.PaperclipClient", side_effect=AssertionError("Legacy admission ran")) as client:
+                self.assertEqual(main(["discover", "--config", str(path)]), 2)
+                self.assertEqual(main(["delegate", "--config", str(path)]), 2)
+        client.assert_not_called()
 
     def test_self_approval_uses_numeric_author_identity(self):
         from bootstrap.paperclip_review import render_summary
@@ -1274,7 +1269,7 @@ class WorkflowTest(unittest.TestCase):
                     self.assertEqual(json.loads(out.getvalue())["status"], status)
 
     def test_partial_discovery_cli_prints_partial_and_exits_nonzero(self):
-        from bootstrap.paperclip_review import main
+        from bootstrap.paperclip_direct import main
         env = {"PAPERCLIP_COMPANY_ID": "company", "PAPERCLIP_AGENT_ID": "routine",
                "PAPERCLIP_RUN_ID": "run", "PAPERCLIP_TASK_ID": "task",
                "PAPERCLIP_API_URL": "https://example.invalid", "PAPERCLIP_API_KEY": "placeholder"}
@@ -1283,11 +1278,12 @@ class WorkflowTest(unittest.TestCase):
             path.write_text(json.dumps(self.config))
             out = io.StringIO()
             worker = unittest.mock.Mock()
-            worker.discover.return_value = {"status": "partial", "dispatched": [], "blocked": []}
+            worker.poll.return_value = {"status": "partial", "tasks": [], "errors": []}
             with patch.dict(os.environ, env, clear=True), patch(
-                    "bootstrap.paperclip_review.PaperclipClient"), patch(
-                    "bootstrap.paperclip_review.ReviewWorkflow", return_value=worker), redirect_stdout(out):
-                code = main(["discover", "--config", str(path)])
+                    "bootstrap.paperclip_direct.PaperclipClient"), patch(
+                    "bootstrap.paperclip_direct.maintain.GitHubCLI"), patch(
+                    "bootstrap.paperclip_direct.DirectReview", return_value=worker), redirect_stdout(out):
+                code = main(["poll", "--flow", "review", "--review-config", str(path)])
             self.assertNotEqual(code, 0)
             self.assertEqual(json.loads(out.getvalue())["status"], "partial")
 
@@ -1302,7 +1298,7 @@ class WorkflowTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             checker = json.loads(result.stdout)["checker"]["body"]["adapterConfig"]
             command = [checker["command"]] + checker["args"]
-            self.assertEqual(command[:2], [sys.executable, str(script)])
+            self.assertEqual(command[:2], [sys.executable, str(ROOT / "bootstrap" / "paperclip_direct.py")])
             self.assertEqual(command[-1], str(EXAMPLE))
         expert = self.workflow("tick", "routine", "tick-run").discover()[0]
         plan = json.loads(self.client.get_document(expert, "plan")["body"])

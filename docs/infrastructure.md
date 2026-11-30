@@ -14,6 +14,8 @@ The [direct replacement](../compose/PAPERCLIP.md#direct-pr-workers-prelaunch)
 reuses those resources with code-only intake and execution-only worker profiles.
 Each direct flow uses one model task per PR; maintenance adds no reviewer task,
 review bundle or task-dependency machinery.
+Controlled native qualification passed on an isolated unmerged PR. That does not
+enable production recurrence; the routine renderers remain paused/disabled.
 Tool-profile binding does not install a GitHub connection for a new checker;
 both access controls must be satisfied before native qualification.
 Reviewers inspect pinned code without executing PR tests; writer verification

@@ -5,7 +5,7 @@
 > previous implementation.
 
 The [direct PR workers](../compose/PAPERCLIP.md#direct-pr-workers-prelaunch)
-are an unqualified local replacement, not a live cutover. Their renderers are
+passed controlled native qualification, not a production cutover. Their renderers are
 offline-only; install profiles and change native routing only with setup
 authorization. Keep legacy tasks and write intents intact. If a new process
 checker can list GitHub tools but calls fail, check both its tool-profile binding
@@ -14,6 +14,11 @@ identity or adding permissions.
 Direct maintenance uses only its original maintainer task for preparation and
 checked publication. Normal PR review handles eligible new heads separately;
 there is no maintenance-specific reviewer or dependency list to manage.
+Use `poll --target owner/repo#number` to constrain an operator run to one PR,
+including saved maintenance jobs. Without it, normal intake retains its full
+configured author/repository scope. Legacy fresh discovery/delegation and fresh
+maintenance polling are retired; use their recovery-only commands for saved
+records and never reset an uncertain write to make a new send.
 
 For native assigned-PR reviews, `routine` only prints process-checker configuration,
 paused routine and disabled trigger requests. Use a dedicated checker identity,

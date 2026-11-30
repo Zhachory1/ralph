@@ -15,8 +15,11 @@ routes Python intake directly to a reviewer or maintainer, without expert or
 publisher model tasks. Each flow uses one agent task per PR. The maintainer
 fixes, tests and pushes; normal PR review checks the new head. There is no
 maintenance reviewer child or dependency graph. Freshness, authorization, native
-receipts and human-controlled merges remain required. Neither direct path is
-qualified live; retain the older helpers below for existing requests.
+receipts and human-controlled merges remain required. Controlled native review,
+repair, re-review and no-loop polling passed on unmerged
+[#351](https://github.com/Zhachory1/ralph/pull/351). Production routines remain
+paused pending launch approval. Retain the older helpers below for saved records;
+their fresh-admission CLI paths are retired.
 
 ## PR maintenance (prelaunch)
 

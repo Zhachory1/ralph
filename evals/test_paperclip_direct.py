@@ -51,21 +51,6 @@ class DirectReviewAdmissionTest(unittest.TestCase):
     def candidate(self, active=None):
         return direct.review_candidate(self.github, self.config, "owner/repo", 7, active)
 
-    def test_configs_require_same_controller_company_project_and_publisher(self):
-        maintenance = {
-            "companyId": "company", "projectId": "project", "routineAgentId": "controller",
-            "expertAgentId": "expert", "builderAgentId": "builder", "sreAgentId": "sre",
-            "reviewerAgentId": "reviewer", "ledgerIssueId": "ledger",
-            "authorLogin": "author", "authorAccountId": 7, "publisherLogin": "Publisher",
-            "publisherAccountId": 9, "repositories": ["owner/repo"],
-        }
-        direct.validate_configs(self.config, maintenance)
-        for field, value in (("companyId", "other"), ("projectId", "other"),
-                             ("routineAgentId", "other"), ("publisherLogin", "other"),
-                             ("publisherAccountId", 10)):
-            with self.subTest(field=field), self.assertRaises(direct.DirectError):
-                direct.validate_configs(self.config, dict(maintenance, **{field: value}))
-
     def test_review_routine_is_paused_and_runs_direct_controller(self):
         request = direct.routine_requests("review", self.config, "/private/review.json")
         self.assertEqual(request["checker"]["body"]["adapterConfig"]["args"], [

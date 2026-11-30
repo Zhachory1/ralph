@@ -26,18 +26,6 @@ class DirectError(ValueError):
     """Direct PR admission could not establish trustworthy evidence."""
 
 
-def validate_configs(review_config, maintenance_config):
-    try:
-        review.validate_config(review_config)
-        maintain.validate_config(maintenance_config)
-    except (review.ReviewError, maintain.MaintenanceError) as error:
-        raise DirectError(str(error)) from None
-    if (any(review_config[field] != maintenance_config[field]
-            for field in ("companyId", "projectId", "routineAgentId", "publisherAccountId"))
-            or review_config["publisherLogin"].casefold() != maintenance_config["publisherLogin"].casefold()):
-        raise DirectError("Direct workflow configurations do not share an authority")
-
-
 def _review_pr(raw, repo, number):
     try:
         base, head, author = raw["base"], raw["head"], raw["user"]

@@ -90,6 +90,22 @@ class GitWorkspaceTest(unittest.TestCase):
     def test_inspect_returns_captured_head_and_actual_base_for_merge(self):
         self.assertEqual(self.adapter().inspect(str(self.workspace), self.pr), self.prepared())
 
+    def test_inspect_accepts_same_tree_merge_that_newly_contains_base(self):
+        self.git(self.workspace, "checkout", "--detach", self.root_commit)
+        (self.workspace / "base.txt").write_text("base\n")
+        (self.workspace / "feature.txt").write_text("feature\n")
+        self.git(self.workspace, "add", "base.txt", "feature.txt")
+        self.git(self.workspace, "commit", "-m", "capture equivalent contents before base merge")
+        head = self.git(self.workspace, "rev-parse", "HEAD")
+        tree = self.git(self.workspace, "rev-parse", "HEAD^{tree}")
+        self.git(self.workspace, "merge", "--no-ff", "-m", "include target ancestry", self.base)
+        pinned = copy.deepcopy(self.pr)
+        pinned["head"]["sha"] = head
+        result = self.adapter().inspect(str(self.workspace), pinned)
+        self.assertNotEqual(result["commit"], head)
+        self.assertEqual(result["tree"], tree)
+        self.assertEqual(result["base"], self.base)
+
     def test_inspect_rejects_dirty_workspace_and_wrong_origin(self):
         adapter = self.adapter()
         (self.workspace / "untracked.txt").write_text("dirty\n")
