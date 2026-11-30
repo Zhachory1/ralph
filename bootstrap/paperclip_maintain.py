@@ -696,12 +696,13 @@ class GitWorkspace:
             raise MaintenanceError("Refusing to replace an existing pre-push hook")
         target = "refs/heads/" + prepared["headRef"]
         # Check the advertisement for this push; receive-pack compares the same old OID when updating the ref.
+        # Git omits locally rejected non-fast-forward refs from the hook's input.
         with tempfile.TemporaryDirectory(prefix="ralph-maint-push-") as directory:
             hook = Path(directory) / "pre-push"
             hook.write_text(
                 '#!/bin/sh\n'
-                'IFS= read -r expected < "$0.expected" && IFS= read -r actual || exit 1\n'
-                'if [ "$actual" != "$expected" ] || IFS= read -r extra; then\n'
+                'IFS= read -r expected < "$0.expected" || exit 1\n'
+                'if ! IFS= read -r actual || [ "$actual" != "$expected" ] || IFS= read -r extra; then\n'
                 '    : > "$0.rejected"\n'
                 '    exit 1\n'
                 'fi\n',

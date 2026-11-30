@@ -232,6 +232,25 @@ class GitWorkspaceTest(unittest.TestCase):
             self.adapter(runner).push(str(self.workspace), prepared)
         self.assertEqual(self.git(remote, "rev-parse", "refs/heads/feature"), self.head)
 
+    def test_push_rejects_divergent_head_before_sending(self):
+        self.git(self.workspace, "checkout", "-b", "divergent", self.head)
+        self.git(self.workspace, "commit", "--allow-empty", "-m", "concurrent update")
+        divergent = self.git(self.workspace, "rev-parse", "HEAD")
+        self.git(self.workspace, "checkout", "feature")
+        remote = self.root / "remote.git"
+        self.git(self.workspace, "clone", "--bare", str(self.workspace), str(remote))
+        self.git(remote, "update-ref", "refs/heads/feature", self.head)
+
+        def runner(args, **kwargs):
+            if "push" in args:
+                self.git(remote, "update-ref", "refs/heads/feature", divergent, self.head)
+                args = [*args[:-2], str(remote), args[-1]]
+            return subprocess.run(args, **kwargs)
+
+        with self.assertRaises(maintain.DispatchNotStarted):
+            self.adapter(runner).push(str(self.workspace), self.prepared())
+        self.assertEqual(self.git(remote, "rev-parse", "refs/heads/feature"), divergent)
+
     def test_push_advances_exact_pinned_head(self):
         remote = self.root / "remote.git"
         self.git(self.workspace, "clone", "--bare", str(self.workspace), str(remote))

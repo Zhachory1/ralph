@@ -64,7 +64,9 @@ or migrate existing human-held tasks.
 An unpublished candidate needs no pre-push GitHub comparison: the helper checks
 its local Git evidence and current PR pins, then confirms publication by readback.
 If the final check already sees the candidate, missing readback does not trigger a push.
-This does not authorize resending an unknown push outcome.
+A local pre-push rejection proves no update was sent, including when Git omits
+a non-fast-forward ref from hook input. Without that proof, preserve the
+unknown outcome for readback; do not resend.
 If an older held step has no question, resume its owning actor only to submit the
 helper's rendered request through Paperclip's interaction API. This does not admit
 fixes or publication. The owning actor leaves the pending question in `in_review`.
