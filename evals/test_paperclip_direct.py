@@ -4,6 +4,7 @@ import unittest
 from copy import deepcopy
 from contextlib import redirect_stdout
 from io import StringIO
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
@@ -206,6 +207,20 @@ class DirectWorkflowTest(unittest.TestCase):
                               "dangerouslySkipPermissions": False}})
         self.assertEqual(self.client.tasks[task]["assigneeAdapterOverrides"],
                          self.client.created[0]["assigneeAdapterOverrides"])
+        self.assertEqual(self.client.created[0]["executionWorkspaceSettings"], {"mode": "isolated_workspace"})
+
+    def test_result_path_requires_native_workspace_owned_by_task(self):
+        task = self.dispatch()
+        worker = self.workflow(task, "reviewer", "worker-run")
+        workspace = {"mode": "isolated_workspace", "sourceIssueId": task, "status": "active",
+                     "id": "isolated", "cwd": str(Path.cwd())}
+        self.client.runs["worker-run"]["contextSnapshot"] = {"executionWorkspaceId": "isolated"}
+        self.client.issue_workspace = lambda _: workspace
+        with patch.object(Path, "mkdir"):
+            self.assertEqual(worker.begin()["resultPath"], str(Path.cwd() / ".ralph/direct-review-result.json"))
+        for fields in ({"mode": "shared_workspace"}, {"sourceIssueId": "another-review"}):
+            with self.subTest(fields=fields), patch.dict(workspace, fields), self.assertRaises(direct.DirectError):
+                worker.begin()
 
     def test_tampered_profile_override_prevents_worker_execution(self):
         task = self.dispatch()
@@ -463,12 +478,68 @@ class DirectWorkflowTest(unittest.TestCase):
         worker._claim_send(worker._worker_plan())
         self.client.runs["claim-run"]["status"] = "failed"
         self.client.runs["tick-run"]["status"] = "succeeded"
-        self.github.pr["head"]["sha"] = "new-head"
+        self.github.pr["base"]["sha"] = "new-base"
         self.client.tasks["tick"]["status"] = "in_progress"
         result = self.workflow("tick", "routine", "next-scan").poll()
         self.assertEqual(self.client.tasks[task]["status"], "cancelled")
         self.assertEqual(len(result["tasks"]), 1)
-        self.assertEqual(self.github.posts, [])
+        new_worker = self.workflow(result["tasks"][0], "reviewer", "fresh-review")
+        self.assertEqual(new_worker.record_result(dict(self.result(), reviewedBase="new-base"))["status"],
+                         "submitted")
+        self.assertEqual(len(self.github.posts), 1)
+
+    def test_inactive_review_without_intent_resumes_same_task_with_bounded_wakes(self):
+        task = self.dispatch()
+        self.client.tasks[task]["status"] = "in_progress"
+        self.workflow(task, "reviewer", "worker-run")
+        self.client.runs["worker-run"]["status"] = "failed"
+        for attempt in range(direct.RECOVERY_ATTEMPTS):
+            self.client.tasks["tick"]["status"] = "in_progress"
+            output = self.workflow("tick", "routine", "retry-" + str(attempt)).poll()
+            self.assertEqual(output["tasks"], [task])
+            self.assertEqual(self.client.tasks[task]["status"], "todo")
+            self.client.tasks[task]["status"] = "in_progress"
+        self.client.tasks["tick"]["status"] = "in_progress"
+        output = self.workflow("tick", "routine", "exhausted").poll()
+        self.assertEqual(output["status"], "partial")
+        self.assertIn("operator recovery", output["errors"][0]["reason"])
+        self.assertEqual(len(self.client.created), 1)
+
+    def test_controller_settles_inactive_intent_only_with_exact_receipt(self):
+        task = self.dispatch()
+        self.client.tasks[task]["status"] = "in_progress"
+        worker = self.workflow(task, "reviewer", "worker-run")
+        self.github.lose = True
+        self.assertEqual(worker.record_result(self.result())["status"], "submission_unknown")
+        self.client.runs["worker-run"]["status"] = "failed"
+        self.github.pr["head"]["sha"] = "next-head"
+        self.github.reviews.append({"id": 12, "state": "APPROVED", "body": "unrelated review",
+                                    "commit_id": "head", "user": {"id": 9, "login": "publisher"}})
+        self.client.tasks["tick"]["status"] = "in_progress"
+        self.assertEqual(self.workflow("tick", "routine", "readback-one").poll()["tasks"], [])
+        self.assertNotEqual(self.client.tasks[task]["status"], "done")
+        self.github.reviews.append({"id": 13, "state": "APPROVED", "body": self.github.posts[0]["body"],
+                                    "commit_id": "head", "user": {"id": 9, "login": "publisher"}})
+        self.client.tasks["tick"]["status"] = "in_progress"
+        self.assertEqual(len(self.workflow("tick", "routine", "readback-two").poll()["tasks"]), 1)
+        self.assertEqual(self.client.tasks[task]["status"], "done")
+        self.assertEqual(len(self.github.posts), 1)
+
+    def test_unconfirmed_intent_exhausts_readback_without_a_new_worker_or_send(self):
+        task = self.dispatch()
+        self.client.tasks[task]["status"] = "in_progress"
+        worker = self.workflow(task, "reviewer", "worker-run")
+        self.github.lose = True
+        self.assertEqual(worker.record_result(self.result())["status"], "submission_unknown")
+        self.client.runs["worker-run"]["status"] = "failed"
+        for attempt in range(direct.RECOVERY_ATTEMPTS):
+            self.client.tasks["tick"]["status"] = "in_progress"
+            output = self.workflow("tick", "routine", "readback-" + str(attempt)).poll()
+            self.assertEqual(output["tasks"], [])
+        self.assertIn("operator recovery", output["errors"][0]["reason"])
+        self.assertEqual(self.client.tasks[task]["status"], "in_progress")
+        self.assertEqual(len(self.client.created), 1)
+        self.assertEqual(len(self.github.posts), 1)
 
 
 class DirectMaintenanceTest(unittest.TestCase):
@@ -950,6 +1021,30 @@ class DirectMaintenanceTest(unittest.TestCase):
         self.assertEqual(self.workflow().finish()["status"], "closing")
         self.assertEqual(len(self.native.created), 1)
         self.assertEqual(self.native.attachments, {})
+
+    def test_inactive_writer_without_result_wakes_same_task(self):
+        self.start_maintainer()
+        self.native.tasks["step-1"]["status"] = "in_progress"
+        self.native.runs["run-builder"]["status"] = "failed"
+        self.native.actor("recovery-tick", "routine", "run-recovery-tick")
+        self.assertEqual(self.workflow().poll(active_only=True)["status"], "complete")
+        self.assertEqual(self.native.tasks["step-1"]["status"], "todo")
+        self.assertEqual(self.native.slot()["active"]["steps"][0]["recoveryAttempts"], 1)
+        self.assertEqual(len(self.native.created), 1)
+
+    def test_inactive_writer_exhaustion_is_visible_without_replacement(self):
+        self.start_maintainer()
+        self.native.tasks["step-1"]["status"] = "in_progress"
+        self.native.runs["run-builder"]["status"] = "failed"
+        for attempt in range(direct.RECOVERY_ATTEMPTS):
+            self.checker()
+            self.assertEqual(self.native.tasks["step-1"]["status"], "todo")
+            self.native.tasks["step-1"]["status"] = "in_progress"
+        self.native.actor("exhausted-tick", "routine", "run-exhausted-tick")
+        output = self.workflow().poll(active_only=True)
+        self.assertEqual(output["status"], "partial")
+        self.assertIn("operator recovery", output["errors"][0]["reason"])
+        self.assertEqual(len(self.native.created), 1)
 
     def test_recovered_successful_nonmaterial_result_wakes_original_maintainer(self):
         self.start_maintainer()

@@ -21,6 +21,12 @@ repair, re-review and no-loop polling passed on unmerged
 paused pending launch approval. Retain the older helpers below for saved records;
 their fresh-admission CLI paths are retired.
 
+Inactive reviewers and maintainers can resume on the same task within a bounded
+budget. Once a review intent exists, recovery can only read back the exact
+receipt. A base change can move an unused per-head reservation to a new
+attempt only after the original task is cancelled and verified to have no live
+run or send intent.
+
 ## PR maintenance (prelaunch)
 
 Approved by [product brief #41](https://github.com/Zhachory1/docs/pull/41) and

@@ -13,10 +13,12 @@ try:
     from bootstrap import paperclip_maintain as maintain
     from bootstrap import paperclip_review as review
     from bootstrap.paperclip_client import DocumentNotFound, PaperclipClient, ProtocolError
+    from bootstrap.paperclip_worker_profiles import REVIEW_RESULT
 except ModuleNotFoundError:
     import paperclip_maintain as maintain
     import paperclip_review as review
     from paperclip_client import DocumentNotFound, PaperclipClient, ProtocolError
+    from paperclip_worker_profiles import REVIEW_RESULT
 
 RECOVERY_ATTEMPTS = 2
 BLOCKING_SECTION = "\n\n## Blocking findings\n"
@@ -24,6 +26,10 @@ BLOCKING_SECTION = "\n\n## Blocking findings\n"
 
 class DirectError(ValueError):
     """Direct PR admission could not establish trustworthy evidence."""
+
+
+class ReviewRecoveryRequired(DirectError):
+    """The bounded controller recovery budget is exhausted."""
 
 
 def _review_pr(raw, repo, number):
@@ -173,14 +179,32 @@ class DirectReview:
 
     def _claim_send(self, plan):
         key = self._send_key(plan)
-        claim = {"kind": "direct-review-v1", "jobKey": plan["jobKey"], "taskId": self.context["taskId"]}
+        ledger = self.config["ledgerIssueId"]
+        task_id = self.context["taskId"]
+        claim = {"kind": "direct-review-v1", "jobKey": plan["jobKey"], "taskId": task_id}
         try:
-            self.client.get_document(self.config["ledgerIssueId"], key)
+            doc, saved, binding = self._document(ledger, key, plan["reviewerAgentId"])
         except DocumentNotFound:
-            self.client.create_document(self.config["ledgerIssueId"], key, _encoded(claim))
-        _, saved, binding = self._document(self.config["ledgerIssueId"], key, self.context["agentId"])
-        if saved != claim or binding != self.context["taskId"]:
+            self.client.create_document(ledger, key, _encoded(claim))
+        else:
+            if saved != claim or binding != task_id:
+                if not self._unused_claim(plan, saved, binding):
+                    raise DirectError("Another publication owns this head")
+                self.client.update_document(ledger, key, _encoded(claim), doc["latestRevisionId"])
+        _, saved, binding = self._document(ledger, key, plan["reviewerAgentId"])
+        if saved != claim or binding != task_id:
             raise DirectError("Another publication owns this head")
+
+    def _unused_claim(self, plan, claim, binding):
+        if (set(claim) != {"kind", "jobKey", "taskId"} or claim["kind"] != "direct-review-v1"
+                or claim["taskId"] != binding or claim["jobKey"] == plan["jobKey"]):
+            return False
+        task = self.client.get_issue(binding)
+        if task.get("status") != "cancelled" or self.client.live_runs(binding) or self._has_intent(task):
+            return False
+        _, retired, _ = self._document(binding, "plan", self.config["routineAgentId"])
+        self._task_plan(task, retired)
+        return retired["jobKey"] == claim["jobKey"] and self._send_key(retired) == self._send_key(plan)
 
     def _document(self, issue, key, agent):
         doc = self.client.get_document(issue, key)
@@ -252,9 +276,12 @@ class DirectReview:
         except DocumentNotFound:
             document, index = None, None
         if index is not None:
-            if (set(index) != {"schema", "repoId", "number", "plan", "taskId"}
+            counters = {"recoveryAttempts", "readbackAttempts"}
+            if (set(index) - counters != {"schema", "repoId", "number", "plan", "taskId"}
                     or index["schema"] != "direct-review-v1" or index["repoId"] != initial["repoId"]
-                    or index["number"] != number or not isinstance(index["plan"], dict)):
+                    or index["number"] != number or not isinstance(index["plan"], dict)
+                    or any(type(index[field]) is not int or not 0 <= index[field] <= RECOVERY_ATTEMPTS
+                           for field in counters & index.keys())):
                 raise DirectError("Invalid direct index")
             if index["plan"].get("pr", {}).get("repoId") != initial["repoId"]:
                 raise DirectError("Indexed repository identity mismatch")
@@ -264,24 +291,10 @@ class DirectReview:
             else:
                 task = self._create(slot, document, index)
                 document = self.client.get_document(self.config["ledgerIssueId"], slot)
-            if (task.get("status") not in ("done", "cancelled")
-                    and not self._has_intent(task)):
-                self._human_gate(task)
-                try:
-                    self._fresh(index["plan"])
-                except review.PinnedPullRequestError:
-                    if not self.client.live_runs(task["id"]):
-                        task = self.client.update_issue(task["id"], {"status": "cancelled"})
-                        if task.get("status") != "cancelled":
-                            raise DirectError("Task cancellation unknown")
-                else:
-                    if task.get("status") == "backlog":
-                        task = self.client.update_issue(task["id"], {"status": "todo"})
-                        if task.get("status") != "todo":
-                            raise DirectError("Task activation unknown")
-                        return task["id"]
-            if task.get("status") not in ("done", "cancelled"):
-                return None
+            if task.get("status") != "done":
+                action, document = self._reconcile_task(slot, document, index, task)
+                if action != "retired":
+                    return task["id"] if action == "activated" else None
         candidate = review_candidate(self.github, self.config, repo, number)
         if candidate is None:
             return None
@@ -289,11 +302,20 @@ class DirectReview:
             raise DirectError("Repository identity changed during admission")
         plan = self._plan(candidate)
         try:
-            self.client.get_document(self.config["ledgerIssueId"], self._send_key(plan))
+            claim_doc = self.client.get_document(self.config["ledgerIssueId"], self._send_key(plan))
         except DocumentNotFound:
             pass
         else:
-            return None
+            raw_claim = json.loads(claim_doc["body"], object_pairs_hook=maintain.unique_object)
+            if not isinstance(raw_claim, dict) or raw_claim.get("kind") != "direct-review-v1":
+                return None
+            try:
+                _, saved, binding = self._document(self.config["ledgerIssueId"], self._send_key(plan),
+                                                   plan["reviewerAgentId"])
+            except DocumentNotFound as error:
+                raise DirectError("Publication claim provenance unavailable") from error
+            if not self._unused_claim(plan, saved, binding):
+                return None
         index = {"schema": "direct-review-v1", "repoId": initial["repoId"], "number": number,
                  "plan": plan, "taskId": None}
         self._authority()
@@ -311,6 +333,63 @@ class DirectReview:
             raise DirectError("Task activation unknown")
         return task["id"]
 
+    def _consume_recovery(self, slot, document, index, field):
+        attempts = index.get(field, 0)
+        if attempts >= RECOVERY_ATTEMPTS:
+            raise ReviewRecoveryRequired("Reviewer needs operator recovery")
+        index[field] = attempts + 1
+        self._authority()
+        return self.client.update_document(self.config["ledgerIssueId"], slot, _encoded(index),
+                                           document["latestRevisionId"])
+
+    def _reconcile_task(self, slot, document, index, task):
+        task_id, plan = task["id"], index["plan"]
+        if self.client.live_runs(task_id):
+            return "waiting", document
+        has_intent = self._has_intent(task)
+        if task.get("status") == "cancelled" and not has_intent:
+            return "retired", document
+        self._human_gate(task)
+        if has_intent:
+            document = self._consume_recovery(slot, document, index, "readbackAttempts")
+            payload = self._saved_payload(task_id, plan)
+            receipt = self._receipt(plan, payload)
+            if receipt is None:
+                if index["readbackAttempts"] == RECOVERY_ATTEMPTS:
+                    raise ReviewRecoveryRequired("Review receipt still unknown; operator recovery required")
+                return "waiting", document
+            self._authority()
+            current_task = self.client.get_issue(task_id)
+            self._task_plan(current_task, plan)
+            self._human_gate(current_task)
+            if self.client.live_runs(task_id):
+                return "waiting", document
+            self._complete_review(task_id)
+            return "retired", document
+        try:
+            self._fresh(plan)
+        except review.PinnedPullRequestError:
+            self._authority()
+            current_task = self.client.get_issue(task_id)
+            self._task_plan(current_task, plan)
+            self._human_gate(current_task)
+            if (current_task.get("status") != task.get("status")
+                    or self.client.live_runs(task_id) or self._has_intent(current_task)):
+                return "waiting", document
+            task = self.client.update_issue(task_id, {"status": "cancelled"})
+            if task.get("id") != task_id or task.get("status") != "cancelled":
+                raise DirectError("Task cancellation unknown")
+            return "retired", document
+        if task.get("status") == "in_progress" and not task.get("monitorNextCheckAt"):
+            document = self._consume_recovery(slot, document, index, "recoveryAttempts")
+        elif task.get("status") != "backlog":
+            return "waiting", document
+        task = self.client.update_issue(task_id, {"status": "todo"})
+        if (task.get("id") != task_id or task.get("status") != "todo"
+                or task.get("assigneeAgentId") != plan["reviewerAgentId"]):
+            raise DirectError("Task activation unknown")
+        return "activated", document
+
     def _create(self, slot, document, index):
         plan = index["plan"]
         pr = plan["pr"]
@@ -320,6 +399,7 @@ class DirectReview:
             "status": "backlog", "title": "Review {}#{}".format(pr["repo"], pr["number"]),
             "description": plan["instructions"], "initialPlan": _encoded(plan), "idempotencyKey": plan["jobKey"],
             "assigneeAdapterOverrides": _profile("ralph-direct-reviewer"),
+            "executionWorkspaceSettings": {"mode": "isolated_workspace"},
         })
         self._task_plan(task, plan)
         index["taskId"] = task["id"]
@@ -347,7 +427,10 @@ class DirectReview:
                     task = self._dispatch(repo, number)
                     if task:
                         tasks.append(task)
-                except (DirectError, maintain.MaintenanceError, ProtocolError, review.ReviewError, KeyError, TypeError):
+                except ReviewRecoveryRequired as error:
+                    errors.append({"repo": repo, "number": number, "reason": str(error)})
+                except (ValueError, maintain.MaintenanceError, ProtocolError, review.ReviewError, KeyError,
+                        TypeError):
                     errors.append({"repo": repo, "number": number})
         finally:
             self._authority()
@@ -374,19 +457,40 @@ class DirectReview:
 
     def begin(self):
         plan = self._worker_plan()
+        task = self.context["taskId"]
+        if self._has_intent({"id": task}):
+            return self._settle_review(task, plan, self._saved_payload(task, plan))
         self._fresh(plan)
-        return {"status": "ready", "pr": plan["pr"], "resultPath": str(self._result_path(plan))}
+        path = self._result_path()
+        try:
+            _, result, binding = self._document(task, "direct-result", plan["reviewerAgentId"])
+        except DocumentNotFound:
+            pass
+        else:
+            if binding != task:
+                raise DirectError("Result provenance mismatch")
+            return self.record_result(result)
+        return {"status": "ready", "pr": plan["pr"], "resultPath": str(path)}
 
-    def _result_path(self, plan):
-        folder = Path.cwd() / ".ralph" / plan["jobKey"]
-        if not folder.resolve().is_relative_to(Path.cwd().resolve()):
-            raise DirectError("Result path leaves assigned workspace")
-        folder.mkdir(parents=True, exist_ok=True)
-        if not folder.resolve().is_relative_to(Path.cwd().resolve()):
-            raise DirectError("Result path leaves assigned workspace")
-        return folder / "result.json"
+    def _result_path(self):
+        task = self.context["taskId"]
+        workspace = self.client.issue_workspace(task)
+        run = self.client.get_run(self.context["runId"])
+        workspace_id = (run.get("contextSnapshot") or {}).get("executionWorkspaceId")
+        cwd = Path.cwd().resolve()
+        if (not workspace_id or workspace.get("id") != workspace_id or workspace.get("sourceIssueId") != task
+                or workspace.get("mode") != "isolated_workspace" or workspace.get("status") != "active"
+                or not workspace.get("cwd") or Path(workspace["cwd"]).resolve() != cwd):
+            raise DirectError("Reviewer requires its own native isolated workspace")
+        path = cwd / REVIEW_RESULT
+        if path.resolve() != path:
+            raise DirectError("Result path must not follow a symlink")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
 
     def _receipt(self, plan, payload):
+        review.validate_publisher_identity(self.github.identity(), self.config["publisherAccountId"],
+                                           self.config["publisherLogin"])
         pr = plan["pr"]
         current = _review_pr(self.github.read_pr(pr["repo"], pr["number"]), pr["repo"], pr["number"])
         if current["repoId"] != pr["repoId"]:
@@ -408,10 +512,7 @@ class DirectReview:
             raise DirectError("Ambiguous review receipt")
         return matches[0] if matches else None
 
-    def record_result(self, result):
-        plan = self._worker_plan()
-        review.validate_publisher_identity(self.github.identity(), self.config["publisherAccountId"],
-                                           self.config["publisherLogin"])
+    def _payload(self, plan, result):
         current = plan["pr"]
         rendered = result
         if isinstance(result, dict) and isinstance(result.get("coverage"), str):
@@ -419,8 +520,37 @@ class DirectReview:
                 BLOCKING_SECTION, BLOCKING_SECTION.replace("##", r"\##", 1)))
         event, summary = review.render_summary(rendered, current, self.config["publisherLogin"],
                                                 self.config["publisherAccountId"])
-        payload = {"commit_id": current["head"], "event": event,
-                   "body": summary + "\n\n<!-- ralph-direct:" + plan["jobKey"] + " -->"}
+        return {"commit_id": current["head"], "event": event,
+                "body": summary + "\n\n<!-- ralph-direct:" + plan["jobKey"] + " -->"}
+
+    def _saved_payload(self, task, plan):
+        _, intent, intent_source = self._document(task, "direct-intent", plan["reviewerAgentId"])
+        _, result, result_source = self._document(task, "direct-result", plan["reviewerAgentId"])
+        payload = self._payload(plan, result)
+        if (intent_source != task or result_source != task
+                or intent != {"jobKey": plan["jobKey"], "payload": payload}):
+            raise DirectError("Saved intent provenance mismatch")
+        return payload
+
+    def _complete_review(self, task):
+        completed = self.client.update_issue(task, {"status": "done"})
+        if completed.get("id") != task or completed.get("status") != "done":
+            raise DirectError("Task completion outcome unknown")
+
+    def _settle_review(self, task, plan, payload):
+        receipt = self._receipt(plan, payload)
+        if receipt is None:
+            return {"status": "submission_unknown"}
+        self._worker_plan()
+        self._complete_review(task)
+        return {"status": "submitted", "reviewId": receipt}
+
+    def record_result(self, result):
+        plan = self._worker_plan()
+        review.validate_publisher_identity(self.github.identity(), self.config["publisherAccountId"],
+                                           self.config["publisherLogin"])
+        current = plan["pr"]
+        payload = self._payload(plan, result)
         intent = {"jobKey": plan["jobKey"], "payload": payload}
         task = self.context["taskId"]
         try:
@@ -461,14 +591,7 @@ class DirectReview:
                                    "--method", "POST", "--input", "-"], payload)
             except (maintain.MaintenanceError, ProtocolError):
                 pass
-        receipt = self._receipt(plan, payload)
-        if receipt is None:
-            return {"status": "submission_unknown"}
-        self._worker_plan()
-        completed = self.client.update_issue(task, {"status": "done"})
-        if completed.get("id") != task or completed.get("status") != "done":
-            raise DirectError("Task completion outcome unknown")
-        return {"status": "submitted", "reviewId": receipt}
+        return self._settle_review(task, plan, payload)
 
 
 class DirectMaintenance(maintain.MaintenanceWorkflow):
@@ -694,11 +817,12 @@ class DirectMaintenance(maintain.MaintenanceWorkflow):
         task = self.client.get_issue(step["taskId"])
         self._verify_task(key, data["active"], step, task)
         self._human_gate(task)
-        if self.client.live_runs(task["id"]) or task.get("status") == "todo":
+        if (self.client.live_runs(task["id"]) or task.get("status") == "todo"
+                or (task.get("monitorNextCheckAt") and task.get("status") in ("in_progress", "in_review"))):
             return {"status": "waiting", "taskId": task["id"]}
         if (task.get("status") not in ("in_progress", "done")
                 or step.get("recoveryAttempts", 0) >= RECOVERY_ATTEMPTS):
-            raise maintain.MaintenanceError("Owning task needs operator recovery")
+            raise maintain.OwnerRecoveryRequired("Owning task needs operator recovery")
         step["recoveryAttempts"] = step.get("recoveryAttempts", 0) + 1
         self._save(key, doc, data)
         task = self.client.update_issue(task["id"], {"status": "todo"})
@@ -818,11 +942,7 @@ class DirectMaintenance(maintain.MaintenanceWorkflow):
                 job["completionRef"], job["handled"] = ref, completed["handled"]
                 doc = self._save(key, doc, data)
                 return self._close(key, doc, data)
-            task = self.client.get_issue(step["taskId"])
-            if task.get("monitorNextCheckAt") and task.get("status") in ("in_progress", "in_review"):
-                return {"status": "waiting", "taskId": step["taskId"]}
-            return self._wake_owner(key, doc, data, step)
-        return {"status": "active", "jobId": job["id"], "taskId": step["taskId"]}
+        return self._wake_owner(key, doc, data, step)
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Direct PR workers.")
@@ -861,9 +981,8 @@ def main(argv=None):
             elif args.command == "begin":
                 output = workflow.begin()
             else:
-                path = workflow._result_path(workflow._worker_plan())
-                if not path.resolve().is_relative_to(Path.cwd().resolve()):
-                    raise DirectError("Result path leaves assigned workspace")
+                workflow._worker_plan()
+                path = workflow._result_path()
                 with path.open(encoding="utf-8") as source:
                     result = json.load(source, object_pairs_hook=maintain.unique_object)
                 output = workflow.record_result(result)

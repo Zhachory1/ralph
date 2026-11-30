@@ -315,9 +315,11 @@ respectively, in an agent directory discovered by the running OpenCode service
 for the native workspace, such as a project `.opencode/agents/` directory.
 Verify both IDs in that workspace's agent catalog before dispatch; a CLI-only
 `XDG_CONFIG_HOME` change does not change an already-running shared service's
-global configuration. Install only during approved setup. Reviewer permissions allow the fixed
-helper commands and `.ralph/*/result.json`, not arbitrary shell commands or
-source edits. Maintainers retain their existing writer shell authority for
+global configuration. Install only during approved setup. Reviewer tasks request
+native isolated workspaces. The helper requires the active workspace to belong
+to both the issue and the current run. The profile allows only the fixed helper
+commands and `.ralph/direct-review-result.json` and denies access to external
+directories. Maintainers retain their existing writer shell authority for
 tests; the profile is not a shell sandbox. Repository protection and managed
 GitHub authorization remain prerequisites for human-controlled merges.
 
@@ -330,8 +332,12 @@ An inactive, unsent attempt may be cancelled before admitting a changed revision
 including a base-only change. A live worker is not replaced. Already-published
 heads remain suppressed, so a base-only change cannot produce a second review
 for an already-reviewed head.
-An exact confirmed receipt settles an interrupted publication even if the PR
-subsequently moves; an unknown send remains readback-only.
+An inactive reviewer with no intent gets at most two same-task wakes. With a
+saved intent, the controller has two exact readback attempts, even if the PR
+subsequently moves. Exhaustion is reported for operator recovery; an unknown
+send is never retried. A successor can transfer an orphaned direct claim by
+revision compare-and-set only when the original task is cancelled, has no live
+run and has no intent.
 Direct and legacy review senders claim the same native per-head publication key,
 so an unresolved legacy claim cannot race a direct send.
 
@@ -356,8 +362,8 @@ PR review assess the updated head; only a human may merge.
 The controller creates no reviewer dependencies and never rewrites blocker lists.
 A human hold closes writes. An answer settles the old task before fresh
 admission; it does not reopen the old write budget.
-Interrupted result or hold bookkeeping can wake the same owning task for at most
-two recovery attempts. Failed producer runs never count as successful preparation
+An inactive writer with no result, or interrupted result or hold bookkeeping,
+can wake the same owning task for at most two recovery attempts. Failed producer runs never count as successful preparation
 evidence. An owner resumed only to create a missing hold question cannot reopen
 writes, and reassigned tasks are not automatically settled.
 If preparation succeeds but the worker stops before publication, code wakes the

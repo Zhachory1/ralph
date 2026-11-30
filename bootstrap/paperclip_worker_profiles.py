@@ -6,6 +6,8 @@ import os
 import re
 import sys
 
+REVIEW_RESULT = ".ralph/direct-review-result.json"
+
 
 def reviewer_profile(python_path, helper_path, config_path):
     paths = (python_path, helper_path, config_path)
@@ -19,7 +21,8 @@ def reviewer_profile(python_path, helper_path, config_path):
     permissions = [
         {"action": "subagent", "resource": "*", "effect": "deny"},
         {"action": "edit", "resource": "*", "effect": "deny"},
-        {"action": "edit", "resource": ".ralph/*/result.json", "effect": "allow"},
+        {"action": "edit", "resource": REVIEW_RESULT, "effect": "allow"},
+        {"action": "external_directory", "resource": "*", "effect": "deny"},
         {"action": "shell", "resource": "*", "effect": "deny"},
     ]
     permissions.extend({"action": "shell", "resource": command, "effect": "allow"} for command in commands)

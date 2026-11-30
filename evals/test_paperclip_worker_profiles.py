@@ -19,7 +19,9 @@ class ReviewerProfileTest(unittest.TestCase):
         rules = config["permissions"]
         self.assertIn({"action": "subagent", "resource": "*", "effect": "deny"}, rules)
         self.assertIn({"action": "edit", "resource": "*", "effect": "deny"}, rules)
-        self.assertIn({"action": "edit", "resource": ".ralph/*/result.json", "effect": "allow"}, rules)
+        self.assertEqual([rule["resource"] for rule in rules if rule["action"] == "edit"
+                          and rule["effect"] == "allow"], [".ralph/direct-review-result.json"])
+        self.assertIn({"action": "external_directory", "resource": "*", "effect": "deny"}, rules)
         self.assertIn({"action": "shell", "resource": "*", "effect": "deny"}, rules)
         allowed = [rule["resource"] for rule in rules if rule["action"] == "shell" and rule["effect"] == "allow"]
         self.assertEqual(allowed, [

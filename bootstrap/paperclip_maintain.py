@@ -46,6 +46,10 @@ class PublicationPending(MaintenanceError):
     """An admitted publication requires read-only reconciliation."""
 
 
+class OwnerRecoveryRequired(MaintenanceError):
+    """The original execution owner needs operator recovery."""
+
+
 class GitHubNotFound(MaintenanceError):
     """The managed CLI returned GitHub's explicit not-found response."""
 
@@ -2013,6 +2017,8 @@ class MaintenanceWorkflow:
                     outcomes.append(self._advance(key, doc, data))
                 elif not active_only and needs_job(evidence, data):
                     outcomes.append(self._new_job(key, doc, data, evidence))
+            except OwnerRecoveryRequired:
+                errors.append({"number": number, "status": "held", "reason": "Writer needs operator recovery"})
             except (MaintenanceError, ProtocolError, ReviewError, KeyError, TypeError):
                 errors.append({"number": number, "status": "held"})
         return {"status": "partial" if errors else "complete", "jobs": outcomes, "errors": errors}

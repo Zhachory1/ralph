@@ -42,6 +42,15 @@ class PaperclipClientTest(unittest.TestCase):
             self.client(RecordingTransport([(200, {"id": "task", "checkoutRunId": "other"})])).checkout_issue(
                 "task", "writer")
 
+    def test_issue_workspace_reads_native_binding_and_rejects_missing_workspace(self):
+        workspace = {"id": "workspace", "sourceIssueId": "task"}
+        transport = RecordingTransport([(200, {"currentExecutionWorkspace": workspace}), (200, {})])
+        client = self.client(transport)
+        self.assertEqual(client.issue_workspace("task"), workspace)
+        self.assertEqual(transport.calls[0][:2], ("GET", "/api/issues/task/heartbeat-context"))
+        with self.assertRaises(ProtocolError):
+            client.issue_workspace("task")
+
     def test_human_interactions_use_native_issue_routes(self):
         transport = RecordingTransport([(201, {"id": "question", "issueId": "task"}), (200, [])])
         client = self.client(transport)

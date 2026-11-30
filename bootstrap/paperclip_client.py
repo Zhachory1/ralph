@@ -126,6 +126,13 @@ class PaperclipClient:
     def update_issue(self, issue_id, body):
         return self._request("PATCH", "/api/issues/" + _segment(issue_id), body)
 
+    def issue_workspace(self, issue_id):
+        result = self._request("GET", "/api/issues/" + _segment(issue_id) + "/heartbeat-context")
+        workspace = result.get("currentExecutionWorkspace") if isinstance(result, dict) else None
+        if not isinstance(workspace, dict):
+            raise ProtocolError("Native execution workspace unavailable")
+        return workspace
+
     def checkout_issue(self, issue_id, agent_id):
         result = self._request("POST", "/api/issues/" + _segment(issue_id) + "/checkout", {
             "agentId": agent_id, "expectedStatuses": ["todo", "in_progress"],

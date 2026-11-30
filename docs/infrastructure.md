@@ -20,6 +20,8 @@ Tool-profile binding does not install a GitHub connection for a new checker;
 both access controls must be satisfied before native qualification.
 Reviewers inspect pinned code without executing PR tests; writer verification
 and CI test execution remain separate responsibilities.
+Direct reviewer tasks request native isolated workspaces. The result helper
+checks task and run ownership before accepting a local result file.
 Assigned-review discovery uses a dedicated Python process checker with no AI
 connection; expert and reviewer agents remain separate.
 Per-PR requests use the existing native ledger and task storage; discovery and
