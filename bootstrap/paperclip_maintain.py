@@ -700,14 +700,22 @@ class GitWorkspace:
             hook = Path(directory) / "pre-push"
             hook.write_text(
                 '#!/bin/sh\n'
-                'IFS= read -r expected < "$0.expected" &&\n'
-                'IFS= read -r actual && [ "$actual" = "$expected" ] && ! IFS= read -r extra\n',
+                'IFS= read -r expected < "$0.expected" && IFS= read -r actual || exit 1\n'
+                'if [ "$actual" != "$expected" ] || IFS= read -r extra; then\n'
+                '    : > "$0.rejected"\n'
+                '    exit 1\n'
+                'fi\n',
                 encoding="utf-8")
             hook.with_suffix(".expected").write_text(
                 "{0} {0} {1} {2}\n".format(prepared["commit"], target, prepared["head"]), encoding="utf-8")
             hook.chmod(0o700)
-            self._git(workspace, "-c", "core.hooksPath=" + directory, "push", "--porcelain", "origin",
-                      prepared["commit"] + ":" + target)
+            result = self._git(workspace, "-c", "core.hooksPath=" + directory, "push", "--porcelain", "origin",
+                               prepared["commit"] + ":" + target, codes=(0, 1))
+            if result.returncode:
+                # Only the local hook can prove rejection before Git sends a ref update.
+                if hook.with_suffix(".rejected").is_file():
+                    raise DispatchNotStarted("Local pre-push hook rejected the advertised update")
+                raise MaintenanceError("Managed Git operation failed or outcome unknown")
 
 
 class MaintenanceWorkflow:
@@ -2024,6 +2032,9 @@ class MaintenanceWorkflow:
                     if data["active"]:
                         data["active"].update(stale=True, handled=[])
                         outcomes.append(self._close(key, doc, data))
+                    continue
+                if data["active"] and data["active"]["phase"] == "closing":
+                    outcomes.append(self._close(key, doc, data))
                     continue
                 if data["active"] and data["active"]["phase"] == "capturing":
                     outcomes.append(self._capture_job(key, doc, data, expected_pr=raw))

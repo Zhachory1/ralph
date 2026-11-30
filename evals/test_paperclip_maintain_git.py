@@ -228,7 +228,7 @@ class GitWorkspaceTest(unittest.TestCase):
                 args = [*args[:-2], str(remote), args[-1]]
             return subprocess.run(args, **kwargs)
 
-        with self.assertRaises(maintain.MaintenanceError):
+        with self.assertRaises(maintain.DispatchNotStarted):
             self.adapter(runner).push(str(self.workspace), prepared)
         self.assertEqual(self.git(remote, "rev-parse", "refs/heads/feature"), self.head)
 
@@ -244,6 +244,16 @@ class GitWorkspaceTest(unittest.TestCase):
 
         self.adapter(runner).push(str(self.workspace), self.prepared())
         self.assertEqual(self.git(remote, "rev-parse", "refs/heads/feature"), self.commit)
+
+    def test_failed_push_without_local_rejection_proof_remains_unknown(self):
+        def runner(args, **kwargs):
+            if "push" in args:
+                return subprocess.CompletedProcess(args, 1, "", "remote connection lost")
+            return subprocess.run(args, **kwargs)
+
+        with self.assertRaises(maintain.MaintenanceError) as error:
+            self.adapter(runner).push(str(self.workspace), self.prepared())
+        self.assertNotIsInstance(error.exception, maintain.DispatchNotStarted)
 
     def test_push_rejects_a_different_effective_push_repository(self):
         def runner(args, **kwargs):

@@ -950,7 +950,19 @@ class DirectMaintenanceTest(unittest.TestCase):
         self.assertEqual(self.native.slot()["active"], reserved)
         self.native.runs["run-tick"]["status"] = "failed"
         self.native.actor("tick-recover", "routine", "run-recover")
-        self.assertEqual(self.workflow().poll(active_only=True)["status"], "complete")
+        save = self.native.update_document
+
+        def interrupt_close(task, key, body, revision):
+            if key.startswith("maint1-") and direct.json.loads(body)["active"] is None:
+                raise direct.ProtocolError("Interrupted after saving closing phase")
+            return save(task, key, body, revision)
+
+        with patch.object(self.native, "update_document", side_effect=interrupt_close):
+            self.assertEqual(self.workflow().poll(active_only=True)["status"], "partial")
+        self.assertEqual(self.native.slot()["active"]["phase"], "closing")
+        self.native.finish()
+        self.native.actor("tick-close", "routine", "run-close")
+        self.assertEqual(self.workflow().poll()["jobs"], [{"status": "settled"}])
         self.assertIsNone(self.native.slot()["active"])
         self.assertEqual(self.native.created, [])
         self.native.actor("tick-fresh", "routine", "run-fresh")
@@ -990,6 +1002,34 @@ class DirectMaintenanceTest(unittest.TestCase):
         self.assertEqual(self.workflow().finish()["status"], "closing")
         self.assertEqual(self.git.calls.count("push"), 1)
         self.assertEqual(len(self.github.replies), 1)
+
+    def test_locally_rejected_push_is_not_sent_and_changed_head_can_be_admitted(self):
+        self.start_maintainer()
+        self.prepare(False)
+        self.resume_maintainer()
+        old_job = self.native.slot()["active"]["id"]
+
+        def reject(workspace, prepared):
+            self.git.calls.append("push")
+            self.github.pr["head"]["sha"] = "another-ancestor"
+            raise direct.maintain.DispatchNotStarted("Local pre-push pin mismatch")
+
+        self.git.push = reject
+        with self.assertRaisesRegex(direct.maintain.MaintenanceError, "Publication not confirmed"):
+            self.workflow().finish()
+        effects = self.native.slot()["active"]["effects"]
+        self.assertEqual([entry["status"] for entry in effects.values()], ["not_sent"])
+        self.assertEqual(self.github.replies, [])
+        self.native.runs["run-resumed"]["status"] = "failed"
+        self.native.actor("tick-close", "routine", "run-close")
+        self.assertEqual(self.workflow().poll()["jobs"], [{"status": "settled"}])
+        self.assertEqual(self.native.tasks["step-1"]["status"], "cancelled")
+        self.assertIsNone(self.native.slot()["active"])
+        self.native.actor("tick-fresh", "routine", "run-fresh")
+        self.assertEqual(self.workflow().poll()["status"], "complete")
+        self.assertEqual(len(self.native.created), 2)
+        self.assertNotEqual(self.native.slot()["active"]["id"], old_job)
+        self.assertEqual(self.git.calls.count("push"), 1)
 
     def test_finish_in_preparation_run_schedules_bounded_native_wait_without_pushing(self):
         self.start_maintainer()
