@@ -1,7 +1,7 @@
 {
   "companyId": "replace-with-company-id",
   "projectId": "replace-with-project-id",
-  "routineAgentId": "replace-with-routine-agent-id",
+  "routineAgentId": "replace-with-review-checker-id",
   "expertAgentId": "replace-with-expert-agent-id",
   "reviewerAgentId": "replace-with-reviewer-agent-id",
   "gatewayConnectionId": "replace-with-github-connection-id",
@@ -11,6 +11,5 @@
   "publisherAccountId": 999999999999999999999,
   "authors": [],
   "repoFilter": [],
-  "repoOverrides": {},
-  "reviewHistoryUnfiltered": false
+  "repoOverrides": {}
 }

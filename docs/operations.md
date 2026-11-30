@@ -4,15 +4,82 @@
 > the current platform setup and recovery. The procedures below describe the
 > previous implementation.
 
-For native assigned-PR reviews, `routine` only prints paused routine and disabled
-trigger requests. The other helper actions require a real owning Paperclip run;
+The [direct PR workers](../compose/PAPERCLIP.md#direct-pr-workers-prelaunch)
+passed controlled native qualification, not a production cutover. Their renderers are
+offline-only; install profiles and change native routing only with setup
+authorization. Keep legacy tasks and write intents intact. If a new process
+checker can list GitHub tools but calls fail, check both its tool-profile binding
+and the connection's installed targets. Do not retry by borrowing an operator
+identity or adding permissions.
+Direct maintenance uses only its original maintainer task for preparation and
+checked publication. Normal PR review handles eligible new heads separately;
+there is no maintenance-specific reviewer or dependency list to manage.
+Use `poll --target owner/repo#number` to constrain an operator run to one PR,
+including saved maintenance jobs. Without it, normal intake retains its full
+configured author/repository scope. Legacy fresh discovery/delegation and fresh
+maintenance polling are retired; use their recovery-only commands for saved
+records and never reset an uncertain write to make a new send.
+If a poll reports that an owner needs operator recovery, inspect the original
+task and retained ledger records. For a saved review intent, use `begin` in an
+authorized owning run to check for verified `not_sent` evidence or read back the
+exact receipt; do not clear the send claim or retry the POST. Open-PR discovery
+does not find closed PRs: use direct review
+`poll --target owner/repo#number` from the authorized checker to reconcile a
+saved intent on a closed PR. If a reviewer still asks for a result path, check
+that the installed helper and generated profile are from the same revision.
+Use the quoted stdin command returned by `begin`, even if an older saved plan
+mentions a file. Do not edit the saved plan or re-enable file edits.
+
+For native assigned-PR reviews, `routine` only prints process-checker configuration,
+paused routine and disabled trigger requests. Use a dedicated checker identity,
+not a shared CTO. Pause and finish old requests before changing that identity;
+retain the ledger and send documents. The other helper actions require a real
+owning Paperclip run;
 they are not manual operator substitutes for the normal expert/reviewer path.
 Do not apply or enable requests before native qualification and launch approval.
 For an uncertain send, keep its native intent and reconcile GitHub state; never
 force another POST by deleting the ledger or changing its key. Pausing the
 routine stops future intake, not accepted writes from active tasks.
+Resume publication with normal `publish` and the original native operation key.
+Paperclip deduplicates the write; the helper confirms GitHub readback using its
+native receipt, without requiring administrative audit permissions.
+If review history is not qualified, `publish` can reconcile an exact readback
+but cannot reserve or replay a write. If it returns `submitted_stale`, the
+linked review exists but does not complete the current task.
+Do not run PR tests as a reviewer or require test-command evidence to record a
+review. Authors and CI own execution; reviewers may read existing CI results.
 See [current status](../compose/PAPERCLIP.md#assigned-pr-reviews-prelaunch).
 The procedures below remain historical.
+
+The PR-maintenance renderer is offline-only. Do not apply its paused routine or
+enable its disabled trigger: #339 is open and native qualification, setup and
+launch remain paused. Configured author login/account ID must identify the
+actual PR author; publisher identity is separate. Use only the owning native
+run and managed GitHub launcher for non-rendering actions. On an unknown
+effect, preserve its intent and reconcile with readback; do not reset or resend.
+For a structured `waiting` result, the owning actor yields this execution with
+monitor continuation, then reruns `finish` on wake. The monitor allows three
+checks within the original fifteen-minute timeout. Exhaustion or inability to
+schedule requires the ordinary owner hold; do not replace an unrelated monitor
+or migrate existing human-held tasks.
+An unpublished candidate needs no pre-push GitHub comparison: the helper checks
+its local Git evidence and current PR pins, then confirms publication by readback.
+If the final check already sees the candidate, missing readback does not trigger a push.
+Local preparation refusals (including an existing executable pre-push hook)
+and a verified rejection by the managed hook prove no update was sent.
+Without that proof, preserve the unknown outcome for readback; do not resend.
+If an older held step has no question, resume its owning actor only to submit the
+helper's rendered request through Paperclip's interaction API. This does not admit
+fixes or publication. The owning actor leaves the pending question in `in_review`.
+If card creation succeeds before that transition, use the existing card and the
+native completion/API path; do not recreate it or overwrite a newer human hold.
+The checker cannot create or answer that human-only question on the owner's behalf.
+On a partial poll, inspect its individual jobs and errors: other PRs may have
+advanced. Discovery errors do not discard saved requests. Keep their ledger
+claims and task identities so the next poll can resume without duplicates.
+Use `poll --active-only` in the owning native run to advance accepted jobs without new intake.
+Pausing future intake does not quiesce admitted jobs. See
+[PR maintenance status and boundaries](../compose/PAPERCLIP.md#pr-maintenance-prelaunch).
 
 How to stand Ralph up, change it safely, and recover it. Components are described in [infrastructure.md](infrastructure.md) and flows in [workflows.md](workflows.md).
 

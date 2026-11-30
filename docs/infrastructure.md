@@ -4,12 +4,44 @@
 > [compose/PAPERCLIP.md](../compose/PAPERCLIP.md). The infrastructure below
 > describes the previous implementation.
 
-The native assigned-PR review helpers add a native API client, task handoff,
-result/provenance validation and one-write summary publication. They add no
-service, database, sandbox provider or publishing plugin. The native routine
-request renderer stays paused; live actor/gateway qualification remains pending.
-Instance policy belongs in private configuration. See the
-[assigned PR reviews](../compose/PAPERCLIP.md#assigned-pr-reviews-prelaunch).
+The native assigned-review and PR-maintenance helpers add no service,
+database, sandbox provider or publishing plugin. Their routine renderers remain
+paused pending live actor/gateway qualification; maintenance setup and launch
+are also unauthorized. Instance policy belongs in private configuration:
+[assigned reviews](../compose/PAPERCLIP.md#assigned-pr-reviews-prelaunch) and
+[PR maintenance](../compose/PAPERCLIP.md#pr-maintenance-prelaunch).
+The [direct replacement](../compose/PAPERCLIP.md#direct-pr-workers-prelaunch)
+reuses those resources with code-only intake and execution-only worker profiles.
+Each direct flow uses one model task per PR; maintenance adds no reviewer task,
+review bundle or task-dependency machinery.
+Controlled native qualification passed on an isolated unmerged PR. That does not
+enable production recurrence; the routine renderers remain paused/disabled.
+Tool-profile binding does not install a GitHub connection for a new checker;
+both access controls must be satisfied before native qualification.
+Reviewers inspect pinned code without executing PR tests; writer verification
+and CI test execution remain separate responsibilities.
+Direct reviewer tasks do not depend on workspace mode. Their profile denies all
+file edits, and the result helper accepts JSON on stdin from the owning run.
+Assigned-review discovery uses a dedicated Python process checker with no AI
+connection; expert and reviewer agents remain separate.
+Per-PR requests use the existing native ledger and task storage; discovery and
+individual PR failures do not require another queue or service.
+Active-only maintenance polling reuses this ledger without discovering or admitting new jobs.
+Maintenance first-push admission uses approved local Git objects and requires
+the fresh PR head to match the pinned old head and differ from the candidate.
+Remote confirmation remains the publication and recovery evidence.
+Verified local Git preparation failures never enter transport. A direct review
+pin refusal before POST is recorded separately from the saved send intent and
+bound to that intent's revision and originating run.
+Uncertain maintenance writes use the owning task's native issue monitor for up
+to three readback wakes within fifteen minutes; no new queue is introduced.
+Maintenance hold questions originate in their owning task's run. Paperclip's
+run-to-target interaction check enforces that boundary; the checker only observes
+and reconciles the question.
+Review publication reuses the native gateway's invocation receipt and stable
+operation key. It does not require a separate administrative audit integration.
+The managed actor's [review history must be qualified](../compose/PAPERCLIP.md#assigned-pr-reviews-prelaunch)
+before publication can reserve or dispatch a write.
 
 Where each part of Ralph runs, what it can touch, and how to check it is healthy. Workflows are in [workflows.md](workflows.md); day-to-day operations in [operations.md](operations.md).
 

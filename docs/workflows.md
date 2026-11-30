@@ -3,18 +3,93 @@
 > **v4 clean slate:** The workflows below describe the previous implementation.
 > The Paperclip platform is described in
 > [compose/PAPERCLIP.md](../compose/PAPERCLIP.md). Native assigned-PR review
-> helpers are a local prelaunch implementation, not a verified live workflow.
+> and PR-maintenance helpers are local prelaunch implementations, not verified
+> live workflows.
 
 Each workflow: entry, exit, owners, and how it fails. Where the parts run is in [infrastructure.md](infrastructure.md).
+
+## Direct PR workers (prelaunch)
+
+The [local replacement](../compose/PAPERCLIP.md#direct-pr-workers-prelaunch)
+routes Python intake directly to a reviewer or maintainer, without expert or
+publisher model tasks. Each flow uses one agent task per PR. The maintainer
+fixes, tests and pushes; normal PR review checks the new head. There is no
+maintenance reviewer child or dependency graph. Freshness, authorization, native
+receipts and human-controlled merges remain required. Controlled native review,
+repair, re-review and no-loop polling passed on unmerged
+[#351](https://github.com/Zhachory1/ralph/pull/351). Production routines remain
+paused pending launch approval. Retain the older helpers below for saved records;
+their fresh-admission CLI paths are retired.
+Direct reviewers submit JSON to the trusted helper without writing a workspace
+file. The owning run and pinned review result are still verified before publication.
+
+Inactive reviewers and maintainers can resume on the same task within a bounded
+budget. Once a review intent exists, recovery can only read back the exact
+receipt. A base change can move an unused per-head reservation to a new
+attempt only after the original task is cancelled and verified to have no live
+run or send intent.
+
+## PR maintenance (prelaunch)
+
+Approved by [product brief #41](https://github.com/Zhachory1/docs/pull/41) and
+[design #42](https://github.com/Zhachory1/docs/pull/42); no native qualification
+or launch has occurred. A code-only poll checks open PRs by actual configured
+author login and numeric ID, records each PR in one unassigned native ledger
+issue, and starts bounded expert → writer → (material-only) independent review
+steps. Clean, already-handled and pending-only checks do not start an LLM job.
+See [as-built behavior and gates](../compose/PAPERCLIP.md#pr-maintenance-prelaunch).
+
+Discovery supplies new PR references. Saved per-PR jobs continue through direct
+PR reads if discovery fails, and one PR's read or dispatch failure does not stop
+other jobs. If the initial snapshot metadata is malformed, the poll reports the
+affected PR without reading its reviews or checks. Malformed review comments
+also hold only the affected PR. Durable claims and tasks survive interrupted
+polls and are reused.
+`poll --active-only` advances saved active jobs without discovery or new admission.
+
+The writer diagnoses and tests in a separate checkout, merges the actual base,
+and records a prepared result. Material changes require review of the exact
+attached commit/tree/base before checked push, replies and thread resolution.
+The independent reviewer inspects that candidate without executing PR tests or
+supplying passed-check evidence; the writer and CI retain those responsibilities.
+For a first push, the helper uses the approved local candidate and fresh remote
+head/base pins. GitHub cannot compare an unpublished candidate. Post-push
+readback and uncertain-outcome reconciliation still require remote confirmation.
+Direct maintenance records local push preparation refusals as `not_sent`.
+Direct review can retire an inactive stale attempt and transfer its per-head
+claim only when there is no send intent or the helper verified that no POST began.
+When publication remains uncertain, the owner yields to a bounded native monitor
+and reruns the helper on wake. It reads the retained intent without resending;
+exhausted bounds return to the ordinary owner-hold path.
+If the final PR check already sees the candidate as head, the helper only
+checks for a receipt; it does not push.
+One clarification and one review correction are allowed. A blocker closes write
+admission, and the owning step asks one human-only native question from its own
+run. The checker cannot ask it on another task's behalf. A retained held step
+without a question uses the existing interaction API through its live owner.
+The answer settles the old
+job, never executes its text or resumes its budget. Unknown writes require
+readback, not retries. A fresh expert receives the verified human decision.
+No merge, rebase or force-push is permitted.
 
 ## Native assigned PR review (prelaunch)
 
 The [approved design](https://github.com/Zhachory1/docs/pull/39) targets native
-routine discovery, expert/reviewer delegation and trusted local checks.
+routine discovery, expert/reviewer delegation and pinned code review.
 The current helpers dispatch native expert/reviewer tasks, validate the
 completed result and submit one classified APPROVE/COMMENT summary through
-the existing gateway. Author policy gates contents/checks; exact head/base
+the existing gateway. Author policy gates content access; exact head/base
 and eligibility are checked again before a unique send reservation.
+Discovery itself is a Python-only process. It closes its own scan on complete
+or partial outcomes without waiting for downstream reviews.
+Durable dispatch/review conflicts get an idempotent operator followup; transient
+read errors do not start another agent.
+Reviewers do not execute PR tests or repository scripts. CI owns PR test results;
+existing CI evidence is optional review context, not a review admission gate.
+Paperclip owns write deduplication. The publisher uses its native write receipt
+and GitHub readback, not an administrative audit query, to report delivery.
+Exact readback is checked against the current publisher, PR pin and reviewer
+result revision even when the gateway acknowledgement was lost.
 The Director replaced pending/inline reviews with one submitted summary.
 Routine wiring remains paused and unqualified; see the
 [current status](../compose/PAPERCLIP.md#assigned-pr-reviews-prelaunch).

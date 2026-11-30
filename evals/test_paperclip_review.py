@@ -4,7 +4,7 @@ import json
 import io
 import hashlib
 import shlex
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import os
 from pathlib import Path
 import subprocess
@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from bootstrap.paperclip_client import DocumentNotFound, ProtocolError
+from bootstrap.paperclip_client import DocumentNotFound, PaperclipClient, PermissionDenied, ProtocolError
 from bootstrap.paperclip_review import (
     ReviewError, allowed_pr, publication_key, validate_config, validate_ledger_issue,
     validate_publisher_identity, validate_result_revision, validate_run,
@@ -26,10 +26,12 @@ EXAMPLE = ROOT / "compose" / "pr-review.example.json"
 class NativeFake:
     def __init__(self):
         self.tasks = {"tick": {"id": "tick", "companyId": "company", "projectId": "project",
-                               "parentId": None, "assigneeAgentId": "routine", "status": "in_progress"},
+                               "parentId": None, "assigneeAgentId": "routine", "status": "in_progress",
+                               "responsibleUserId": "operator"},
                       "ledger": {"id": "ledger", "companyId": "company", "projectId": "project",
                                  "assigneeAgentId": None, "assigneeUserId": None}}
         self.documents = {}
+        self.issue_keys = {}
         self.runs = {}
         self.reviews = []
         self.calls = []
@@ -39,14 +41,19 @@ class NativeFake:
         self.assignees = ["publisher"]
         self.lose_post = False
         self.lose_reservation = False
+        self.adapter_type = "process"
+        self.runtime_config = {}
+        self.gateway_opens = 0
 
     def actor(self, task, agent, run):
         self.task, self.agent, self.run = task, agent, run
+        self._headers = {"X-Paperclip-Run-Id": run}
         self.runs[run] = {"id": run, "companyId": "company", "agentId": agent,
                           "issueId": task, "status": "running"}
 
     def get_me(self):
-        return {"id": self.agent, "companyId": "company"}
+        return {"id": self.agent, "companyId": "company", "adapterType": self.adapter_type,
+                "runtimeConfig": self.runtime_config}
 
     def get_issue(self, task):
         return self.tasks[task].copy()
@@ -54,13 +61,15 @@ class NativeFake:
     def get_run(self, run):
         return self.runs[run].copy()
 
+    resolve_context = PaperclipClient.resolve_context
+
     def open_gateway(self, task, project):
-        pass
+        self.gateway_opens += 1
 
     def tool_name(self, connection, name):
         return name
 
-    def call_tool(self, connection, name, parameters, idempotency_key):
+    def call_tool(self, connection, name, parameters, idempotency_key, *, decode_result=True):
         self.calls.append((name, parameters, idempotency_key))
         if name == "get_me":
             return "read", {"id": 9, "login": "publisher"}
@@ -78,6 +87,12 @@ class NativeFake:
         if name == "pull_request_read" and parameters["method"] == "get_reviews":
             return "read", list(self.reviews)
         if name == "pull_request_review_write":
+            if decode_result:
+                raise AssertionError("Publisher must request only the native receipt")
+            previous = next((inv for inv in self.invocations
+                             if inv["idempotencyKey"] == idempotency_key), None)
+            if previous:
+                return previous["id"], None
             self.invocations.append({"id": "inv", "companyId": "company",
                                      "idempotencyKey": idempotency_key, "agentId": self.agent,
                                      "issueId": self.task, "runId": self.run,
@@ -88,7 +103,7 @@ class NativeFake:
                                  "commit_id": parameters["commitID"], "body": parameters["body"]})
             if self.lose_post:
                 raise ProtocolError("outcome unknown")
-            return "inv", {"message": "pull request review submitted successfully"}
+            return "inv", None
         raise AssertionError(name)
 
     def get_decisions(self, company, run):
@@ -124,11 +139,17 @@ class NativeFake:
         return doc.copy()
 
     def create_issue(self, company, body):
+        key = body.get("idempotencyKey")
+        if key in self.issue_keys:
+            return self.tasks[self.issue_keys[key]].copy()
         task = "task-" + str(len(self.tasks))
         self.tasks[task] = {"id": task, "companyId": company, "projectId": body["projectId"],
                             "parentId": body["parentId"], "assigneeAgentId": body["assigneeAgentId"],
-                            "status": "todo", "assigneeUserId": None, "blockedByIssueIds": []}
+                            "status": body.get("status", "todo"), "assigneeUserId": body.get("assigneeUserId"),
+                            "blockedByIssueIds": []}
         self.create_document(task, "plan", body["initialPlan"])
+        if key:
+            self.issue_keys[key] = task
         return self.tasks[task].copy()
 
     def update_issue(self, task, body):
@@ -180,8 +201,125 @@ class WorkflowTest(unittest.TestCase):
         self.client.runs["review-run"]["status"] = "succeeded"
         return expert
 
+    def test_discovery_refuses_nonprocess_or_ai_actor_before_gateway(self):
+        for adapter, runtime in (("claude_local", {}), ("process", {"aiConnection": "model"})):
+            with self.subTest(adapter=adapter, runtime=runtime):
+                self.client.adapter_type, self.client.runtime_config = adapter, runtime
+                with self.assertRaises(ReviewError):
+                    self.workflow("tick", "routine", "tick-run")
+                self.assertEqual(self.client.gateway_opens, 0)
+                self.assertEqual(len(self.client.tasks), 2)
+
+    def test_discovery_closes_owned_scan_on_complete(self):
+        outcome = self.workflow("tick", "routine", "tick-run").discover()
+        self.assertEqual(len(outcome), 1)
+        self.assertEqual(self.client.tasks["tick"]["status"], "done")
+
+    def test_discovery_closes_owned_scan_on_gateway_identity_and_search_errors(self):
+        for failure in ("gateway", "identity", "search"):
+            with self.subTest(failure=failure):
+                self.setUp()
+                worker = self.workflow("tick", "routine", "tick-run")
+                call = self.client.call_tool
+                if failure == "gateway":
+                    self.client.open_gateway = lambda *args: (_ for _ in ()).throw(ProtocolError("unavailable"))
+                else:
+                    def fail(connection, name, params, key):
+                        if name == ("get_me" if failure == "identity" else "search_pull_requests"):
+                            raise ProtocolError("unavailable")
+                        return call(connection, name, params, key)
+                    self.client.call_tool = fail
+                outcome = worker.discover()
+                self.assertEqual(outcome["status"], "partial")
+                self.assertEqual(self.client.tasks["tick"]["status"], "done")
+                self.assertEqual(len(self.client.tasks), 2)
+
+    def test_discovery_checks_completion_acknowledgement(self):
+        worker = self.workflow("tick", "routine", "tick-run")
+        self.client.update_issue = lambda *args: {"id": "tick", "status": "in_progress"}
+        with self.assertRaises(ReviewError):
+            worker.discover()
+
+    def test_discovery_does_not_complete_a_scan_held_or_reassigned_during_search(self):
+        for change in ("blocked", "cancelled", "reassigned"):
+            with self.subTest(change=change):
+                self.setUp()
+                worker = self.workflow("tick", "routine", "tick-run")
+                call = self.client.call_tool
+
+                def changed(connection, name, params, key):
+                    if name == "search_pull_requests":
+                        field = "assigneeAgentId" if change == "reassigned" else "status"
+                        self.client.tasks["tick"][field] = "other" if change == "reassigned" else change
+                        return "read", {"total_count": 0, "incomplete_results": False, "items": []}
+                    return call(connection, name, params, key)
+
+                self.client.call_tool = changed
+                with patch.object(self.client, "update_issue", wraps=self.client.update_issue) as update:
+                    with self.assertRaises(ReviewError):
+                        worker.discover()
+                update.assert_not_called()
+
+    def test_discovery_rechecks_process_actor_before_gateway(self):
+        worker = self.workflow("tick", "routine", "tick-run")
+        self.client.runtime_config = {"aiConnection": "model"}
+        with self.assertRaises(ReviewError):
+            worker.discover()
+        self.assertEqual(self.client.gateway_opens, 0)
+
+    def test_partial_gateway_failure_closes_retained_legacy_scan(self):
+        self.client.open_gateway = lambda *args: (_ for _ in ()).throw(ProtocolError("unavailable"))
+        result = self.workflow("tick", "routine", "tick-run").discover()
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["blocked"][0]["error"], "unavailable")
+        self.assertEqual(self.client.tasks["tick"]["status"], "done")
+        self.assertEqual(len(self.client.tasks), 2)
+
+    def test_quiet_handoff_preserves_history_and_new_head_dispatches(self):
+        from bootstrap.paperclip_review import _document_key
+        old = self.workflow("tick", "routine", "old-run").discover()[0]
+        plan = json.loads(self.client.get_document(old, "plan")["body"])
+        self.client.create_document("ledger", _document_key("send", plan["key"]), "{}")
+        self.client.tasks[old]["status"] = "done"
+        self.client.tasks["tick"]["assigneeAgentId"] = "checker"
+        self.config["routineAgentId"] = "checker"
+        get_document = self.client.get_document
+        def no_old_plan(task, key):
+            if task == old and key == "plan":
+                raise AssertionError("historical plan must not be read")
+            return get_document(task, key)
+        self.client.get_document = no_old_plan
+        self.assertEqual(self.workflow("tick", "checker", "new-run").discover(), [])
+        self.assertEqual(len(self.client.tasks), 3)
+        self.client.head = "new-head"
+        self.assertEqual(len(self.workflow("tick", "checker", "next-run").discover()), 1)
+        self.assertEqual(len(self.client.tasks), 4)
+
+    def test_handoff_without_old_send_or_review_fails_closed(self):
+        old = self.workflow("tick", "routine", "old-run").discover()[0]
+        self.client.tasks[old]["status"] = "done"
+        self.client.tasks["tick"]["assigneeAgentId"] = "checker"
+        self.config["routineAgentId"] = "checker"
+        outcome = self.workflow("tick", "checker", "new-run").discover()
+        self.assertEqual(outcome["status"], "partial")
+        self.assertEqual(outcome["dispatched"], [])
+        self.assertEqual(len(self.client.tasks), 3)
+
+    def test_routine_renders_process_adapter(self):
+        from bootstrap.paperclip_review import routine_requests
+        checker = routine_requests(self.config, "/private/config.json")["checker"]
+        self.assertEqual(checker["method"], "PATCH")
+        self.assertEqual(checker["path"], "/api/agents/routine")
+        self.assertEqual(checker["body"], {
+            "adapterType": "process", "runner": "legacy", "runtimeConfig": {},
+            "adapterConfig": {"command": sys.executable,
+                              "args": [str(ROOT / "bootstrap" / "paperclip_direct.py"),
+                                       "poll", "--flow", "review", "--review-config", "/private/config.json"],
+                              "cwd": str(ROOT), "timeoutSec": 180}})
+
     def test_discover_delegate_and_publish_one_submitted_summary(self):
         expert = self.prepared()
+        self.client.get_decisions = lambda *args: (_ for _ in ()).throw(PermissionDenied("denied"))
         result = self.workflow(expert, "expert", "publish-run").publish()
         self.assertEqual(result["status"], "submitted")
         writes = [call for call in self.client.calls if call[0] == "pull_request_review_write"]
@@ -193,41 +331,319 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(self.workflow(expert, "expert", "restart-run").publish()["status"], "submitted")
         self.assertEqual(len([call for call in self.client.calls if call[0] == "pull_request_review_write"]), 1)
 
-    def test_lost_post_reconciles_remote_and_native_audit_without_resend(self):
+    def test_pending_native_dispatch_retries_same_key_across_runs(self):
+        expert = self.prepared()
+        call = self.client.call_tool
+        def pending(connection, name, parameters, key, **kwargs):
+            if name == "pull_request_review_write":
+                self.client.calls.append((name, parameters, key))
+                self.client.invocations.append({"id": "pending", "idempotencyKey": key})
+                raise ProtocolError("lost acknowledgement")
+            return call(connection, name, parameters, key, **kwargs)
+        self.client.call_tool = pending
+        self.assertEqual(self.workflow(expert, "expert", "first-run").publish()["status"], "submission_unknown")
+        self.client.call_tool = call
+        self.assertEqual(self.workflow(expert, "expert", "second-run").publish()["status"], "submission_unknown")
+        writes = [c for c in self.client.calls if c[0] == "pull_request_review_write"]
+        self.assertEqual(len(writes), 2)
+        self.assertEqual(writes[0][1:], writes[1][1:])
+        self.assertEqual(len(self.client.invocations), 1)
+        self.assertEqual(self.client.reviews, [])
+
+    def test_legacy_lf_intent_reuses_original_without_rewriting(self):
+        expert = self.prepared()
+        self.client.lose_reservation = True
+        self.assertEqual(self.workflow(expert, "expert", "first-run").publish()["status"], "submission_unknown")
+        doc = next(doc for (task, key), doc in self.client.documents.items() if key.startswith("send-"))
+        doc["body"] = doc["body"].replace("\\n", "\n")
+        original = doc.copy()
+        self.client.lose_reservation = False
+        self.assertEqual(self.workflow(expert, "expert", "second-run").publish()["status"], "submitted")
+        self.assertEqual(doc, original)
+        self.assertEqual(len(self.client.reviews), 1)
+        self.assertEqual(len(self.client.invocations), 1)
+
+    def test_lost_ack_with_delayed_readback_replays_same_key_across_runs(self):
+        expert = self.prepared()
+        call = self.client.call_tool
+        hidden = []
+        def delayed(connection, name, parameters, key, **kwargs):
+            if name == "pull_request_review_write" and not self.client.invocations:
+                self.client.lose_post = True
+                try:
+                    return call(connection, name, parameters, key, **kwargs)
+                finally:
+                    hidden.extend(self.client.reviews)
+                    self.client.reviews.clear()
+                    self.client.lose_post = False
+            if name == "pull_request_review_write":
+                response = call(connection, name, parameters, key, **kwargs)
+                self.client.reviews.extend(hidden)
+                return response
+            return call(connection, name, parameters, key, **kwargs)
+        self.client.call_tool = delayed
+        self.assertEqual(self.workflow(expert, "expert", "first-run").publish()["status"], "submission_unknown")
+        self.assertEqual(self.workflow(expert, "expert", "second-run").publish()["status"], "submitted")
+        writes = [c for c in self.client.calls if c[0] == "pull_request_review_write"]
+        self.assertEqual(len(writes), 2)
+        self.assertEqual(writes[0][1:], writes[1][1:])
+        self.assertEqual(len(self.client.invocations), 1)
+        self.assertEqual(len(self.client.reviews), 1)
+        receipt = next(doc for (task, key), doc in self.client.documents.items() if key.startswith("receipt-"))
+        self.assertEqual(receipt["run"], "second-run")
+        send = next(doc for (task, key), doc in self.client.documents.items() if key.startswith("send-"))
+        self.assertEqual(json.loads(send["body"])["ownerRunId"], "first-run")
+
+    def test_mismatched_remote_review_never_proves_submission(self):
+        for field in ("body", "account", "head", "state", "malformed"):
+            with self.subTest(field=field):
+                self.setUp()
+                expert = self.prepared()
+                call = self.client.call_tool
+                def change(connection, name, params, key, **kwargs):
+                    response = call(connection, name, params, key, **kwargs)
+                    if name == "pull_request_review_write":
+                        review = self.client.reviews[0]
+                        if field == "body":
+                            review["body"] += "different"
+                        elif field == "account":
+                            review["user"]["id"] = 10
+                        elif field == "head":
+                            review["commit_id"] = "other"
+                        elif field == "state":
+                            review["state"] = "COMMENTED"
+                        else:
+                            review["user"] = None
+                    return response
+                self.client.call_tool = change
+                self.assertNotEqual(self.workflow(expert, "expert", "publish-run").publish()["status"], "submitted")
+                self.assertFalse([key for task, key in self.client.documents if key.startswith("receipt-")])
+
+    def test_legacy_lf_digest_mismatch_never_dispatches(self):
+        expert = self.prepared()
+        self.client.lose_reservation = True
+        self.workflow(expert, "expert", "first-run").publish()
+        doc = next(doc for (task, key), doc in self.client.documents.items() if key.startswith("send-"))
+        doc["body"] = doc["body"].replace("\\n", "\n").replace("Coverage: diff", "Coverage: changed")
+        original = doc.copy()
+        self.assertEqual(self.workflow(expert, "expert", "second-run").publish()["status"], "submission_unknown")
+        self.assertEqual(doc, original)
+        self.assertEqual(self.client.invocations, [])
+
+    def test_legacy_lf_receipt_after_result_changes_does_not_resend(self):
+        expert = self.prepared()
+        self.assertEqual(self.workflow(expert, "expert", "first-run").publish()["status"], "submitted")
+        send = next(doc for (task, key), doc in self.client.documents.items() if key.startswith("send-"))
+        send["body"] = send["body"].replace("\\n", "\n")
+        result = next(doc for (task, key), doc in self.client.documents.items() if key == "review-result")
+        result["latestRevisionId"] += "-changed"
+        self.assertEqual(self.workflow(expert, "expert", "second-run").publish()["status"], "submitted_stale")
+        self.assertEqual(len(self.client.invocations), 1)
+
+    def test_saved_intent_retry_checks_result_and_pending_conflict(self):
+        for change in ("revision", "payload", "pending"):
+            with self.subTest(change=change):
+                self.setUp()
+                expert = self.prepared()
+                self.client.lose_reservation = True
+                self.workflow(expert, "expert", "first-run").publish()
+                if change == "pending":
+                    self.client.reviews.append({"id": 32, "state": "PENDING",
+                                                "user": {"id": 9, "login": "publisher"},
+                                                "commit_id": "h", "body": "pending"})
+                else:
+                    doc = next(doc for (task, key), doc in self.client.documents.items()
+                               if key == "review-result")
+                    if change == "revision":
+                        doc["latestRevisionId"] += "-changed"
+                    else:
+                        result = json.loads(doc["body"])
+                        result["result"]["coverage"] = "different"
+                        doc["body"] = json.dumps(result)
+                outcome = self.workflow(expert, "expert", "second-run").publish()
+                self.assertEqual(outcome["status"], "conflict" if change == "pending" else "submission_unknown")
+                self.assertEqual(self.client.invocations, [])
+
+    def test_nonexact_marked_review_never_completes_saved_intent(self):
+        expert = self.prepared()
+        self.client.lose_reservation = True
+        self.workflow(expert, "expert", "first-run").publish()
+        send = next(doc for (task, key), doc in self.client.documents.items() if key.startswith("send-"))
+        intent = json.loads(send["body"])
+        self.client.reviews.append({"id": 31, "state": "APPROVED",
+                                    "user": {"id": 9, "login": "publisher"}, "commit_id": "h",
+                                    "body": "different " + intent["marker"]})
+        self.assertEqual(self.workflow(expert, "expert", "second-run").publish()["status"],
+                         "submission_unknown")
+        self.assertEqual(self.client.invocations, [])
+
+    def test_review_without_checks_records_and_publishes_without_checks_section(self):
+        for evidence in ({}, {"checks": []}):
+            with self.subTest(evidence=evidence):
+                self.setUp()
+                expert = self.workflow("tick", "routine", "tick-run").discover()[0]
+                self.client.runs["tick-run"]["status"] = "succeeded"
+                review = self.workflow(expert, "expert", "delegate-run").delegate()
+                self.client.runs["delegate-run"]["status"] = "succeeded"
+                reviewer = self.workflow(review, "reviewer", "review-run")
+                reviewer.record_result(dict(
+                    {"verdict": "APPROVE", "coverage": "diff", "reviewedHead": "h",
+                     "reviewedBase": "b", "findings": []}, **evidence))
+                self.client.tasks[review]["status"] = "done"
+                self.client.runs["review-run"]["status"] = "succeeded"
+                self.assertEqual(self.workflow(expert, "expert", "publish-run").publish()["status"], "submitted")
+                self.assertNotIn("## Checks", self.client.reviews[0]["body"])
+
+    def test_legacy_checks_are_omitted_from_review_output(self):
+        from bootstrap.paperclip_review import render_summary
+        pr = {"repo": "o/r", "number": 7, "head": "h", "base": "b", "author": "author"}
+        result = {"verdict": "COMMENT", "coverage": "diff", "reviewedHead": "h", "reviewedBase": "b",
+                  "findings": [], "checks": [{"command": "test", "outcome": "passed"},
+                                             {"command": "lint", "outcome": "not run", "reason": "offline"}]}
+        expected = ("Automated review of o/r#7 at head h and base b.\n"
+                    "Coverage: diff\n\n## Blocking findings\nNone\n\n"
+                    "## Non-blocking suggestions\nNone")
+        for checks in (result["checks"], [], None, "ignored", [{}]):
+            with self.subTest(checks=checks):
+                self.assertEqual(render_summary(dict(result, checks=checks), pr, "publisher")[1], expected)
+
+    def test_reserved_old_format_review_keeps_original_payload_on_resume(self):
+        from bootstrap.paperclip_review import render_summary
+        expert = self.prepared()
+        self.client.lose_reservation = True
+
+        def old_summary(*args, **kwargs):
+            event, body = render_summary(*args, **kwargs)
+            if "\n\n## Checks\n" not in body:
+                body += "\n\n## Checks\n- `test`: passed"
+            return event, body
+
+        with patch("bootstrap.paperclip_review.render_summary", side_effect=old_summary):
+            self.assertEqual(self.workflow(expert, "expert", "first-run").publish()["status"],
+                             "submission_unknown")
+        saved = next(doc for (task, key), doc in self.client.documents.items() if key.startswith("send-"))
+        original = saved.copy()
+        self.assertEqual(self.workflow(expert, "expert", "second-run").publish()["status"], "submitted")
+        self.assertEqual(saved, original)
+        self.assertEqual(len(self.client.invocations), 1)
+        self.assertEqual(self.client.reviews[0]["body"], json.loads(original["body"])["payload"]["body"])
+
+    def test_reserved_review_with_nullable_check_metadata_reports_unknown_on_changed_result(self):
+        for new_revision in (False, True):
+            with self.subTest(new_revision=new_revision):
+                self.setUp()
+                expert = self.prepared()
+                self.client.lose_reservation = True
+                self.workflow(expert, "expert", "first-run").publish()
+                doc = next(doc for (task, key), doc in self.client.documents.items() if key == "review-result")
+                result = json.loads(doc["body"])
+                result["result"].update(coverage="changed", checks=None)
+                doc["body"] = json.dumps(result)
+                if new_revision:
+                    doc["latestRevisionId"] += "-changed"
+                self.assertEqual(self.workflow(expert, "expert", "second-run").publish()["status"],
+                                 "submission_unknown")
+                self.assertEqual(self.client.invocations, [])
+
+    def test_lost_post_reports_existing_remote_without_inventing_receipt(self):
         expert = self.prepared()
         self.client.lose_post = True
-        self.assertEqual(self.workflow(expert, "expert", "publish-run").publish()["status"], "submitted")
+        outcome = self.workflow(expert, "expert", "publish-run").publish()
+        self.assertEqual(outcome["status"], "existing_review")
+        self.assertIn("#pullrequestreview-31", outcome["url"])
+        self.assertFalse([key for task, key in self.client.documents if key.startswith("receipt-")])
+        self.config["reviewHistoryUnfiltered"] = False
+        self.assertEqual(self.workflow(expert, "expert", "restart-run").publish(), outcome)
         self.assertEqual(len([call for call in self.client.calls if call[0] == "pull_request_review_write"]), 1)
 
-    def test_lost_reservation_ack_never_posts(self):
+    def test_lost_post_does_not_complete_stale_readback(self):
+        for drift in ("base", "result_revision"):
+            with self.subTest(drift=drift):
+                self.setUp()
+                expert = self.prepared()
+                self.client.lose_post = True
+                call = self.client.call_tool
+
+                def lose_ack_with_drift(connection, name, params, key, **kwargs):
+                    try:
+                        return call(connection, name, params, key, **kwargs)
+                    except ProtocolError:
+                        if drift == "base":
+                            self.client.base = "advanced"
+                        else:
+                            result = next(doc for (_, name), doc in self.client.documents.items()
+                                          if name == "review-result")
+                            result["latestRevisionId"] += "-advanced"
+                        raise
+
+                self.client.call_tool = lose_ack_with_drift
+                outcome = self.workflow(expert, "expert", "publish-run").publish()
+                self.assertEqual(outcome, {
+                    "status": "submitted_stale", "url": "https://github.com/o/r/pull/7#pullrequestreview-31",
+                })
+                self.assertEqual(self.workflow(expert, "expert", "restart-run").publish(), outcome)
+                self.assertFalse([key for _, key in self.client.documents if key.startswith("receipt-")])
+                self.assertEqual(len(self.client.reviews), 1)
+                self.assertEqual(sum(c[0] == "pull_request_review_write" for c in self.client.calls), 1)
+
+    def test_lost_reservation_ack_can_resume_with_original_key(self):
         expert = self.prepared()
         self.client.lose_reservation = True
         self.assertEqual(self.workflow(expert, "expert", "publish-run").publish()["status"],
                          "submission_unknown")
-        self.assertEqual(self.workflow(expert, "expert", "restart-run").publish()["status"],
-                         "submission_unknown")
-        self.assertFalse([call for call in self.client.calls if call[0] == "pull_request_review_write"])
+        self.assertEqual(self.workflow(expert, "expert", "restart-run").publish()["status"], "submitted")
+        self.assertEqual(len(self.client.invocations), 1)
 
-    def test_missing_remote_or_native_audit_never_causes_resend(self):
+    def test_missing_remote_replay_never_causes_duplicate_provider_dispatch(self):
         expert = self.prepared()
         self.client.lose_post = True
-        self.client.get_decisions = lambda company, run: {"runId": run, "decisions": []}
         self.assertEqual(self.workflow(expert, "expert", "publish-run").publish()["status"],
-                         "submission_unknown")
+                         "existing_review")
         self.client.reviews.clear()
         self.assertEqual(self.workflow(expert, "expert", "restart-run").publish()["status"],
                          "submission_unknown")
-        self.assertEqual(len([call for call in self.client.calls if call[0] == "pull_request_review_write"]), 1)
+        writes = [call for call in self.client.calls if call[0] == "pull_request_review_write"]
+        self.assertEqual(len(writes), 2)
+        self.assertEqual(writes[0][1:], writes[1][1:])
+        self.assertEqual(len(self.client.invocations), 1)
 
-    def test_unqualified_history_and_unfinished_reviewer_never_write(self):
+    def test_unfinished_reviewer_never_writes(self):
         expert = self.prepared()
-        self.config["reviewHistoryUnfiltered"] = False
-        with self.assertRaises(ReviewError):
-            self.workflow(expert, "expert", "publish-run").publish()
-        self.config["reviewHistoryUnfiltered"] = True
         self.client.runs["review-run"]["status"] = "running"
         self.assertEqual(self.workflow(expert, "expert", "publish-run-2").publish()["status"], "pending")
         self.assertFalse([call for call in self.client.calls if call[0] == "pull_request_review_write"])
+
+    def test_restricted_history_cannot_reserve_or_replay(self):
+        for replay in (False, True):
+            with self.subTest(replay=replay):
+                self.setUp()
+                expert = self.prepared()
+                if replay:
+                    self.client.lose_reservation = True
+                    self.assertEqual(self.workflow(expert, "expert", "first-run").publish()["status"],
+                                     "submission_unknown")
+                    self.config["reviewHistoryUnfiltered"] = False
+                else:
+                    del self.config["reviewHistoryUnfiltered"]
+                self.client.reviews.append({"id": 1, "state": "PENDING", "user": {"id": 9, "login": "publisher"},
+                                            "commit_id": "h", "body": "pending"})
+                call = self.client.call_tool
+
+                def restricted_history(connection, name, params, key, **kwargs):
+                    invocation, value = call(connection, name, params, key, **kwargs)
+                    if name == "pull_request_read" and params["method"] == "get_reviews":
+                        value = [review for review in value if review["state"] != "PENDING"]
+                    return invocation, value
+
+                self.client.call_tool = restricted_history
+                original = {key: doc.copy() for (_, key), doc in self.client.documents.items()
+                            if key.startswith("send-")}
+                self.assertEqual(len(original), int(replay))
+                with self.assertRaisesRegex(ReviewError, "Unfiltered review history is not qualified"):
+                    self.workflow(expert, "expert", "publish-run").publish()
+                self.assertFalse(any(c[0] == "pull_request_review_write" for c in self.client.calls))
+                self.assertEqual({key: doc for (_, key), doc in self.client.documents.items()
+                                  if key.startswith("send-")}, original)
 
     def test_manual_review_and_publisher_pending_stop_before_reservation(self):
         expert = self.prepared()
@@ -238,6 +654,22 @@ class WorkflowTest(unittest.TestCase):
         self.client.reviews[0]["state"] = "PENDING"
         self.assertEqual(self.workflow(expert, "expert", "publish-run-2").publish()["status"], "conflict")
         self.assertFalse([key for task, key in self.client.documents if key.startswith("send-")])
+
+    def test_saved_send_is_not_completed_by_a_later_manual_review(self):
+        expert = self.prepared()
+        self.client.lose_reservation = True
+        self.assertEqual(self.workflow(expert, "expert", "reserve-run").publish()["status"],
+                         "submission_unknown")
+        original = {key: doc.copy() for (task, key), doc in self.client.documents.items()
+                    if key.startswith("send-")}
+        self.client.lose_reservation = False
+        self.client.reviews.append({"id": 32, "state": "COMMENTED", "user": {"id": 9, "login": "publisher"},
+                                    "commit_id": "h", "body": "A later manual review"})
+        self.assertEqual(self.workflow(expert, "expert", "resume-run").publish()["status"],
+                         "submission_unknown")
+        self.assertEqual({key: doc for (task, key), doc in self.client.documents.items()
+                          if key.startswith("send-")}, original)
+        self.assertEqual(self.client.invocations, [])
 
     def test_head_drift_stops_before_reservation(self):
         expert = self.prepared()
@@ -282,8 +714,8 @@ class WorkflowTest(unittest.TestCase):
     def test_message_only_response_is_not_a_receipt(self):
         expert = self.prepared()
         call = self.client.call_tool
-        def without_remote(connection, name, parameters, key):
-            response = call(connection, name, parameters, key)
+        def without_remote(connection, name, parameters, key, **kwargs):
+            response = call(connection, name, parameters, key, **kwargs)
             if name == "pull_request_review_write":
                 self.client.reviews.clear()
             return response
@@ -291,23 +723,19 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(self.workflow(expert, "expert", "publish-run").publish()["status"],
                          "submission_unknown")
 
-    def test_cli_discover_runs_using_native_environment_and_plan(self):
+    def test_legacy_cli_refuses_new_discovery_and_delegation_before_authority(self):
         from bootstrap.paperclip_review import main
-        self.client.actor("tick", "routine", "tick-run")
         env = {"PAPERCLIP_COMPANY_ID": "company", "PAPERCLIP_AGENT_ID": "routine",
-               "PAPERCLIP_RUN_ID": "tick-run", "PAPERCLIP_TASK_ID": "tick",
+               "PAPERCLIP_RUN_ID": "run", "PAPERCLIP_TASK_ID": "tick",
                "PAPERCLIP_API_URL": "https://example.invalid", "PAPERCLIP_API_KEY": "placeholder"}
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.json"
             path.write_text(json.dumps(self.config))
-            stdout = io.StringIO()
-            with patch.dict(os.environ, env, clear=True), patch(
-                    "bootstrap.paperclip_review.PaperclipClient", return_value=self.client), redirect_stdout(stdout):
-                self.assertEqual(main(["discover", "--config", str(path)]), 0)
-            expert = json.loads(stdout.getvalue())[0]
-            plan = json.loads(self.client.get_document(expert, "plan")["body"])
-            self.assertEqual(plan["kind"], "expert")
-            self.assertIn("delegate --config", plan["instructions"])
+            with patch.dict(os.environ, env, clear=True), redirect_stderr(io.StringIO()), patch(
+                    "bootstrap.paperclip_review.PaperclipClient", side_effect=AssertionError("Legacy admission ran")) as client:
+                self.assertEqual(main(["discover", "--config", str(path)]), 2)
+                self.assertEqual(main(["delegate", "--config", str(path)]), 2)
+        client.assert_not_called()
 
     def test_self_approval_uses_numeric_author_identity(self):
         from bootstrap.paperclip_review import render_summary
@@ -324,8 +752,8 @@ class WorkflowTest(unittest.TestCase):
                 expert = self.prepared()
                 original = self.client.call_tool
                 scans = []
-                def history_race(connection, name, params, key):
-                    value = original(connection, name, params, key)
+                def history_race(connection, name, params, key, **kwargs):
+                    value = original(connection, name, params, key, **kwargs)
                     if name == "pull_request_read" and params["method"] == "get_reviews":
                         scans.append(1)
                         if len(scans) == 2:
@@ -343,8 +771,8 @@ class WorkflowTest(unittest.TestCase):
         expert = self.prepared()
         original = self.client.call_tool
         scans = []
-        def stop_run(connection, name, params, key):
-            value = original(connection, name, params, key)
+        def stop_run(connection, name, params, key, **kwargs):
+            value = original(connection, name, params, key, **kwargs)
             if name == "pull_request_read" and params["method"] == "get_reviews":
                 scans.append(1)
                 if len(scans) == 2:
@@ -364,6 +792,11 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("reviewedBase", plan["instructions"])
         self.assertIn("GitHub", plan["instructions"])
         self.assertIn("not moving branches", plan["instructions"])
+        self.assertIn("read-only tools", plan["instructions"])
+        self.assertNotIn("checkout", plan["instructions"])
+        self.assertIn("Do not execute PR tests or repository scripts", plan["instructions"])
+        self.assertIn("CI", plan["instructions"])
+        self.assertIn("unavailable", plan["instructions"])
         result = {"verdict": "COMMENT", "coverage": "diff", "findings": [],
                   "checks": [{"command": "test", "outcome": "passed"}]}
         for pins in ({}, {"reviewedHead": "wrong", "reviewedBase": "b"},
@@ -377,12 +810,8 @@ class WorkflowTest(unittest.TestCase):
             with self.subTest(state=state):
                 self.setUp()
                 expert = self.prepared()
-                decisions = self.client.get_decisions
-                self.client.get_decisions = lambda company, run: {"runId": run, "decisions": []}
-                self.client.lose_post = True
                 self.assertEqual(self.workflow(expert, "expert", "publish-run").publish()["status"],
-                                 "submission_unknown")
-                self.client.get_decisions = decisions
+                                 "submitted")
                 self.client.reviews.append({"id": 32, "state": state,
                                             "user": {"id": 9, "login": "publisher"},
                                             "commit_id": "h", "body": "manual"})
@@ -392,16 +821,14 @@ class WorkflowTest(unittest.TestCase):
 
     def test_duplicate_exact_receipts_are_unknown(self):
         expert = self.prepared()
-        decisions = self.client.get_decisions
-        self.client.get_decisions = lambda company, run: {"runId": run, "decisions": []}
         self.workflow(expert, "expert", "publish-run").publish()
-        self.client.get_decisions = decisions
         self.client.reviews.append(dict(self.client.reviews[0], id=32))
         self.assertEqual(self.workflow(expert, "expert", "restart-run").publish()["status"],
                          "submission_unknown")
 
     def test_unknown_first_dispatch_does_not_starve_second(self):
         from bootstrap.paperclip_review import _document_key, fetch_pr
+        self.client.tasks["tick"]["responsibleUserId"] = None
         enable_two_prs(self.client)
         tick = self.workflow("tick", "routine", "tick-run")
         pr = fetch_pr(self.client, "connection", "o/r", 7)
@@ -414,9 +841,45 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(outcome["blocked"][0]["head"], "h")
         self.assertEqual(outcome["blocked"][0]["key"], brief["key"])
         self.assertEqual(len(outcome["dispatched"]), 1)
+        followup = outcome["blocked"][0]["followupTaskId"]
+        self.assertIsNone(self.client.tasks[followup]["assigneeUserId"])
+        self.client.tasks[followup].update(assigneeUserId="operator", status="todo")
         repeat = self.workflow("tick", "routine", "tick-run-2").discover()
         self.assertEqual(repeat["dispatched"], outcome["dispatched"])
-        self.assertEqual(len(self.client.tasks), 3)
+        self.assertEqual(repeat["blocked"][0]["followupTaskId"], followup)
+        self.assertEqual(self.client.tasks[followup]["assigneeUserId"], "operator")
+        self.assertIsNone(self.client.tasks[followup]["assigneeAgentId"])
+        self.assertIsNone(self.client.tasks[followup]["parentId"])
+        self.assertEqual(len(self.client.tasks), 4)
+
+    def test_transient_dispatch_read_failure_does_not_create_an_operator_followup(self):
+        get_document = self.client.get_document
+
+        def unavailable(task, key):
+            if key.startswith("expert-"):
+                raise ProtocolError("Temporary read failure")
+            return get_document(task, key)
+
+        self.client.get_document = unavailable
+        outcome = self.workflow("tick", "routine", "tick-run").discover()
+        self.assertEqual(outcome["status"], "partial")
+        self.assertNotIn("followupTaskId", outcome["blocked"][0])
+        self.assertEqual(len(self.client.tasks), 2)
+        self.assertEqual(self.client.tasks["tick"]["status"], "done")
+
+    def test_failed_operator_followup_remains_partial_and_closes_scan(self):
+        from bootstrap.paperclip_review import _document_key, fetch_pr
+        worker = self.workflow("tick", "routine", "tick-run")
+        pr = fetch_pr(self.client, "connection", "o/r", 7)
+        plan = worker._brief("expert", pr, worker._route(pr["repo"]))
+        self.client.create_document("ledger", _document_key("expert", plan["analysisKey"]), json.dumps({
+            "key": plan["analysisKey"], "kind": "expert", "ownerTaskId": "tick", "nonce": "unknown"}))
+        self.client.create_issue = lambda *args: (_ for _ in ()).throw(ProtocolError("Unavailable"))
+        outcome = worker.discover()
+        self.assertEqual(outcome["status"], "partial")
+        self.assertTrue(outcome["blocked"][0]["followupUnavailable"])
+        self.assertNotIn("followupTaskId", outcome["blocked"][0])
+        self.assertEqual(self.client.tasks["tick"]["status"], "done")
 
     def test_lost_task_creation_ack_blocks_only_that_pr_and_is_not_retried(self):
         enable_two_prs(self.client)
@@ -462,8 +925,9 @@ class WorkflowTest(unittest.TestCase):
                 raise PermissionDenied("denied")
             return create(task, key, body)
         self.client.create_document = deny
-        with self.assertRaises(PermissionDenied):
-            self.workflow("tick", "routine", "tick-run").discover()
+        outcome = self.workflow("tick", "routine", "tick-run").discover()
+        self.assertEqual(outcome["status"], "partial")
+        self.assertEqual(self.client.tasks["tick"]["status"], "done")
         self.assertEqual(len(self.client.tasks), 2)
 
     def test_history_page_cap_blocks_only_that_pr(self):
@@ -513,6 +977,11 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(outcome["blocked"][0]["number"], 7)
         self.assertEqual(outcome["blocked"][0]["error"], "review conflict")
         self.assertEqual(len(outcome["dispatched"]), 1)
+        followup = self.client.tasks[outcome["blocked"][0]["followupTaskId"]]
+        self.assertEqual(followup["assigneeUserId"], "operator")
+        self.assertIsNone(followup["assigneeAgentId"])
+        self.assertIsNone(followup["parentId"])
+        self.assertEqual(self.client.tasks["tick"]["status"], "done")
 
     def test_incomplete_repository_search_remains_global_failure(self):
         enable_two_prs(self.client)
@@ -525,8 +994,9 @@ class WorkflowTest(unittest.TestCase):
                     return "read", {"total_count": 1, "incomplete_results": True, "items": []}
             return call(connection, name, params, key)
         self.client.call_tool = incomplete
-        with self.assertRaises(ReviewError):
-            self.workflow("tick", "routine", "tick-run").discover()
+        outcome = self.workflow("tick", "routine", "tick-run").discover()
+        self.assertEqual(outcome["status"], "partial")
+        self.assertEqual(self.client.tasks["tick"]["status"], "done")
         self.assertEqual(len(self.client.tasks), 2)
 
     def test_explicit_history_permission_denial_remains_global_failure(self):
@@ -538,8 +1008,9 @@ class WorkflowTest(unittest.TestCase):
                 raise PermissionDenied("denied")
             return call(connection, name, params, key)
         self.client.call_tool = denied
-        with self.assertRaises(PermissionDenied):
-            self.workflow("tick", "routine", "tick-run").discover()
+        outcome = self.workflow("tick", "routine", "tick-run").discover()
+        self.assertEqual(outcome["status"], "partial")
+        self.assertEqual(self.client.tasks["tick"]["status"], "done")
         self.assertEqual(len(self.client.tasks), 2)
 
     def test_one_pull_request_metadata_failure_does_not_starve_another(self):
@@ -555,12 +1026,11 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(outcome["blocked"][0]["number"], 7)
         self.assertEqual(len(outcome["dispatched"]), 1)
 
-    def test_routine_finishes_scan_and_uses_separate_followup_for_blocked_keys(self):
+    def test_routine_description_is_code_only(self):
         from bootstrap.paperclip_review import routine_requests
         description = routine_requests(self.config, "/private/config.json")["routine"]["body"]["description"]
-        self.assertIn("separate", description)
-        self.assertIn("finish", description.casefold())
-        self.assertIn("not a child or blocker", description)
+        self.assertIn("Code-only discovery:", description)
+        self.assertIn("completes its native execution", description)
 
     def test_wrong_reported_commit_is_rejected_at_publication(self):
         expert = self.prepared()
@@ -595,6 +1065,48 @@ class WorkflowTest(unittest.TestCase):
         self.client.tasks[expert]["blockedByIssueIds"] = ["other"]
         review = self.workflow(expert, "expert", "delegate-run").delegate()
         self.assertEqual(self.client.tasks[expert]["blockedByIssueIds"], ["other", review])
+
+    def test_reserved_legacy_reviewer_is_reused_with_current_preflight_instructions(self):
+        from bootstrap.paperclip_review import _command
+        expert = self.workflow("tick", "routine", "tick-run").discover()[0]
+        worker = self.workflow(expert, "expert", "delegate-run")
+        command, config = _command(), shlex.quote(worker.config_path)
+        legacy = ("Run `{} preflight --config {}` before reading PR content or checks. "
+                  "In a separate local checkout, verify and review the exact pinned head and base commits, "
+                  "not moving branches; run appropriate checks and record actual outcomes. "
+                  "Save JSON with your verified reviewedHead and reviewedBase, verdict APPROVE or COMMENT, "
+                  "coverage, findings "
+                  "(classification blocking or non-blocking, path, line, evidence, correction), and checks "
+                  "(command, outcome, reason when omitted). Run `{} record-result --config {} "
+                  "--result <json-file>` then complete your own task through the native lifecycle. "
+                  "Do not post a review or comment on GitHub.").format(command, config, command, config)
+        with patch.object(worker, "_instructions", return_value=legacy), patch.object(
+                self.client, "update_issue", side_effect=ProtocolError("dependency write failed")):
+            with self.assertRaises(ProtocolError):
+                worker.delegate()
+        review = next(task for task in self.client.tasks if self.client.tasks[task].get("parentId") == expert)
+        original = self.client.documents[review, "plan"]["body"]
+        saved = json.loads(original)
+        self.assertEqual(saved["instructions"], legacy)
+        expected = worker._brief("reviewer", saved["pr"], saved["route"])
+        with self.assertRaises(ReviewError):
+            worker._verify_task_plan(review, expected, expert, exact=True)
+        saved["instructions"] = legacy + " modified"
+        self.client.documents[review, "plan"]["body"] = json.dumps(saved)
+        with self.assertRaises(ReviewError):
+            worker.delegate()
+        self.client.documents[review, "plan"]["body"] = original
+        count = len(self.client.tasks)
+        self.assertEqual(worker.delegate(), review)
+        self.assertEqual(len(self.client.tasks), count)
+        self.assertEqual(self.client.tasks[expert]["blockedByIssueIds"], [review])
+        preflight = self.workflow(review, "reviewer", "review-run").preflight()
+        self.assertEqual((preflight["head"], preflight["base"]), ("h", "b"))
+        self.assertIn("read-only tools", preflight["reviewInstructions"])
+        self.assertIn("Do not execute PR tests or repository scripts", preflight["reviewInstructions"])
+        self.assertIn("CI", preflight["reviewInstructions"])
+        self.assertIn("unavailable", preflight["reviewInstructions"])
+        self.assertEqual(self.client.documents[review, "plan"]["body"], original)
 
     def test_delegate_preserves_expanded_blocker_relations(self):
         expert = self.workflow("tick", "routine", "tick-run").discover()[0]
@@ -631,12 +1143,8 @@ class WorkflowTest(unittest.TestCase):
 
     def test_reconcile_after_result_missing_or_changed_without_post(self):
         expert = self.prepared()
-        self.client.lose_post = True
-        decisions = self.client.get_decisions
-        self.client.get_decisions = lambda company, run: {"runId": run, "decisions": []}
         self.assertEqual(self.workflow(expert, "expert", "publish-run").publish()["status"],
-                         "submission_unknown")
-        self.client.get_decisions = decisions
+                         "submitted")
         result_key = next(key for key in self.client.documents if key[1] == "review-result")
         del self.client.documents[result_key]
         self.assertEqual(self.workflow(expert, "expert", "restart-run").publish()["status"],
@@ -645,11 +1153,8 @@ class WorkflowTest(unittest.TestCase):
 
     def test_reconcile_after_result_changed_without_extra_post(self):
         expert = self.prepared()
-        decisions = self.client.get_decisions
-        self.client.get_decisions = lambda company, run: {"runId": run, "decisions": []}
         self.assertEqual(self.workflow(expert, "expert", "publish-run").publish()["status"],
-                         "submission_unknown")
-        self.client.get_decisions = decisions
+                         "submitted")
         result_key = next(key for key in self.client.documents if key[1] == "review-result")
         self.client.documents[result_key]["latestRevisionId"] += "-changed"
         self.assertEqual(self.workflow(expert, "expert", "restart-run").publish()["status"],
@@ -678,44 +1183,23 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(intent["payloadHash"], hashlib.sha256(encoded.encode()).hexdigest())
         self.assertEqual(saved["resultRevisionId"], intent["resultRevisionId"])
 
-    def test_started_failed_and_timed_out_send_records_reconcile(self):
-        for status in ("failed", "timed_out", "executing"):
-            with self.subTest(status=status):
-                self.setUp()
-                expert = self.prepared()
-                self.client.lose_post = True
-                decisions = self.client.get_decisions
-                def changed(company, run):
-                    response = decisions(company, run)
-                    for item in response["decisions"]:
-                        item["invocation"]["status"] = status
-                    return response
-                self.client.get_decisions = changed
-                self.assertEqual(self.workflow(expert, "expert", "publish-run").publish()["status"], "submitted")
-
-    def test_nonstarted_or_denied_audit_cannot_prove_delivery(self):
-        for status, started in (("authorized", "now"), ("denied", "now"),
-                                ("awaiting_approval", "now"), ("failed", None)):
-            with self.subTest(status=status, started=started):
-                self.setUp()
-                expert = self.prepared()
-                decisions = self.client.get_decisions
-                def changed(company, run):
-                    response = decisions(company, run)
-                    for item in response["decisions"]:
-                        item["invocation"]["status"] = status
-                        item["invocation"]["startedAt"] = started
-                    return response
-                self.client.get_decisions = changed
-                self.assertEqual(self.workflow(expert, "expert", "publish-run").publish()["status"],
-                                 "submission_unknown")
-                self.assertFalse([key for task, key in self.client.documents if key.startswith("receipt-")])
+    def test_replay_ack_requires_exact_remote_review(self):
+        expert = self.prepared()
+        call = self.client.call_tool
+        def replay_without_review(connection, name, parameters, key, **kwargs):
+            if name == "pull_request_review_write":
+                return "inv", None
+            return call(connection, name, parameters, key, **kwargs)
+        self.client.call_tool = replay_without_review
+        self.assertEqual(self.workflow(expert, "expert", "publish-run").publish()["status"],
+                         "submission_unknown")
+        self.assertFalse([key for task, key in self.client.documents if key.startswith("receipt-")])
 
     def test_remote_confirmation_records_receipt_when_base_drifts_after_post(self):
         expert = self.prepared()
         call = self.client.call_tool
-        def change_after_post(connection, name, parameters, key):
-            result = call(connection, name, parameters, key)
+        def change_after_post(connection, name, parameters, key, **kwargs):
+            result = call(connection, name, parameters, key, **kwargs)
             if name == "pull_request_review_write":
                 self.client.base = "new"
             return result
@@ -785,7 +1269,7 @@ class WorkflowTest(unittest.TestCase):
                     self.assertEqual(json.loads(out.getvalue())["status"], status)
 
     def test_partial_discovery_cli_prints_partial_and_exits_nonzero(self):
-        from bootstrap.paperclip_review import main
+        from bootstrap.paperclip_direct import main
         env = {"PAPERCLIP_COMPANY_ID": "company", "PAPERCLIP_AGENT_ID": "routine",
                "PAPERCLIP_RUN_ID": "run", "PAPERCLIP_TASK_ID": "task",
                "PAPERCLIP_API_URL": "https://example.invalid", "PAPERCLIP_API_KEY": "placeholder"}
@@ -794,11 +1278,12 @@ class WorkflowTest(unittest.TestCase):
             path.write_text(json.dumps(self.config))
             out = io.StringIO()
             worker = unittest.mock.Mock()
-            worker.discover.return_value = {"status": "partial", "dispatched": [], "blocked": []}
+            worker.poll.return_value = {"status": "partial", "tasks": [], "errors": []}
             with patch.dict(os.environ, env, clear=True), patch(
-                    "bootstrap.paperclip_review.PaperclipClient"), patch(
-                    "bootstrap.paperclip_review.ReviewWorkflow", return_value=worker), redirect_stdout(out):
-                code = main(["discover", "--config", str(path)])
+                    "bootstrap.paperclip_direct.PaperclipClient"), patch(
+                    "bootstrap.paperclip_direct.maintain.GitHubCLI"), patch(
+                    "bootstrap.paperclip_direct.DirectReview", return_value=worker), redirect_stdout(out):
+                code = main(["poll", "--flow", "review", "--review-config", str(path)])
             self.assertNotEqual(code, 0)
             self.assertEqual(json.loads(out.getvalue())["status"], "partial")
 
@@ -811,9 +1296,9 @@ class WorkflowTest(unittest.TestCase):
             result = subprocess.run([sys.executable, str(script), "routine", "--config", str(EXAMPLE)],
                                     cwd=directory, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            description = json.loads(result.stdout)["routine"]["body"]["description"]
-            command = shlex.split(description.split("`")[1])
-            self.assertEqual(command[:2], [sys.executable, str(script)])
+            checker = json.loads(result.stdout)["checker"]["body"]["adapterConfig"]
+            command = [checker["command"]] + checker["args"]
+            self.assertEqual(command[:2], [sys.executable, str(ROOT / "bootstrap" / "paperclip_direct.py")])
             self.assertEqual(command[-1], str(EXAMPLE))
         expert = self.workflow("tick", "routine", "tick-run").discover()[0]
         plan = json.loads(self.client.get_document(expert, "plan")["body"])
@@ -822,6 +1307,11 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("submission_unknown", plan["instructions"])
 
 class ReviewTest(unittest.TestCase):
+    def test_malformed_bracketed_host_is_rejected_as_review_error(self):
+        from bootstrap.paperclip_review import repository_from_search_item
+        with self.assertRaises(ReviewError):
+            repository_from_search_item({"number": 12, "html_url": "https://[bad/owner/repo/pull/12"})
+
     def test_provider_locator_uses_only_known_provider_paths(self):
         from bootstrap.paperclip_review import repository_from_search_item
         self.assertEqual(repository_from_search_item({
@@ -852,15 +1342,18 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(event, "COMMENT")
         self.assertIn("Blocking findings", body)
         self.assertIn("Non-blocking suggestions", body)
-        self.assertIn("Checks", body)
+        self.assertNotIn("## Checks", body)
         self.assertIn("src/a.py:4", body)
-        self.assertIn("python -m unittest", body)
+        self.assertNotIn("python -m unittest", body)
 
-    def test_unqualified_review_history_rejects_non_boolean(self):
-        config = json.loads(EXAMPLE.read_text())
-        config["reviewHistoryUnfiltered"] = "true"
-        with self.assertRaises(ReviewError):
-            validate_config(config)
+    def test_review_history_qualification_must_be_boolean(self):
+        example = json.loads(EXAMPLE.read_text())
+        validate_config(example)
+        for value in (True, False):
+            validate_config(dict(example, reviewHistoryUnfiltered=value))
+        for value in ("true", 1, None):
+            with self.subTest(value=value), self.assertRaises(ReviewError):
+                validate_config(dict(example, reviewHistoryUnfiltered=value))
 
     def test_search_pagination_refuses_incomplete_results(self):
         from bootstrap.paperclip_review import search_pages
@@ -957,15 +1450,15 @@ class ReviewTest(unittest.TestCase):
         with self.assertRaises(ReviewError):
             classify_reviews([review], 9, "bot", "h", "marker")
 
-    def test_not_run_checks_require_reason(self):
+    def test_unused_check_metadata_does_not_gate_review_output(self):
         from bootstrap.paperclip_review import render_summary
         result = {"verdict": "COMMENT", "coverage": "diff", "findings": [], "reviewedHead": "h", "reviewedBase": "b",
                   "checks": [{"command": "test", "outcome": "not run"}]}
         pr = {"repo": "owner/repo", "number": 1, "head": "h", "base": "b", "author": "author"}
-        with self.assertRaises(ReviewError):
-            render_summary(result, pr, "publisher")
+        body = render_summary(result, pr, "publisher")[1]
+        self.assertNotIn("## Checks", body)
         result["checks"][0]["reason"] = "dependencies unavailable"
-        self.assertIn("dependencies unavailable", render_summary(result, pr, "publisher")[1])
+        self.assertEqual(render_summary(result, pr, "publisher")[1], body)
 
     def test_finding_reference_must_be_repository_relative(self):
         from bootstrap.paperclip_review import render_summary
