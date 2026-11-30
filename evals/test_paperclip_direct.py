@@ -425,6 +425,37 @@ class DirectWorkflowTest(unittest.TestCase):
         self.assertEqual(len(result["tasks"]), 1)
         self.assertNotEqual(result["tasks"][0], task)
 
+    def test_base_change_does_not_start_another_worker_while_old_run_is_live(self):
+        task = self.dispatch()
+        self.client.tasks[task]["status"] = "in_progress"
+        self.workflow(task, "reviewer", "old-worker")
+        self.github.pr["base"]["sha"] = "new-base"
+        self.client.tasks["next-tick"] = dict(self.client.tasks["tick"], id="next-tick", status="in_progress")
+        result = self.workflow("next-tick", "routine", "next-run").poll()
+        self.assertEqual(result["tasks"], [])
+        self.assertEqual(self.client.tasks[task]["status"], "in_progress")
+        self.assertEqual(len(self.client.created), 1)
+
+    def test_base_change_retires_unsent_attempt_before_one_fresh_publication(self):
+        old = self.dispatch()
+        self.github.pr["base"]["sha"] = "new-base"
+        self.client.tasks["next-tick"] = dict(self.client.tasks["tick"], id="next-tick", status="in_progress")
+        result = self.workflow("next-tick", "routine", "next-run").poll()
+        self.assertEqual(self.client.tasks[old]["status"], "cancelled")
+        self.assertEqual(len(result["tasks"]), 1)
+        current = result["tasks"][0]
+        self.assertEqual(self.client.tasks[current]["status"], "todo")
+        with self.assertRaises(direct.DirectError):
+            self.workflow(old, "reviewer", "stale-worker").record_result(self.result())
+        worker = self.workflow(current, "reviewer", "fresh-worker")
+        self.assertEqual(worker.record_result(dict(self.result(), reviewedBase="new-base"))["status"], "submitted")
+        self.assertEqual(len(self.github.posts), 1)
+        self.github.pr["base"]["sha"] = "newer-base"
+        self.client.tasks["last-tick"] = dict(self.client.tasks["tick"], id="last-tick", status="in_progress")
+        self.assertEqual(self.workflow("last-tick", "routine", "last-run").poll()["tasks"], [])
+        self.assertEqual(len(self.github.posts), 1)
+        self.assertEqual(len(self.client.created), 2)
+
     def test_claim_without_task_intent_does_not_strand_stale_task(self):
         task = self.dispatch()
         self.client.tasks[task]["status"] = "in_progress"

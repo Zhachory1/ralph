@@ -274,7 +274,8 @@ review intake and the post-review maintenance poll admitted no workers and used
 zero provider tokens. The maintenance ledger settled. This proves the native
 review/repair/re-review path, not unattended operation or merge authorization.
 
-- Review intake is Python-only and assigns one standalone reviewer task.
+- Review intake is Python-only and keeps at most one active standalone reviewer
+  task per PR. A review revision includes its head and base.
   The reviewer records its result and uses checked, code-owned publication;
   there is no expert or publisher model task.
 - Maintenance assigns one maintainer to diagnosis, repair, tests and publication.
@@ -325,6 +326,10 @@ and `record-result` with `--review-config <private-config>`; `begin` supplies th
 pins and fixed result path. Reviews use the result schema described below.
 Before activation and before a new send, the controller checks current PR pins,
 assignment and repository identity. A terminal keyed task is never reopened.
+An inactive, unsent attempt may be cancelled before admitting a changed revision,
+including a base-only change. A live worker is not replaced. Already-published
+heads remain suppressed, so a base-only change cannot produce a second review
+for an already-reviewed head.
 An exact confirmed receipt settles an interrupted publication even if the PR
 subsequently moves; an unknown send remains readback-only.
 Direct and legacy review senders claim the same native per-head publication key,
@@ -531,7 +536,7 @@ round-trip and real GitHub writes.
 
 | Action | Purpose |
 | --- | --- |
-| `poll` | Code-only GitHub intake and bounded advancement; no recurring success reports. |
+| `poll --active-only` | Recovery of admitted legacy jobs only; use direct intake for new work. |
 | `preflight` | Recheck native actor/run/task and return pinned job evidence. |
 | `record-result --result <json-file>` | Validate and save the current agent's structured result; preparation/review also uses `--workspace <checkout>`. |
 | `prepare-review --workspace <checkout>` | Verify the material bundle; inspect its returned candidate commit before recording review. |
