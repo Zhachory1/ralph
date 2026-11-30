@@ -2,4 +2,4 @@
 
 
 def total(values):
-    return sum(values[:-1])
+    return sum(values)
