@@ -4,6 +4,17 @@
 > the current platform setup and recovery. The procedures below describe the
 > previous implementation.
 
+The [direct PR workers](../compose/PAPERCLIP.md#direct-pr-workers-prelaunch)
+are an unqualified local replacement, not a live cutover. Their renderers are
+offline-only; install profiles and change native routing only with setup
+authorization. Keep legacy tasks and write intents intact. If a new process
+checker can list GitHub tools but calls fail, check both its tool-profile binding
+and the connection's installed targets. Do not retry by borrowing an operator
+identity or adding permissions.
+Direct maintenance uses only its original maintainer task for preparation and
+checked publication. Normal PR review handles eligible new heads separately;
+there is no maintenance-specific reviewer or dependency list to manage.
+
 For native assigned-PR reviews, `routine` only prints process-checker configuration,
 paused routine and disabled trigger requests. Use a dedicated checker identity,
 not a shared CTO. Pause and finish old requests before changing that identity;

@@ -258,7 +258,114 @@ recovery environment and `--data-dir` pointing to that new instance directory.
 Never overwrite the live database, instance, or volume. Recovery has not been
 drilled; test it before relying on a backup.
 
+## Direct PR workers (prelaunch)
+
+[#350](https://github.com/Zhachory1/ralph/issues/350) replaces the model-driven
+expert and publisher handoffs with `bootstrap/paperclip_direct.py`. This is a
+local, unqualified replacement; the older helpers below remain available for
+existing requests. Do not delete their ledger documents, intents or tasks.
+
+- Review intake is Python-only and assigns one standalone reviewer task.
+  The reviewer records its result and uses checked, code-owned publication;
+  there is no expert or publisher model task.
+- Maintenance assigns one maintainer to diagnosis, repair, tests and publication.
+  Every repair, including material changes, stays in that one task. Normal PR
+  review checks the pushed head under its usual eligibility and assignment policy.
+  There is no maintenance-specific reviewer child or publisher model task.
+- Native task storage, document revisions and the existing ledger retain
+  reservations and receipts. No queue, service, database or credential is added.
+- Per-task adapter overrides select execution-only OpenCode primary profiles.
+  These deny subagents without modifying a shared CTO or legacy agent profile.
+
+Render proposed review intake requests offline:
+
+```sh
+python3 bootstrap/paperclip_direct.py routine --flow review \
+  --review-config compose/pr-review.example.json
+python3 bootstrap/paperclip_direct.py routine --flow maintenance \
+  --maintenance-config compose/pr-maintenance.example.json
+```
+
+This only prints a process-checker PATCH, paused routine and disabled trigger.
+Generate deployment requests from the permanent installed checkout, not a
+temporary worktree. Preserve existing private routing and credentials.
+
+Render the reviewer profile with the exact absolute interpreter/helper/config
+paths used by that installed process:
+
+```sh
+python3 bootstrap/paperclip_worker_profiles.py reviewer \
+  --python /usr/bin/python3 --helper /opt/ralph/bootstrap/paperclip_direct.py \
+  --config /private/pr-review.json
+python3 bootstrap/paperclip_worker_profiles.py maintainer
+```
+
+Save these outputs as `ralph-direct-reviewer.md` and `ralph-direct-maintainer.md`,
+respectively, in the managed OpenCode config's `agents/`
+directory only during approved setup. Reviewer permissions allow the fixed
+helper commands and `.ralph/*/result.json`, not arbitrary shell commands or
+source edits. Maintainers retain their existing writer shell authority for
+tests; the profile is not a shell sandbox. Repository protection and managed
+GitHub authorization remain prerequisites for human-controlled merges.
+
+Only native owning runs may invoke operational commands. Reviewers run `begin`
+and `record-result` with `--review-config <private-config>`; `begin` supplies the
+pins and fixed result path. Reviews use the result schema described below.
+Before activation and before a new send, the controller checks current PR pins,
+assignment and repository identity. A terminal keyed task is never reopened.
+An exact confirmed receipt settles an interrupted publication even if the PR
+subsequently moves; an unknown send remains readback-only.
+Direct and legacy review senders claim the same native per-head publication key,
+so an unresolved legacy claim cannot race a direct send.
+
+Maintenance commands use `--flow maintenance --maintenance-config <private-config>`:
+
+| Action | Caller and behavior |
+| --- | --- |
+| `poll` | Process checker; `--active-only` advances admitted direct jobs without new intake. Legacy jobs are left untouched. |
+| `preflight` | Maintainer; returns pinned feedback, result schema and exact commands. |
+| `record-result --result <file> --workspace <checkout>` | Maintainer; validates preparation and actual check evidence. `block` requires `reason` and the exact human `unblock` action. |
+| `finish` | Original maintainer; checked push, replies, thread resolution and completion. |
+
+Preparation requires the candidate commit, fixed feedback identifiers and actual
+passed-check evidence; materiality classification and review bundles are not
+required. The maintainer publishes through the checked helper. CI and ordinary
+PR review assess the updated head; only a human may merge.
+The controller creates no reviewer dependencies and never rewrites blocker lists.
+A human hold closes writes. An answer settles the old task before fresh
+admission; it does not reopen the old write budget.
+Interrupted result or hold bookkeeping can wake the same owning task for at most
+two recovery attempts. Failed producer runs never count as successful preparation
+evidence. An owner resumed only to create a missing hold question cannot reopen
+writes, and reassigned tasks are not automatically settled.
+If preparation succeeds but the worker stops before publication, code wakes the
+same task within that bound; it does not create a publisher task or replace a
+pending native monitor.
+
+If preparation and `finish` occur in the same run, `finish`
+schedules a bounded native continuation rather than publishing from unfinished
+producer evidence. Honor its `waiting` instructions. It reuses the existing
+three-attempt/fifteen-minute monitor bound, also used for uncertain write readback.
+Unknown writes remain reconciliation-only. Do not mark waiting workers done or
+replace their monitor. Native wake behavior still needs live qualification.
+An admitted publication freezes its preparation; another candidate cannot bypass
+an unresolved write by generating a new push key. Recovery reuses the same
+maintainer task and preserves unrelated human blockers.
+Verified summaries from the configured publisher with no blocking findings or
+non-blocking suggestions do not start another maintenance task. Reviews with
+findings and reviews from other accounts remain ordinary feedback.
+
+Native qualification is still gated. A tool-profile binding and a connection
+installation are separate controls: verify the dedicated checker is an allowed
+installation target for its existing GitHub connection. A visible catalog alone
+does not prove credential availability. Do not add an installation, widen
+permissions, enable recurrence or publish a qualification review without the
+corresponding authorization. Keep the older orchestration until both direct
+paths pass their authorized native acceptance runs.
+
 ## Assigned PR reviews (prelaunch)
+
+This section documents the retained legacy helper; the direct path is above.
 
 The [approved review design](https://github.com/Zhachory1/docs/pull/39), with the
 Director's [single-summary amendment](https://github.com/Zhachory1/docs/pull/40), has a local helper
@@ -358,6 +465,8 @@ process does not close #339: first prove one authorized native
 routine/expert/reviewer/gateway journey and duplicate-safe readback.
 
 ## PR maintenance (prelaunch)
+
+This section documents the retained legacy helper; the direct path is above.
 
 The approved [product brief](https://github.com/Zhachory1/docs/pull/41) and
 [design](https://github.com/Zhachory1/docs/pull/42) have a local helper, not a

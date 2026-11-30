@@ -8,6 +8,16 @@
 
 Each workflow: entry, exit, owners, and how it fails. Where the parts run is in [infrastructure.md](infrastructure.md).
 
+## Direct PR workers (prelaunch)
+
+The [local replacement](../compose/PAPERCLIP.md#direct-pr-workers-prelaunch)
+routes Python intake directly to a reviewer or maintainer, without expert or
+publisher model tasks. Each flow uses one agent task per PR. The maintainer
+fixes, tests and pushes; normal PR review checks the new head. There is no
+maintenance reviewer child or dependency graph. Freshness, authorization, native
+receipts and human-controlled merges remain required. Neither direct path is
+qualified live; retain the older helpers below for existing requests.
+
 ## PR maintenance (prelaunch)
 
 Approved by [product brief #41](https://github.com/Zhachory1/docs/pull/41) and

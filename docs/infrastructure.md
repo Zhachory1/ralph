@@ -10,6 +10,12 @@ paused pending live actor/gateway qualification; maintenance setup and launch
 are also unauthorized. Instance policy belongs in private configuration:
 [assigned reviews](../compose/PAPERCLIP.md#assigned-pr-reviews-prelaunch) and
 [PR maintenance](../compose/PAPERCLIP.md#pr-maintenance-prelaunch).
+The [direct replacement](../compose/PAPERCLIP.md#direct-pr-workers-prelaunch)
+reuses those resources with code-only intake and execution-only worker profiles.
+Each direct flow uses one model task per PR; maintenance adds no reviewer task,
+review bundle or task-dependency machinery.
+Tool-profile binding does not install a GitHub connection for a new checker;
+both access controls must be satisfied before native qualification.
 Reviewers inspect pinned code without executing PR tests; writer verification
 and CI test execution remain separate responsibilities.
 Assigned-review discovery uses a dedicated Python process checker with no AI

@@ -801,10 +801,16 @@ class MaintenanceWorkflow:
                 or not all(isinstance(data.get(name), list) for name in ("handled", "holds", "receipts"))):
             raise MaintenanceError("Canonical slot identity or provenance mismatch")
         current_name = pr["base"]["repo"]["full_name"]
-        if data["repo"] != current_name:
+        if data["repo"] != current_name and self._owns_job(data.get("active")):
             data["repo"] = current_name
             doc = self._save(key, doc, data)
         return key, doc, data
+
+    def _owns_job(self, job):
+        return job is None or job.get("mode") is None
+
+    def _recover_preparation(self, key, doc, data, current):
+        return None
 
     def _ack(self, doc, key, data):
         if (not isinstance(doc, dict) or doc.get("key") != key or doc.get("body") != _encoded(data)
@@ -1068,10 +1074,12 @@ class MaintenanceWorkflow:
         existing = result.get("outcome") == "existing"
         inspected = (self._git().inspect_existing(location, inputs["pr"]) if existing else
                      self._git().inspect(location, inputs["pr"], result.get("commit")))
-        plan = self._evidence(job["planRef"], self.config["expertAgentId"], terminal=True)
-        if type(result.get("material")) is not bool:
-            raise MaintenanceError("Material-change classification is required")
-        material = not existing and (plan["material"] or result["material"])
+        material = False
+        if job.get("mode") != "direct-v1":
+            plan = self._evidence(job["planRef"], self.config["expertAgentId"], terminal=True)
+            if type(result.get("material")) is not bool:
+                raise MaintenanceError("Material-change classification is required")
+            material = not existing and (plan["material"] or result["material"])
         responses = result.get("responses", {})
         if (not isinstance(responses, dict) or not responses.keys() <= set(fixed)
                 or not all(_string(value) for value in responses.values())):
@@ -1101,9 +1109,11 @@ class MaintenanceWorkflow:
                 or prepared.get("headRef") != inputs["pr"]["head"]["ref"]
                 or prepared.get("baseRef") != inputs["pr"]["base"]["ref"]):
             raise MaintenanceError("Prepared objects are not bound to the job snapshot")
-        plan = self._evidence(job["planRef"], self.config["expertAgentId"], terminal=True)
+        plan = ({"material": False} if job.get("mode") == "direct-v1" else
+                self._evidence(job["planRef"], self.config["expertAgentId"], terminal=True))
         if (type(data.get("existing")) is not bool or type(data.get("material")) is not bool
                 or (data["existing"] and prepared.get("commit") != prepared["head"])
+                or (job.get("mode") == "direct-v1" and data["material"])
                 or (not data["existing"] and plan["material"] and not data["material"])):
             raise MaintenanceError("Prepared review requirement changed")
         self._checks(data.get("checks"))
@@ -1192,6 +1202,8 @@ class MaintenanceWorkflow:
         if not valid:
             raise MaintenanceError("Invalid or unsupported result for the admitted phase")
         result = dict(result, stepId=step["id"], jobId=job["id"], requestHash=request_hash)
+        if job.get("mode") == "direct-v1":
+            result["directAttempt"] = step["attempt"]
         try:
             record = self.client.create_document(self.context["taskId"], result_key, _encoded(result))
         except DocumentConflict:
@@ -1516,6 +1528,9 @@ class MaintenanceWorkflow:
         # The checker may have confirmed the write before this owner installed its wait.
         if not any(effect.get("status") in ("dispatching", "unknown") for effect in job["effects"].values()):
             return {"status": "confirmed"}
+        return self._wait_for_service(task, step)
+
+    def _wait_for_service(self, task, step):
         policy = task.get("executionPolicy")
         if policy is not None and not isinstance(policy, dict):
             raise MaintenanceError("Invalid execution policy")
@@ -1769,6 +1784,7 @@ class MaintenanceWorkflow:
             return {"status": "unknown", "taskId": step["taskId"], "interactionId": item["id"]}
         # A human answer permits a fresh job, never execution of answer text or extra old-job retries.
         task = self.client.get_issue(step["taskId"])
+        self._verify_task(key, job, step, task)
         self._human_gate(task)
         if task.get("status") not in ("done", "cancelled"):
             task = self.client.update_issue(step["taskId"], {"status": "done"})
@@ -1878,12 +1894,12 @@ class MaintenanceWorkflow:
             return self._new_step(key, doc, data, "publish", job["writer"])
         raise MaintenanceError("Unknown maintenance result")
 
-    def poll(self, active_only=False):
+    def poll(self, active_only=False, target=None):
         if self.context["agentId"] != self.config["routineAgentId"]:
             raise MaintenanceError("Polling requires the code checker")
         self._authority()
         try:
-            output = self._poll(active_only=active_only)
+            output = self._poll(active_only=active_only, target=target)
         except (MaintenanceError, ProtocolError, ReviewError, KeyError, TypeError):
             output = {"status": "partial", "jobs": [], "errors": [{
                 "status": "held", "reason": "Complete managed GitHub or native evidence unavailable",
@@ -1893,11 +1909,16 @@ class MaintenanceWorkflow:
             raise MaintenanceError("Poll execution completion unavailable")
         return output
 
-    def _poll(self, active_only=False):
+    def _poll(self, active_only=False, target=None):
+        if target is not None and (not isinstance(target, tuple) or len(target) != 2
+                or not _repo(target[0]) or type(target[1]) is not int or target[1] < 1):
+            raise MaintenanceError("Invalid target PR")
         self._identity()
         outcomes, errors, seen = [], [], set()
         refs = []
-        if not active_only:
+        if not active_only and target is not None:
+            refs = [target]
+        elif not active_only:
             try:
                 refs = self.github.open_pr_refs(self.config["authorLogin"])
             except (MaintenanceError, ProtocolError, ReviewError, KeyError, TypeError):
@@ -1918,6 +1939,8 @@ class MaintenanceWorkflow:
                 errors.append({"slot": key, "status": "held"})
         candidates.extend((repo, number, None, None) for repo, number in refs)
         for repo, number, known_key, repo_id in candidates:
+            if target is not None and (repo.casefold(), number) != (target[0].casefold(), target[1]):
+                continue
             try:
                 raw = self.github.read_pr(repo, number)
                 if known_key is not None and (raw["base"]["repo"]["id"] != repo_id
@@ -1937,6 +1960,13 @@ class MaintenanceWorkflow:
                 if key in seen:
                     continue
                 seen.add(key)
+                if not self._owns_job(data.get("active")):
+                    outcomes.append({"status": "legacy"})
+                    continue
+                recovered = self._recover_preparation(key, doc, data, raw)
+                if recovered is not None:
+                    outcomes.append(recovered)
+                    continue
                 doc = self._reconcile(key, doc, data)
                 if data["active"] and data["active"]["phase"] == "held":
                     outcomes.append(self._hold(key, doc, data))

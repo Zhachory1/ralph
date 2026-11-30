@@ -2,10 +2,15 @@
 
 import unittest
 from copy import deepcopy
+from contextlib import redirect_stdout
+from io import StringIO
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from bootstrap import paperclip_direct as direct
 from bootstrap.paperclip_client import ProtocolError
 from evals.test_paperclip_review import NativeFake
+from evals import test_paperclip_maintain_workflow as maintenance_fakes
 
 
 class ReadOnlyGitHub:
@@ -60,6 +65,14 @@ class DirectReviewAdmissionTest(unittest.TestCase):
                              ("publisherAccountId", 10)):
             with self.subTest(field=field), self.assertRaises(direct.DirectError):
                 direct.validate_configs(self.config, dict(maintenance, **{field: value}))
+
+    def test_review_routine_is_paused_and_runs_direct_controller(self):
+        request = direct.routine_requests("review", self.config, "/private/review.json")
+        self.assertEqual(request["checker"]["body"]["adapterConfig"]["args"], [
+            direct.os.path.abspath(direct.__file__), "poll", "--flow", "review",
+            "--review-config", "/private/review.json"])
+        self.assertEqual(request["routine"]["body"]["status"], "paused")
+        self.assertFalse(request["trigger"]["body"]["enabled"])
 
     def test_active_job_is_never_replaced(self):
         self.assertIsNone(self.candidate("task-1"))
@@ -122,6 +135,17 @@ class DirectNativeFake(NativeFake):
         super().__init__()
         self.tasks["tick"]["assigneeUserId"] = None
         self.created = []
+        self.interactions = {}
+
+    def list_interactions(self, task):
+        return deepcopy(self.interactions.get(task, []))
+
+    def live_runs(self, task):
+        return [deepcopy(run) for run in self.runs.values()
+                if run["issueId"] == task and run["status"] in ("running", "queued")]
+
+    def get_me(self):
+        return dict(super().get_me(), adapterType="process" if self.agent == "routine" else "opencode_local")
 
     def checkout_issue(self, task_id, agent):
         return self.get_issue(task_id)
@@ -132,6 +156,7 @@ class DirectNativeFake(NativeFake):
         self.tasks[task["id"]]["createdByAgentId"] = self.agent
         self.tasks[task["id"]]["workMode"] = "standard"
         self.tasks[task["id"]]["sourceTrust"] = None
+        self.tasks[task["id"]]["assigneeAdapterOverrides"] = body.get("assigneeAdapterOverrides")
         return self.get_issue(task["id"])
 
 
@@ -189,6 +214,22 @@ class DirectWorkflowTest(unittest.TestCase):
         self.assertEqual(len(self.client.tasks), 4)
         self.assertEqual(self.client.tasks[task]["status"], "todo")
 
+    def test_direct_task_selects_restricted_profile_without_auto(self):
+        task = self.dispatch()
+        self.assertEqual(self.client.created[0]["assigneeAdapterOverrides"], {
+            "adapterConfig": {"extraArgs": ["--agent", "ralph-direct-reviewer"],
+                              "dangerouslySkipPermissions": False}})
+        self.assertEqual(self.client.tasks[task]["assigneeAdapterOverrides"],
+                         self.client.created[0]["assigneeAdapterOverrides"])
+
+    def test_tampered_profile_override_prevents_worker_execution(self):
+        task = self.dispatch()
+        self.client.tasks[task]["assigneeAdapterOverrides"] = None
+        self.client.tasks[task]["status"] = "in_progress"
+        with self.assertRaises(direct.DirectError):
+            self.workflow(task, "reviewer", "worker-run").record_result(self.result())
+        self.assertEqual(self.github.posts, [])
+
     def test_existing_review_creates_no_task(self):
         self.github.reviews = [{"id": 1, "state": "COMMENTED", "body": "already reviewed",
                                 "commit_id": "head", "user": {"id": 9, "login": "publisher"}}]
@@ -244,6 +285,108 @@ class DirectWorkflowTest(unittest.TestCase):
         self.assertEqual(self.client.created[0], self.client.created[1])
         self.assertEqual(len(self.client.issue_keys), 1)
 
+    def test_stale_backlog_is_cancelled_and_new_head_dispatched(self):
+        task = self.dispatch()
+        self.client.tasks[task]["status"] = "backlog"
+        self.github.pr["head"]["sha"] = "new-head"
+        self.client.tasks["next-tick"] = dict(self.client.tasks["tick"], id="next-tick", status="in_progress")
+        output = self.workflow("next-tick", "routine", "next-run").poll()
+        self.assertEqual(output["status"], "complete")
+        self.assertEqual(self.client.tasks[task]["status"], "cancelled")
+        self.assertEqual(len(output["tasks"]), 1)
+        self.assertNotEqual(output["tasks"][0], task)
+
+    def test_unknown_create_recovery_cancels_stale_backlog_before_new_head(self):
+        original = self.client.create_issue
+        def lose_ack(company, body):
+            original(company, body)
+            raise ProtocolError("unknown")
+        self.client.create_issue = lose_ack
+        self.assertEqual(self.workflow("tick", "routine", "tick-run").poll()["status"], "partial")
+        old_task = self.client.issue_keys[self.client.created[0]["idempotencyKey"]]
+        self.client.create_issue = original
+        self.github.pr["head"]["sha"] = "new-head"
+        self.client.tasks["next-tick"] = dict(self.client.tasks["tick"], id="next-tick", status="in_progress")
+        output = self.workflow("next-tick", "routine", "next-run").poll()
+        self.assertEqual(output["status"], "complete")
+        self.assertEqual(self.client.tasks[old_task]["status"], "cancelled")
+        self.assertEqual(len(output["tasks"]), 1)
+        self.assertNotEqual(output["tasks"][0], old_task)
+
+    def test_unassigned_backlog_is_not_activated(self):
+        task = self.dispatch()
+        self.client.tasks[task]["status"] = "backlog"
+        self.github.pr["assignees"] = []
+        self.client.tasks["next-tick"] = dict(self.client.tasks["tick"], id="next-tick", status="in_progress")
+        output = self.workflow("next-tick", "routine", "next-run").poll()
+        self.assertEqual(output["tasks"], [])
+        self.assertEqual(self.client.tasks[task]["status"], "cancelled")
+
+    def test_terminal_native_replay_is_not_reactivated(self):
+        original = self.client.create_issue
+        def lose_ack(company, body):
+            task = original(company, body)
+            self.client.tasks[task["id"]]["status"] = "done"
+            raise ProtocolError("unknown")
+        self.client.create_issue = lose_ack
+        self.workflow("tick", "routine", "tick-run").poll()
+        self.client.create_issue = original
+        self.client.tasks["next-tick"] = dict(self.client.tasks["tick"], id="next-tick", status="in_progress")
+        output = self.workflow("next-tick", "routine", "next-run").poll()
+        self.assertEqual(output["tasks"], [])
+        self.assertEqual(next(task["status"] for key, task in self.client.tasks.items()
+                              if key.startswith("task-")), "done")
+
+    def test_repository_id_changes_between_slot_and_admission_refuses_dispatch(self):
+        original = self.github.read_pr
+        def changed_repo(repo, number):
+            result = original(repo, number)
+            if self.github.reads > 1:
+                result["base"]["repo"]["id"] = 6
+            return result
+        self.github.read_pr = changed_repo
+        output = self.workflow("tick", "routine", "tick-run").poll()
+        self.assertEqual(output["status"], "partial")
+        self.assertEqual(self.client.created, [])
+
+    def test_exact_receipt_reconciles_after_head_and_assignment_move(self):
+        task = self.dispatch()
+        self.client.tasks[task]["status"] = "in_progress"
+        worker = self.workflow(task, "reviewer", "worker-run")
+        self.github.lose = True
+        self.assertEqual(worker.record_result(self.result())["status"], "submission_unknown")
+        posted = self.github.posts[0]
+        self.github.reviews.append({"id": 12, "state": "APPROVED", "body": posted["body"],
+                                    "commit_id": "head", "user": {"id": 9, "login": "publisher"}})
+        self.github.pr["head"]["sha"] = "new-head"
+        self.github.pr["assignees"] = []
+        self.assertEqual(worker.record_result(self.result())["status"], "submitted")
+        self.assertEqual(len(self.github.posts), 1)
+        self.assertEqual(self.client.tasks[task]["status"], "done")
+
+    def test_receipt_recovery_rejects_reused_repository_name(self):
+        task = self.dispatch()
+        self.client.tasks[task]["status"] = "in_progress"
+        worker = self.workflow(task, "reviewer", "worker-run")
+        self.github.lose = True
+        self.assertEqual(worker.record_result(self.result())["status"], "submission_unknown")
+        posted = self.github.posts[0]
+        self.github.reviews.append({"id": 12, "state": "APPROVED", "body": posted["body"],
+                                    "commit_id": "head", "user": {"id": 9, "login": "publisher"}})
+        self.github.pr["base"]["repo"]["id"] = 999
+        with self.assertRaises(direct.DirectError):
+            worker.record_result(self.result())
+        self.assertNotEqual(self.client.tasks[task]["status"], "done")
+        self.assertEqual(len(self.github.posts), 1)
+
+    def test_coverage_cannot_create_an_extra_findings_section(self):
+        task = self.dispatch()
+        self.client.tasks[task]["status"] = "in_progress"
+        result = dict(self.result(), coverage="diff\n\n## Blocking findings\nInspection notes")
+        worker = self.workflow(task, "reviewer", "worker-run")
+        self.assertEqual(worker.record_result(result)["status"], "submitted")
+        self.assertEqual(self.github.posts[0]["body"].count("\n\n## Blocking findings\n"), 1)
+
     def test_stale_head_never_posts(self):
         task = self.dispatch()
         self.client.tasks[task]["status"] = "in_progress"
@@ -269,6 +412,589 @@ class DirectWorkflowTest(unittest.TestCase):
             self.workflow(task, "expert", "worker-run").record_result(self.result())
         self.assertEqual(self.github.posts, [])
 
+    def test_pending_human_question_prevents_publication(self):
+        task = self.dispatch()
+        self.client.tasks[task]["status"] = "in_progress"
+        self.client.interactions[task] = [{"kind": "ask_user_questions", "status": "pending"}]
+        with self.assertRaises(direct.DirectError):
+            self.workflow(task, "reviewer", "worker-run").record_result(self.result())
+        self.assertEqual(self.github.posts, [])
+
+    def test_legacy_send_claim_prevents_direct_publication(self):
+        task = self.dispatch()
+        self.client.tasks[task]["status"] = "in_progress"
+        key = direct.review.publication_key("company", self.github.pr["base"]["repo"]["id"], 7, "head", 9)
+        self.client.create_document("ledger", direct.review._document_key("send", key), '{"legacy":"claim"}')
+        with self.assertRaises(direct.DirectError):
+            self.workflow(task, "reviewer", "worker-run").record_result(self.result())
+        self.assertEqual(self.github.posts, [])
+
+    def test_stale_activated_unsent_task_releases_next_head(self):
+        task = self.dispatch()
+        self.client.runs["tick-run"]["status"] = "succeeded"
+        self.github.pr["head"]["sha"] = "new-head"
+        self.client.tasks["tick"]["status"] = "in_progress"
+        self.client.actor("tick", "routine", "scan-again")
+        result = direct.DirectReview(self.client, self.github, self.config, "/private/review.json").poll()
+        self.assertEqual(self.client.tasks[task]["status"], "cancelled")
+        self.assertEqual(len(result["tasks"]), 1)
+        self.assertNotEqual(result["tasks"][0], task)
+
+    def test_claim_without_task_intent_does_not_strand_stale_task(self):
+        task = self.dispatch()
+        self.client.tasks[task]["status"] = "in_progress"
+        worker = self.workflow(task, "reviewer", "claim-run")
+        worker._claim_send(worker._worker_plan())
+        self.client.runs["claim-run"]["status"] = "failed"
+        self.client.runs["tick-run"]["status"] = "succeeded"
+        self.github.pr["head"]["sha"] = "new-head"
+        self.client.tasks["tick"]["status"] = "in_progress"
+        result = self.workflow("tick", "routine", "next-scan").poll()
+        self.assertEqual(self.client.tasks[task]["status"], "cancelled")
+        self.assertEqual(len(result["tasks"]), 1)
+        self.assertEqual(self.github.posts, [])
+
+
+class DirectMaintenanceTest(unittest.TestCase):
+    def setUp(self):
+        self.native, self.github, self.git = (maintenance_fakes.Native(), maintenance_fakes.GitHub(),
+                                              maintenance_fakes.Git())
+        self.git.github = self.github
+        self.github.evidence.update(feedback=["comment-v1"], pending=False, items={"comment-v1": {
+            "kind": "thread", "threadId": "thread", "rootCommentId": 41,
+            "comment": {"id": "comment", "databaseId": 41, "body": "Fix", "updatedAt": "before"}}})
+
+    def workflow(self):
+        return direct.DirectMaintenance(self.native, self.github, self.native.config,
+                                        "/private/maintenance.json", git=self.git)
+
+    def test_actionable_poll_starts_one_maintainer_not_an_expert(self):
+        result = self.workflow().poll()
+        self.assertEqual(result["status"], "complete")
+        self.assertEqual(len(self.native.created), 1)
+        task = self.native.created[0]
+        self.assertEqual(task["assigneeAgentId"], "builder")
+        self.assertIsNone(task["parentId"])
+        self.assertEqual(task["assigneeAdapterOverrides"], {
+            "adapterConfig": {"extraArgs": ["--agent", "ralph-direct-maintainer"],
+                               "dangerouslySkipPermissions": False}})
+
+    def test_targeted_maintenance_does_not_discover_other_pull_requests(self):
+        self.github.open_pr_refs = lambda author: self.fail("Broad discovery must not run")
+        result = self.workflow().poll(target=("owner/repo", 1))
+        self.assertEqual(result["status"], "complete")
+        self.assertEqual(len(self.native.created), 1)
+
+    def test_targeted_poll_leaves_another_active_job_unchanged(self):
+        first = deepcopy(self.github.pr)
+        self.workflow().poll(target=("owner/repo", 1))
+        self.native.finish()
+        self.native.actor("second-intake", "routine", "run-second-intake")
+        self.github.pr = deepcopy(first)
+        self.github.pr["number"] = 2
+        self.github.evidence["pr"] = self.github.pr
+        self.assertEqual(self.workflow().poll(target=("owner/repo", 2))["status"], "complete")
+        other_key = direct.maintain.slot_key("company", 13, 2)
+        before = self.native.get_document("ledger", other_key)
+        self.native.finish()
+        self.native.actor("targeted-drain", "routine", "run-targeted-drain")
+        self.github.pr = first
+        self.github.evidence["pr"] = first
+        read = self.github.read_pr
+        self.github.read_pr = lambda repo, number: read(repo, number) if number == 1 else self.fail("Read another PR")
+        self.assertEqual(self.workflow().poll(active_only=True, target=("owner/repo", 1))["status"], "complete")
+        self.assertEqual(self.native.get_document("ledger", other_key), before)
+        self.assertEqual(len(self.native.created), 2)
+
+    def test_invalid_target_does_not_admit_work(self):
+        result = self.workflow().poll(target=("owner/repo", True))
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(self.native.created, [])
+
+    def test_maintenance_routine_uses_direct_poll_and_is_disabled(self):
+        request = direct.routine_requests("maintenance", self.native.config, "/private/maintenance.json")
+        self.assertEqual(request["checker"]["body"]["adapterConfig"]["args"], [
+            direct.os.path.abspath(direct.__file__), "poll", "--flow", "maintenance",
+            "--maintenance-config", "/private/maintenance.json"])
+        self.assertEqual(request["routine"]["body"]["status"], "paused")
+        self.assertFalse(request["trigger"]["body"]["enabled"])
+
+    def test_offline_routine_cli_renders_maintenance_without_native_client(self):
+        with TemporaryDirectory() as folder:
+            path = direct.Path(folder) / "maintenance.json"
+            path.write_text(direct.json.dumps(self.native.config))
+            with patch.object(direct, "PaperclipClient", side_effect=AssertionError("unexpected native access")):
+                with redirect_stdout(StringIO()) as output:
+                    result = direct.main(["routine", "--flow", "maintenance", "--maintenance-config", str(path)])
+            self.assertEqual(result, 0)
+            self.assertEqual(direct.json.loads(output.getvalue())["routine"]["body"]["status"], "paused")
+
+    def test_writer_preflight_includes_direct_command_and_result_schema(self):
+        self.start_maintainer()
+        instructions = self.workflow().preflight()["directInstructions"]
+        self.assertIn("record-result", instructions)
+        self.assertIn("--maintenance-config", instructions)
+        self.assertIn("checks", instructions)
+        self.assertIn("finish", instructions)
+
+    def test_material_fix_uses_only_the_original_maintainer_without_review_bundle(self):
+        self.start_maintainer()
+        result = self.prepare(True)
+        self.assertEqual(result["status"], "ready")
+        self.assertEqual(len(self.native.created), 1)
+        self.assertEqual(self.native.tasks["step-1"]["blockedByIssueIds"], [])
+        self.assertEqual(self.native.attachments, {})
+        self.resume_maintainer()
+        self.assertEqual(self.workflow().finish()["status"], "closing")
+        self.assertEqual(len(self.native.created), 1)
+        self.assertEqual(self.git.calls.count("push"), 1)
+
+    def test_pushed_maintenance_head_is_admitted_to_standalone_review(self):
+        self.start_maintainer()
+        self.prepare(True)
+        self.resume_maintainer()
+        self.assertEqual(self.workflow().finish()["status"], "closing")
+
+        review_github = DirectGitHub()
+        review_github.pr = deepcopy(self.github.pr)
+        review_github.pr.update(draft=False, assignees=[{"login": "publisher"}])
+        review_native = DirectNativeFake()
+        review_native.actor("tick", "routine", "review-tick-run")
+        review_config = {
+            "companyId": "company", "projectId": "project", "routineAgentId": "routine",
+            "expertAgentId": "expert", "reviewerAgentId": "reviewer",
+            "gatewayConnectionId": "gateway", "ledgerIssueId": "ledger",
+            "assignmentLogin": "publisher", "publisherLogin": "publisher", "publisherAccountId": 9,
+            "authors": ["author"], "repoFilter": ["owner/repo"],
+        }
+        result = direct.DirectReview(
+            review_native, review_github, review_config, "/private/review.json").poll("owner/repo#1")
+
+        self.assertEqual(result["status"], "complete")
+        self.assertEqual(len(review_native.created), 1)
+        task = review_native.created[0]
+        self.assertIsNone(task["parentId"])
+        self.assertEqual(task["assigneeAgentId"], "reviewer")
+        plan = direct.json.loads(task["initialPlan"])
+        self.assertEqual(plan["pr"]["head"], "candidate")
+        self.assertEqual(len(self.native.created), 1)
+        review_task = result["tasks"][0]
+        review_native.tasks[review_task]["status"] = "in_progress"
+        review_native.actor(review_task, "reviewer", "review-new-head")
+        worker = direct.DirectReview(review_native, review_github, review_config, "/private/review.json")
+        submitted = worker.record_result({
+            "verdict": "APPROVE", "coverage": "diff\n\n## Blocking findings\nInspection notes", "findings": [],
+            "reviewedHead": "candidate", "reviewedBase": "b"})
+        self.assertEqual(submitted["status"], "submitted")
+        self.assertEqual(len(review_github.posts), 1)
+        self.assertEqual(len(review_native.created), 1)
+        self.checker()
+        review_items = direct.maintain._feedback_items(review_github.reviews, [], ())
+        self.github.evidence["items"].update(review_items)
+        self.github.evidence["feedback"].extend(review_items)
+        self.native.actor("after-review", "routine", "run-after-review")
+        self.assertEqual(self.workflow().poll()["status"], "complete")
+        self.assertIsNone(self.native.slot()["active"])
+        self.assertEqual(len(self.native.created), 1)
+
+    def test_maintenance_preparation_does_not_require_material_classification(self):
+        self.start_maintainer()
+        result = self.workflow().record_result({
+            "outcome": "prepared", "workspace": "/virtual/writer", "commit": "candidate",
+            "fixed": ["comment-v1"], "checks": [{"command": "test", "outcome": "passed"}]})
+        self.assertEqual(result["status"], "ready")
+        self.assertEqual(len(self.native.created), 1)
+
+    def start_maintainer(self):
+        self.workflow().poll()
+        self.native.finish()
+        self.native.actor("step-1", "builder", "run-builder")
+        self.native.tasks["step-1"]["blockedByIssueIds"] = []
+
+    def checker(self):
+        self.native.runs[self.native.run]["status"] = "succeeded"
+        tick = "direct-check-" + str(len(self.native.runs))
+        self.native.actor(tick, "routine", "run-" + tick)
+        self.assertEqual(self.workflow().poll(active_only=True)["status"], "complete")
+        self.native.finish()
+
+    def resume_maintainer(self, run="run-resumed"):
+        self.checker()
+        self.native.actor("step-1", "builder", run)
+
+    def prepare(self, material):
+        return self.workflow().record_result({
+            "outcome": "prepared", "workspace": "/virtual/writer", "commit": "candidate",
+            "material": material, "fixed": ["comment-v1"],
+            "checks": [{"command": "test", "outcome": "passed"}],
+        })
+
+    def automated_feedback(self, findings, user=None, state="COMMENTED", coverage="diff"):
+        pr = self.github.pr
+        pinned = {"repo": "owner/repo", "number": 1, "head": pr["head"]["sha"], "base": pr["base"]["sha"],
+                  "author": "author", "authorId": 7}
+        _, body = direct.review.render_summary(
+            {"verdict": "COMMENT", "coverage": coverage, "findings": findings,
+             "reviewedHead": pinned["head"], "reviewedBase": pinned["base"]}, pinned, "publisher", 9)
+        value = {"id": 22, "state": state, "commit_id": pinned["head"],
+                 "user": user or {"id": 9, "login": "publisher"},
+                 "body": body + "\n\n<!-- ralph-direct:direct1-" + "a" * 56 + " -->"}
+        items = direct.maintain._feedback_items([value], [], ())
+        self.github.evidence.update(items=items, feedback=list(items))
+
+    def test_clean_automated_comment_does_not_start_maintenance(self):
+        self.automated_feedback([])
+        self.assertEqual(self.workflow().poll()["status"], "complete")
+        self.assertEqual(self.native.created, [])
+
+    def test_clean_multiline_coverage_does_not_start_maintenance(self):
+        self.automated_feedback([], coverage="diff\nReviewed the changed functions")
+        self.assertEqual(self.workflow().poll()["status"], "complete")
+        self.assertEqual(self.native.created, [])
+
+    def test_automated_approval_with_findings_still_starts_maintenance(self):
+        self.automated_feedback([{"classification": "non-blocking", "path": "file.py", "line": 1,
+                                  "evidence": "Missing case", "correction": "Add the case"}], state="APPROVED")
+        self.assertEqual(self.workflow().poll()["status"], "complete")
+        self.assertEqual(len(self.native.created), 1)
+
+    def test_multiline_finding_cannot_masquerade_as_a_clean_summary(self):
+        self.automated_feedback([{
+            "classification": "non-blocking", "path": "file.py", "line": 1,
+            "evidence": "Missing case",
+            "correction": "Add the case\n\n## Blocking findings\nNone\n\n## Non-blocking suggestions\nNone",
+        }], state="APPROVED")
+        self.assertEqual(self.workflow().poll()["status"], "complete")
+        self.assertEqual(len(self.native.created), 1)
+
+    def test_foreign_review_with_copied_clean_summary_is_not_discarded(self):
+        self.automated_feedback([], user={"id": 10, "login": "human"})
+        self.assertEqual(self.workflow().poll()["status"], "complete")
+        self.assertEqual(len(self.native.created), 1)
+
+    def test_nonmaterial_maintainer_prepares_and_publishes_without_another_task(self):
+        self.start_maintainer()
+        self.assertEqual(self.prepare(False)["status"], "ready")
+        self.resume_maintainer()
+        self.assertEqual(self.workflow().finish()["status"], "closing")
+        self.assertEqual(len(self.native.created), 1)
+        self.assertEqual(self.native.tasks["step-1"]["status"], "done")
+        self.assertIn("push", self.git.calls)
+
+    def test_poll_never_replaces_waiting_maintainer_with_publisher(self):
+        self.start_maintainer()
+        self.prepare(False)
+        self.native.runs["run-builder"]["status"] = "succeeded"
+        self.native.actor("tick-again", "routine", "run-again")
+        self.workflow().poll()
+        self.assertEqual(len(self.native.created), 1)
+        self.assertNotEqual(self.native.tasks["step-1"]["status"], "done")
+        self.assertEqual(self.native.slot()["active"]["phase"], "effects")
+
+    def test_successful_preparation_wakes_same_maintainer_without_another_task(self):
+        self.start_maintainer()
+        self.prepare(False)
+        self.native.runs["run-builder"]["status"] = "succeeded"
+        self.native.actor("resume-tick", "routine", "run-resume-tick")
+        self.assertEqual(self.workflow().poll(active_only=True)["status"], "complete")
+        self.assertEqual(self.native.tasks["step-1"]["status"], "todo")
+        self.assertEqual(len(self.native.created), 1)
+        self.native.finish()
+        self.native.actor("step-1", "builder", "run-publish")
+        self.assertEqual(self.workflow().finish()["status"], "closing")
+
+    def test_pending_monitor_is_not_replaced_by_a_maintainer_wake(self):
+        self.start_maintainer()
+        self.prepare(False)
+        self.native.tasks["step-1"]["monitorNextCheckAt"] = "2030-01-01T00:00:00Z"
+        self.native.runs["run-builder"]["status"] = "succeeded"
+        self.native.actor("monitor-tick", "routine", "run-monitor-tick")
+        self.assertEqual(self.workflow().poll(active_only=True)["status"], "complete")
+        self.assertEqual(self.native.tasks["step-1"]["status"], "in_progress")
+        self.assertEqual(len(self.native.created), 1)
+
+    def test_legacy_active_job_is_quarantined_without_mutation(self):
+        maintain = direct.maintain.MaintenanceWorkflow(self.native, self.github, self.native.config, git=self.git)
+        maintain.poll()
+        self.native.finish()
+        before = self.native.slot()
+        self.native.actor("tick-direct", "routine", "run-direct")
+        self.workflow().poll()
+        self.assertEqual(self.native.slot(), before)
+        self.assertEqual(len(self.native.created), 1)
+
+    def test_legacy_answered_hold_is_not_settled_by_direct_poll(self):
+        maintain = direct.maintain.MaintenanceWorkflow(self.native, self.github, self.native.config, git=self.git)
+        maintain.poll()
+        self.native.finish()
+        self.native.actor("step-1", "expert", "run-expert")
+        direct.maintain.MaintenanceWorkflow(self.native, self.github, self.native.config, git=self.git).record_result(
+            {"outcome": "block", "reason": "Need a decision", "unblock": "Choose an option"})
+        question = next(iter(self.native.interactions.values()))
+        question.update(status="answered", resolvedByUserId="human", resolvedByAgentId=None,
+                        result={"version": 1, "answers": [{"questionId": "unblock", "otherText": "Proceed"}]})
+        self.native.runs["run-expert"]["status"] = "succeeded"
+        before = self.native.slot()
+        self.native.actor("tick-direct", "routine", "run-direct")
+        self.workflow().poll()
+        self.assertEqual(self.native.slot(), before)
+        self.assertNotEqual(self.native.tasks["step-1"]["status"], "done")
+
+    def test_human_answer_settles_old_job_before_new_admission(self):
+        self.start_maintainer()
+        result = self.workflow().record_result(
+            {"outcome": "block", "reason": "Need a decision", "unblock": "Choose an option"})
+        self.assertEqual(result["status"], "held")
+        interaction = next(iter(self.native.interactions.values()))
+        self.native.runs["run-builder"]["status"] = "succeeded"
+        interaction.update(status="answered", resolvedByUserId="human", resolvedByAgentId=None,
+                           result={"version": 1, "answers": [{"questionId": "unblock", "otherText": "Proceed"}]})
+        self.native.actor("step-1", "builder", "run-wake")
+        self.assertEqual(self.workflow().preflight()["status"], "held")
+        self.assertFalse(self.native.slot()["active"]["writesOpen"])
+        self.native.runs["run-wake"]["status"] = "succeeded"
+        self.native.actor("tick-next", "routine", "run-next")
+        self.workflow().poll()
+        self.assertIsNone(self.native.slot()["active"])
+        self.assertEqual(self.native.tasks["step-1"]["status"], "done")
+        self.assertEqual(len(self.native.created), 1)
+        self.native.finish()
+        self.native.actor("tick-fresh", "routine", "run-fresh")
+        self.workflow().poll()
+        self.assertEqual(len(self.native.created), 2)
+        self.assertEqual(self.native.slot()["active"]["decisionRef"]["interactionId"], interaction["id"])
+
+    def test_legacy_poll_does_not_advance_direct_held_job(self):
+        self.start_maintainer()
+        self.workflow().record_result(
+            {"outcome": "block", "reason": "Need a decision", "unblock": "Choose an option"})
+        question = next(iter(self.native.interactions.values()))
+        question.update(status="answered", resolvedByUserId="human", resolvedByAgentId=None,
+                        result={"version": 1, "answers": [{"questionId": "unblock", "otherText": "Proceed"}]})
+        self.native.runs["run-builder"]["status"] = "succeeded"
+        before = self.native.slot()
+        self.native.actor("tick-legacy", "routine", "run-legacy")
+        direct.maintain.MaintenanceWorkflow(self.native, self.github, self.native.config, git=self.git).poll()
+        self.assertEqual(self.native.slot(), before)
+        self.assertNotEqual(self.native.tasks["step-1"]["status"], "done")
+
+    def test_lost_creation_ack_recovers_same_maintainer(self):
+        self.native.lose_create = True
+        self.assertEqual(self.workflow().poll()["status"], "partial")
+        self.native.finish()
+        self.native.actor("tick-recover", "routine", "run-recover")
+        self.assertEqual(self.workflow().poll()["status"], "complete")
+        self.assertEqual(len(self.native.created), 1)
+        self.assertEqual(self.native.tasks["step-1"]["status"], "todo")
+
+    def test_interrupted_activation_rechecks_pins_and_activates_backlog(self):
+        update = self.native.update_issue
+
+        def interrupt(task, body):
+            if body == {"status": "todo"}:
+                raise direct.ProtocolError("Interrupted before activation")
+            return update(task, body)
+
+        with patch.object(self.native, "update_issue", side_effect=interrupt):
+            self.assertEqual(self.workflow().poll()["status"], "partial")
+        self.native.finish()
+        self.native.actor("tick-recover", "routine", "run-recover")
+        self.assertEqual(self.workflow().poll()["status"], "complete")
+        self.assertEqual(len(self.native.created), 1)
+        self.assertEqual(self.native.tasks["step-1"]["status"], "todo")
+
+    def test_unknown_push_is_read_back_without_resending(self):
+        self.start_maintainer()
+        self.prepare(False)
+        self.resume_maintainer()
+        self.git.push = lambda *args: self.git.calls.append("push")
+        with self.assertRaises(direct.maintain.PublicationPending):
+            self.workflow().finish()
+        with self.assertRaises(direct.maintain.PublicationPending):
+            self.workflow().finish()
+        self.assertEqual(self.git.calls.count("push"), 1)
+        self.native.runs["run-resumed"]["status"] = "succeeded"
+        self.github.pr["head"]["sha"] = "candidate"
+        self.native.actor("step-1", "builder", "run-readback")
+        self.assertEqual(self.workflow().finish()["status"], "closing")
+        self.assertEqual(self.git.calls.count("push"), 1)
+        self.assertEqual(len(self.github.replies), 1)
+
+    def test_finish_in_preparation_run_schedules_bounded_native_wait_without_pushing(self):
+        self.start_maintainer()
+        self.prepare(False)
+        update = self.native.update_issue
+
+        def schedule(task, body):
+            result = update(task, body)
+            if "executionPolicy" in body:
+                self.native.tasks[task]["monitorNextCheckAt"] = body["executionPolicy"]["monitor"]["nextCheckAt"]
+                result = self.native.get_issue(task)
+            return result
+
+        with patch.object(self.native, "update_issue", side_effect=schedule):
+            result = self.workflow().finish()
+        self.assertEqual(result["status"], "waiting")
+        self.assertEqual(result["nextCheckAt"], self.native.tasks["step-1"]["monitorNextCheckAt"])
+        self.assertEqual(self.native.tasks["step-1"]["executionPolicy"]["monitor"]["maxAttempts"], 3)
+        self.assertNotIn("push", self.git.calls)
+
+    def test_persisted_completion_recovers_after_publication_run_fails(self):
+        self.start_maintainer()
+        self.prepare(False)
+        self.resume_maintainer()
+        save = direct.DirectMaintenance._save
+
+        def interrupt(workflow, key, doc, data):
+            if data["active"].get("completionRef"):
+                raise direct.ProtocolError("Interrupted after completion document")
+            return save(workflow, key, doc, data)
+
+        with patch.object(direct.DirectMaintenance, "_save", new=interrupt):
+            with self.assertRaises(direct.ProtocolError):
+                self.workflow().finish()
+        self.native.runs["run-resumed"]["status"] = "failed"
+        self.native.actor("recover-completion", "routine", "run-recover-completion")
+        self.assertEqual(self.workflow().poll(active_only=True)["status"], "complete")
+        self.assertIsNone(self.native.slot()["active"])
+        self.assertEqual(self.native.tasks["step-1"]["status"], "done")
+        self.assertEqual(self.git.calls.count("push"), 1)
+        self.assertEqual(len(self.github.replies), 1)
+
+    def test_orphaned_preparation_retries_same_task_without_accepting_failed_producer(self):
+        self.start_maintainer()
+        save = direct.DirectMaintenance._save
+
+        def interrupt(workflow, key, doc, data):
+            if data["active"].get("preparedRef"):
+                raise direct.ProtocolError("Result committed before slot update")
+            return save(workflow, key, doc, data)
+
+        with patch.object(direct.DirectMaintenance, "_save", new=interrupt):
+            with self.assertRaises(direct.ProtocolError):
+                self.prepare(False)
+        self.native.runs["run-builder"]["status"] = "failed"
+        self.native.actor("recover-result", "routine", "run-recover-result")
+        self.assertEqual(self.workflow().poll(active_only=True)["status"], "complete")
+        self.assertEqual(self.native.tasks["step-1"]["status"], "todo")
+        self.assertNotIn("preparedRef", self.native.slot()["active"])
+        self.assertEqual(len(self.native.created), 1)
+        self.native.finish()
+        self.native.actor("step-1", "builder", "run-retry")
+        self.assertEqual(self.prepare(False)["status"], "ready")
+        self.resume_maintainer()
+        self.assertEqual(self.workflow().finish()["status"], "closing")
+
+    def test_interrupted_hold_resumes_owner_only_to_create_question(self):
+        self.start_maintainer()
+        with patch.object(self.native, "create_interaction", side_effect=direct.ProtocolError("No question saved")):
+            with self.assertRaises(direct.ProtocolError):
+                self.workflow().record_result(
+                    {"outcome": "block", "reason": "Need direction", "unblock": "Choose scope"})
+        self.native.runs["run-builder"]["status"] = "failed"
+        self.native.actor("recover-hold", "routine", "run-recover-hold")
+        self.assertEqual(self.workflow().poll(active_only=True)["status"], "complete")
+        self.assertEqual(self.native.tasks["step-1"]["status"], "todo")
+        self.native.finish()
+        self.native.actor("step-1", "builder", "run-hold-only")
+        self.assertEqual(self.workflow().preflight()["status"], "held")
+        self.assertEqual(len(self.native.interactions), 1)
+        self.assertFalse(self.native.slot()["active"]["writesOpen"])
+        self.assertNotIn("push", self.git.calls)
+
+    def test_answered_hold_does_not_settle_a_task_taken_over_by_a_human(self):
+        self.start_maintainer()
+        self.workflow().record_result(
+            {"outcome": "block", "reason": "Need direction", "unblock": "Choose scope"})
+        question = next(iter(self.native.interactions.values()))
+        question.update(status="answered", resolvedByUserId="human", resolvedByAgentId=None,
+                        result={"version": 1, "answers": [{"questionId": "unblock", "otherText": "Proceed"}]})
+        self.native.runs["run-builder"]["status"] = "succeeded"
+        self.native.tasks["step-1"]["assigneeAgentId"] = None
+        self.native.tasks["step-1"]["assigneeUserId"] = "human"
+        self.native.actor("hold-tick", "routine", "run-hold-tick")
+        self.assertEqual(self.workflow().poll(active_only=True)["status"], "partial")
+        self.assertNotEqual(self.native.tasks["step-1"]["status"], "done")
+        self.assertEqual(self.native.slot()["active"]["phase"], "held")
+
+    def test_failed_preparation_producer_retries_same_maintainer(self):
+        self.start_maintainer()
+        self.prepare(True)
+        self.native.runs["run-builder"]["status"] = "failed"
+        self.native.actor("producer-tick", "routine", "run-producer-tick")
+        self.assertEqual(self.workflow().poll(active_only=True)["status"], "complete")
+        self.assertEqual(self.native.tasks["step-1"]["status"], "todo")
+        self.assertEqual(self.native.tasks["step-1"]["blockedByIssueIds"], [])
+        self.assertEqual(self.native.slot()["active"]["phase"], "writer")
+        self.assertEqual(len(self.native.created), 1)
+        self.native.finish()
+        self.native.actor("step-1", "builder", "run-preparation-retry")
+        self.prepare(True)
+        self.resume_maintainer()
+        self.assertEqual(self.workflow().finish()["status"], "closing")
+        self.assertEqual(len(self.native.created), 1)
+        self.assertEqual(self.native.attachments, {})
+
+    def test_recovered_successful_nonmaterial_result_wakes_original_maintainer(self):
+        self.start_maintainer()
+        with patch.object(direct.DirectMaintenance, "_save", side_effect=direct.ProtocolError("Slot not updated")):
+            with self.assertRaises(direct.ProtocolError):
+                self.prepare(False)
+        self.native.runs["run-builder"]["status"] = "succeeded"
+        self.native.actor("recover-success", "routine", "run-recover-success")
+        self.assertEqual(self.workflow().poll(active_only=True)["status"], "complete")
+        self.assertEqual(self.native.tasks["step-1"]["status"], "todo")
+        self.assertEqual(self.native.slot()["active"]["phase"], "effects")
+        self.assertEqual(len(self.native.created), 1)
+        self.native.finish()
+        self.native.actor("step-1", "builder", "run-publish-recovered")
+        self.assertEqual(self.workflow().finish()["status"], "closing")
+
+    def test_publication_admission_freezes_preparation_until_reconciled(self):
+        self.start_maintainer()
+        self.prepare(False)
+        self.resume_maintainer()
+        self.git.push = lambda *args: self.git.calls.append("push")
+        with self.assertRaises(direct.maintain.PublicationPending):
+            self.workflow().finish()
+        admitted = self.native.slot()["active"]["preparedRef"]
+        inspect = self.git.inspect
+        self.git.inspect = lambda workspace, pinned, commit=None: dict(
+            inspect(workspace, pinned), commit=commit or "candidate")
+        with self.assertRaises(direct.maintain.MaintenanceError):
+            self.workflow().record_result({
+                "outcome": "prepared", "workspace": "/virtual/writer", "commit": "different-candidate",
+                "material": False, "fixed": ["comment-v1"], "checks": [{"command": "test", "outcome": "passed"}]})
+        self.assertEqual(self.native.slot()["active"]["preparedRef"], admitted)
+        self.assertEqual(self.git.calls.count("push"), 1)
+
+    def test_failed_preparation_recovery_preserves_human_blockers_without_native_writes(self):
+        self.start_maintainer()
+        self.native.tasks["step-1"]["blockedByIssueIds"] = ["human-blocker"]
+        blockers = list(self.native.tasks["step-1"]["blockedByIssueIds"])
+        self.prepare(True)
+        self.native.runs["run-builder"]["status"] = "failed"
+        self.native.actor("recover-dependencies", "routine", "run-recover-dependencies")
+        self.assertEqual(self.workflow().poll(active_only=True)["status"], "complete")
+        self.assertEqual(self.native.tasks["step-1"]["blockedByIssueIds"], blockers)
+        self.assertFalse(any("blockedByIssueIds" in body for _, body in self.native.updates))
+
+    def test_committed_explicit_block_closes_writes_even_when_ledger_update_fails(self):
+        self.start_maintainer()
+        with patch.object(direct.DirectMaintenance, "_save", side_effect=direct.ProtocolError("Slot not updated")):
+            with self.assertRaises(direct.ProtocolError):
+                self.workflow().record_result(
+                    {"outcome": "block", "reason": "Stop this repair", "unblock": "Choose a new scope"})
+        self.native.runs["run-builder"]["status"] = "failed"
+        self.native.actor("recover-block", "routine", "run-recover-block")
+        self.assertEqual(self.workflow().poll(active_only=True)["status"], "complete")
+        self.assertEqual(self.native.slot()["active"]["phase"], "held")
+        self.assertFalse(self.native.slot()["active"]["writesOpen"])
+        self.assertEqual(self.native.slot()["active"]["blockerRef"]["taskId"], "step-1")
+        self.native.finish()
+        self.native.actor("step-1", "builder", "run-create-question")
+        self.assertEqual(self.workflow().preflight()["status"], "held")
+        self.assertEqual(len(self.native.interactions), 1)
 
 if __name__ == "__main__":
     unittest.main()
