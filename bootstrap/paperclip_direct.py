@@ -187,9 +187,9 @@ class DirectReview:
                                      pr["head"], self.config["publisherAccountId"])
         return review._document_key("send", key)
 
-    def _has_intent(self, task):
+    def _has_intent(self, task_id):
         try:
-            self.client.get_document(task["id"], "direct-intent")
+            self.client.get_document(task_id, "direct-intent")
             return True
         except DocumentNotFound:
             return False
@@ -217,11 +217,15 @@ class DirectReview:
                 or claim["taskId"] != binding or claim["jobKey"] == plan["jobKey"]):
             return False
         task = self.client.get_issue(binding)
-        if task.get("status") != "cancelled" or self.client.live_runs(binding) or self._has_intent(task):
+        if task.get("status") != "cancelled" or self.client.live_runs(binding):
             return False
         _, retired, _ = self._document(binding, "plan", self.config["routineAgentId"])
         self._task_plan(task, retired)
-        return retired["jobKey"] == claim["jobKey"] and self._send_key(retired) == self._send_key(plan)
+        return (retired["jobKey"] == claim["jobKey"] and self._send_key(retired) == self._send_key(plan)
+                and self._can_retire(binding, retired))
+
+    def _can_retire(self, task_id, plan):
+        return not self._has_intent(task_id) or self._saved_review(task_id, plan)[1]
 
     def _document(self, issue, key, agent):
         doc = self.client.get_document(issue, key)
@@ -246,7 +250,7 @@ class DirectReview:
             raise DirectError("Invalid native evidence") from None
         if not isinstance(value, dict):
             raise DirectError("Invalid native document")
-        return doc, value, binding
+        return dict(doc, createdByRunId=rev["createdByRunId"]), value, binding
 
     def _route(self, repo):
         override = next((value for name, value in self.config.get("repoOverrides", {}).items()
@@ -373,13 +377,13 @@ class DirectReview:
         task_id, plan = task["id"], index["plan"]
         if self.client.live_runs(task_id):
             return "waiting", document
-        has_intent = self._has_intent(task)
-        if task.get("status") == "cancelled" and not has_intent:
+        payload, not_sent = (self._saved_review(task_id, plan)
+                             if self._has_intent(task_id) else (None, False))
+        if task.get("status") == "cancelled" and (payload is None or not_sent):
             return "retired", document
         self._human_gate(task)
-        if has_intent:
+        if payload is not None and not not_sent:
             document = self._consume_recovery(slot, document, index, "readbackAttempts")
-            payload = self._saved_payload(task_id, plan)
             receipt = self._receipt(plan, payload)
             if receipt is None:
                 if index["readbackAttempts"] == RECOVERY_ATTEMPTS:
@@ -401,12 +405,14 @@ class DirectReview:
             self._task_plan(current_task, plan)
             self._human_gate(current_task)
             if (current_task.get("status") != task.get("status")
-                    or self.client.live_runs(task_id) or self._has_intent(current_task)):
+                    or self.client.live_runs(task_id) or not self._can_retire(task_id, plan)):
                 return "waiting", document
             task = self.client.update_issue(task_id, {"status": "cancelled"})
             if task.get("id") != task_id or task.get("status") != "cancelled":
                 raise DirectError("Task cancellation unknown")
             return "retired", document
+        if not_sent:
+            raise ReviewRecoveryRequired("Review pins match again after a not-sent attempt; operator recovery required")
         if task.get("status") == "in_progress" and not task.get("monitorNextCheckAt"):
             document = self._consume_recovery(slot, document, index, "recoveryAttempts")
         elif task.get("status") != "backlog":
@@ -484,8 +490,8 @@ class DirectReview:
     def begin(self):
         plan = self._worker_plan()
         task = self.context["taskId"]
-        if self._has_intent({"id": task}):
-            return self._settle_review(task, plan, self._saved_payload(task, plan))
+        if self._has_intent(task):
+            return self._settle_saved_review(task, plan)
         self._fresh(plan)
         try:
             _, result, binding = self._document(task, "direct-result", plan["reviewerAgentId"])
@@ -533,14 +539,28 @@ class DirectReview:
         return {"commit_id": current["head"], "event": event,
                 "body": summary + "\n\n<!-- ralph-direct:" + plan["jobKey"] + " -->"}
 
-    def _saved_payload(self, task, plan):
-        _, intent, intent_source = self._document(task, "direct-intent", plan["reviewerAgentId"])
-        _, result, result_source = self._document(task, "direct-result", plan["reviewerAgentId"])
+    def _saved_review(self, task, plan):
+        agent = plan["reviewerAgentId"]
+        intent_doc, intent, intent_source = self._document(task, "direct-intent", agent)
+        _, result, result_source = self._document(task, "direct-result", agent)
         payload = self._payload(plan, result)
         if (intent_source != task or result_source != task
                 or intent != {"jobKey": plan["jobKey"], "payload": payload}):
             raise DirectError("Saved intent provenance mismatch")
-        return payload
+        try:
+            proof_doc, proof, proof_source = self._document(task, "direct-not-sent", agent)
+        except (DirectError, ProtocolError):
+            return payload, False
+        return payload, (proof_source == task and proof_doc["createdByRunId"] == intent_doc["createdByRunId"]
+                         and proof == self._not_sent_proof(intent_doc))
+
+    @staticmethod
+    def _not_sent_proof(intent_doc):
+        return {"intentRevisionId": intent_doc["latestRevisionId"], "reason": "pin_rejected_before_post"}
+
+    def _settle_saved_review(self, task, plan):
+        payload, not_sent = self._saved_review(task, plan)
+        return {"status": "not_sent"} if not_sent else self._settle_review(task, plan, payload)
 
     def _complete_review(self, task):
         completed = self.client.update_issue(task, {"status": "done"})
@@ -572,35 +592,35 @@ class DirectReview:
             _, saved_result, binding = self._document(task, "direct-result", self.context["agentId"])
             if binding != task or saved_result != result:
                 raise DirectError("Result provenance mismatch")
+        if self._has_intent(task):
+            return self._settle_saved_review(task, plan)
+        self._fresh(plan)
+        history_url = "repos/{}/pulls/{}/reviews".format(current["repo"], current["number"])
+        marker = "<!-- ralph-direct:" + plan["jobKey"] + " -->"
+        history = self.github._pages(history_url)
+        if review.classify_reviews(history, self.config["publisherAccountId"], self.config["publisherLogin"],
+                                   current["head"], marker) is not None:
+            return {"status": "conflict"}
+        self._worker_plan()
+        self._claim_send(plan)
+        intent_doc = self.client.create_document(task, "direct-intent", _encoded(intent))
         try:
-            _, saved, binding = self._document(task, "direct-intent", self.context["agentId"])
-            if binding != task or saved != intent:
-                raise DirectError("Intent mismatch")
-            existing = True
-        except DocumentNotFound:
-            existing = False
-        if not existing:
-            self._fresh(plan)
-            history = self.github._pages("repos/{}/pulls/{}/reviews".format(current["repo"], current["number"]))
-            if review.classify_reviews(history, self.config["publisherAccountId"], self.config["publisherLogin"],
-                                        current["head"], "<!-- ralph-direct:" + plan["jobKey"] + " -->") is not None:
-                return {"status": "conflict"}
-            self._worker_plan()
-            self._claim_send(plan)
-            self.client.create_document(task, "direct-intent", _encoded(intent))
             self._worker_plan()
             self._fresh(plan)
-            history = self.github._pages("repos/{}/pulls/{}/reviews".format(current["repo"], current["number"]))
+            history = self.github._pages(history_url)
             if review.classify_reviews(history, self.config["publisherAccountId"], self.config["publisherLogin"],
-                                       current["head"], "<!-- ralph-direct:" + plan["jobKey"] + " -->") is not None:
+                                       current["head"], marker) is not None:
                 return {"status": "submission_unknown"}
             self._worker_plan()
             self._fresh(plan)
-            try:
-                self.github._call(["repos/{}/pulls/{}/reviews".format(current["repo"], current["number"]),
-                                   "--method", "POST", "--input", "-"], payload)
-            except (maintain.MaintenanceError, ProtocolError):
-                pass
+        except review.PinnedPullRequestError:
+            self._worker_plan()
+            self.client.create_document(task, "direct-not-sent", _encoded(self._not_sent_proof(intent_doc)))
+            return self._settle_saved_review(task, plan)
+        try:
+            self.github._call([history_url, "--method", "POST", "--input", "-"], payload)
+        except (maintain.MaintenanceError, ProtocolError):
+            pass
         return self._settle_review(task, plan, payload)
 
 

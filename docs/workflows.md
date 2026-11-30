@@ -55,6 +55,9 @@ supplying passed-check evidence; the writer and CI retain those responsibilities
 For a first push, the helper uses the approved local candidate and fresh remote
 head/base pins. GitHub cannot compare an unpublished candidate. Post-push
 readback and uncertain-outcome reconciliation still require remote confirmation.
+Direct maintenance records local push preparation refusals as `not_sent`.
+Direct review can retire an inactive stale attempt and transfer its per-head
+claim only when there is no send intent or the helper verified that no POST began.
 When publication remains uncertain, the owner yields to a bounded native monitor
 and reruns the helper on wake. It reads the retained intent without resending;
 exhausted bounds return to the ordinary owner-hold path.

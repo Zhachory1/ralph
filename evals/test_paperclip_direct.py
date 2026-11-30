@@ -7,7 +7,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from bootstrap import paperclip_direct as direct
 from bootstrap.paperclip_client import ProtocolError
@@ -528,6 +528,66 @@ class DirectWorkflowTest(unittest.TestCase):
                          "submitted")
         self.assertEqual(len(self.github.posts), 1)
 
+    def test_base_change_after_intent_releases_verified_unused_claim(self):
+        for at_final_check in (False, True):
+            with self.subTest(at_final_check=at_final_check):
+                self.setUp()
+                task = self.dispatch()
+                self.client.tasks[task]["status"] = "in_progress"
+                worker = self.workflow(task, "reviewer", "worker-run")
+                create = self.client.create_document
+                pages = self.github._pages
+
+                def move_after_intent(issue, key, body):
+                    doc = create(issue, key, body)
+                    if key == "direct-intent" and not at_final_check:
+                        self.github.pr["base"]["sha"] = "new-base"
+                    return doc
+
+                def move_during_history(endpoint):
+                    if at_final_check and (task, "direct-intent") in self.client.documents:
+                        self.github.pr["base"]["sha"] = "new-base"
+                    return pages(endpoint)
+
+                with patch.object(self.client, "create_document", side_effect=move_after_intent), \
+                        patch.object(self.github, "_pages", side_effect=move_during_history):
+                    self.assertEqual(worker.record_result(self.result())["status"], "not_sent")
+                intent = deepcopy(self.client.documents[task, "direct-intent"])
+                proof = deepcopy(self.client.documents[task, "direct-not-sent"])
+                self.assertEqual(worker.begin()["status"], "not_sent")
+                self.assertEqual(self.github.posts, [])
+                self.client.runs["worker-run"]["status"] = "failed"
+                self.client.tasks["tick"]["status"] = "in_progress"
+                output = self.workflow("tick", "routine", "recover").poll()
+                self.assertEqual(self.client.tasks[task]["status"], "cancelled")
+                successor, = output["tasks"]
+                fresh = self.workflow(successor, "reviewer", "fresh-worker")
+                self.assertEqual(fresh.record_result(dict(self.result(), reviewedBase="new-base"))["status"],
+                                 "submitted")
+                self.assertEqual(len(self.github.posts), 1)
+                self.assertEqual(self.client.documents[task, "direct-intent"], intent)
+                self.assertEqual(self.client.documents[task, "direct-not-sent"], proof)
+
+    def test_proof_from_another_run_cannot_release_an_unknown_intent(self):
+        task = self.dispatch()
+        self.client.tasks[task]["status"] = "in_progress"
+        worker = self.workflow(task, "reviewer", "sender")
+        self.github.lose = True
+        self.assertEqual(worker.record_result(self.result())["status"], "submission_unknown")
+        self.client.runs["sender"]["status"] = "failed"
+        self.workflow(task, "reviewer", "different-run")
+        intent = self.client.documents[task, "direct-intent"]
+        self.client.create_document(task, "direct-not-sent", direct._encoded(
+            {"intentRevisionId": intent["latestRevisionId"], "reason": "pin_rejected_before_post"}))
+        self.client.runs["different-run"]["status"] = "failed"
+        self.github.pr["base"]["sha"] = "new-base"
+        self.client.tasks["tick"]["status"] = "in_progress"
+        result = self.workflow("tick", "routine", "recover").poll()
+        self.assertEqual(result["status"], "complete")
+        self.assertEqual(result["tasks"], [])
+        self.assertEqual(self.client.tasks[task]["status"], "in_progress")
+        self.assertEqual(len(self.github.posts), 1)
+
     def test_inactive_review_without_intent_resumes_same_task_with_bounded_wakes(self):
         task = self.dispatch()
         self.client.tasks[task]["status"] = "in_progress"
@@ -1002,6 +1062,38 @@ class DirectMaintenanceTest(unittest.TestCase):
         self.assertEqual(self.workflow().finish()["status"], "closing")
         self.assertEqual(self.git.calls.count("push"), 1)
         self.assertEqual(len(self.github.replies), 1)
+
+    def test_existing_pre_push_hook_records_not_sent_without_transport(self):
+        self.start_maintainer()
+        self.prepare(False)
+        self.resume_maintainer()
+        with TemporaryDirectory() as folder:
+            hook = Path(folder) / "pre-push"
+            hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            hook.chmod(0o700)
+            git = direct.maintain.GitWorkspace(env={
+                "PAPERCLIP_GITHUB_BROKER_URL": "https://broker.example.invalid",
+                "PAPERCLIP_GITHUB_BROKER_TOKEN": "placeholder",
+                "PAPERCLIP_GITHUB_LAUNCHER_DIR": folder,
+            })
+            git.inspect = self.git.inspect
+
+            def local_git(workspace, *args, **kwargs):
+                if args[:2] == ("remote", "get-url"):
+                    return Mock(stdout="https://github.com/owner/repo.git\n")
+                if args[0] == "config":
+                    return Mock(returncode=1)
+                if args == ("rev-parse", "--git-path", "hooks/pre-push"):
+                    return Mock(stdout=str(hook) + "\n")
+                self.fail("Git push must not start with an existing hook")
+
+            git._git = local_git
+            self.git = git
+            with self.assertRaisesRegex(direct.maintain.MaintenanceError, "Publication not confirmed"):
+                self.workflow().apply_effect("push")
+        effects = self.native.slot()["active"]["effects"]
+        self.assertEqual([entry["status"] for entry in effects.values()], ["not_sent"])
+        self.assertEqual(self.github.replies, [])
 
     def test_locally_rejected_push_is_not_sent_and_changed_head_can_be_admitted(self):
         self.start_maintainer()

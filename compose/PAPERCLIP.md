@@ -337,12 +337,15 @@ An inactive, unsent attempt may be cancelled before admitting a changed revision
 including a base-only change. A live worker is not replaced. Already-published
 heads remain suppressed, so a base-only change cannot produce a second review
 for an already-reviewed head.
-An inactive reviewer with no intent gets at most two same-task wakes. With a
-saved intent, the controller has two exact readback attempts, even if the PR
-subsequently moves. Exhaustion is reported for operator recovery; an unknown
-send is never retried. A successor can transfer an orphaned direct claim by
-revision compare-and-set only when the original task is cancelled, has no live
-run and has no intent.
+An inactive reviewer with no intent gets at most two same-task wakes. When the
+helper rejects changed pins before POST, it records `direct-not-sent` alongside
+the original intent. The controller verifies that the same task and run created
+both records and that the proof names the exact intent revision. A successor
+can transfer the direct claim by revision compare-and-set only when the original
+task is cancelled, has no live run and has no intent or a verified no-send
+record. Without that proof, a saved intent gets two exact readback attempts,
+even if the PR moves. Exhaustion requires operator recovery; an unknown send is
+never retried.
 Direct and legacy review senders claim the same native per-head publication key,
 so an unresolved legacy claim cannot race a direct send.
 
@@ -366,7 +369,9 @@ required. The maintainer publishes through the checked helper. CI and ordinary
 PR review assess the updated head; only a human may merge.
 The helper checks the pinned old head in the Git push itself and requires a
 fast-forward. It refuses a checkout with an existing executable pre-push hook
-rather than bypassing it. A capture reservation with no input can be retired
+rather than bypassing it. Local preparation refusals before Git push are
+recorded as `not_sent`; uncertain transport still requires exact readback.
+A capture reservation with no input can be retired
 only after its verified creator run is terminal and no task or effect was
 admitted. Existing capture documents are recovered in place.
 The controller creates no reviewer dependencies and never rewrites blocker lists.

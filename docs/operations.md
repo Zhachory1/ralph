@@ -21,8 +21,9 @@ maintenance polling are retired; use their recovery-only commands for saved
 records and never reset an uncertain write to make a new send.
 If a poll reports that an owner needs operator recovery, inspect the original
 task and retained ledger records. For a saved review intent, use `begin` in an
-authorized owning run for readback only; do not clear the send claim or retry the
-POST. Open-PR discovery does not find closed PRs: use direct review
+authorized owning run to check for verified `not_sent` evidence or read back the
+exact receipt; do not clear the send claim or retry the POST. Open-PR discovery
+does not find closed PRs: use direct review
 `poll --target owner/repo#number` from the authorized checker to reconcile a
 saved intent on a closed PR. If a reviewer still asks for a result path, check
 that the installed helper and generated profile are from the same revision.
@@ -64,9 +65,9 @@ or migrate existing human-held tasks.
 An unpublished candidate needs no pre-push GitHub comparison: the helper checks
 its local Git evidence and current PR pins, then confirms publication by readback.
 If the final check already sees the candidate, missing readback does not trigger a push.
-A local pre-push rejection proves no update was sent, including when Git omits
-a non-fast-forward ref from hook input. Without that proof, preserve the
-unknown outcome for readback; do not resend.
+Local preparation refusals (including an existing executable pre-push hook)
+and a verified rejection by the managed hook prove no update was sent.
+Without that proof, preserve the unknown outcome for readback; do not resend.
 If an older held step has no question, resume its owning actor only to submit the
 helper's rendered request through Paperclip's interaction API. This does not admit
 fixes or publication. The owning actor leaves the pending question in `in_review`.

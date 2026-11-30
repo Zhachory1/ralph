@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit
@@ -55,7 +56,7 @@ class GitHubNotFound(MaintenanceError):
 
 
 class DispatchNotStarted(MaintenanceError):
-    """The operating system rejected process creation before external I/O."""
+    """Local evidence proves that the external write was not started."""
 
 
 class FeedbackChanged(MaintenanceError):
@@ -673,7 +674,7 @@ class GitWorkspace:
             raise MaintenanceError("Prepared tree changed")
         return checked
 
-    def push(self, workspace, prepared):
+    def _prepare_push(self, workspace, prepared, directory):
         if prepared["headRef"].casefold() in ("main", "master", "production"):
             raise MaintenanceError("Automatic direct publication to a production branch is forbidden")
         repo = {"full_name": prepared["repo"]}
@@ -697,19 +698,29 @@ class GitWorkspace:
         target = "refs/heads/" + prepared["headRef"]
         # Check the advertisement for this push; receive-pack compares the same old OID when updating the ref.
         # Git omits locally rejected non-fast-forward refs from the hook's input.
-        with tempfile.TemporaryDirectory(prefix="ralph-maint-push-") as directory:
-            hook = Path(directory) / "pre-push"
-            hook.write_text(
-                '#!/bin/sh\n'
-                'IFS= read -r expected < "$0.expected" || exit 1\n'
-                'if ! IFS= read -r actual || [ "$actual" != "$expected" ] || IFS= read -r extra; then\n'
-                '    : > "$0.rejected"\n'
-                '    exit 1\n'
-                'fi\n',
-                encoding="utf-8")
-            hook.with_suffix(".expected").write_text(
-                "{0} {0} {1} {2}\n".format(prepared["commit"], target, prepared["head"]), encoding="utf-8")
-            hook.chmod(0o700)
+        hook = Path(directory) / "pre-push"
+        hook.write_text(
+            '#!/bin/sh\n'
+            'IFS= read -r expected < "$0.expected" || exit 1\n'
+            'if ! IFS= read -r actual || [ "$actual" != "$expected" ] || IFS= read -r extra; then\n'
+            '    : > "$0.rejected"\n'
+            '    exit 1\n'
+            'fi\n',
+            encoding="utf-8")
+        hook.with_suffix(".expected").write_text(
+            "{0} {0} {1} {2}\n".format(prepared["commit"], target, prepared["head"]), encoding="utf-8")
+        hook.chmod(0o700)
+        return hook, target
+
+    def push(self, workspace, prepared):
+        with ExitStack() as stack:
+            try:
+                directory = stack.enter_context(tempfile.TemporaryDirectory(prefix="ralph-maint-push-"))
+                hook, target = self._prepare_push(workspace, prepared, directory)
+            except MaintenanceError as error:
+                raise DispatchNotStarted(str(error)) from None
+            except (OSError, ValueError):
+                raise DispatchNotStarted("Local Git push preparation failed") from None
             result = self._git(workspace, "-c", "core.hooksPath=" + directory, "push", "--porcelain", "origin",
                                prepared["commit"] + ":" + target, codes=(0, 1))
             if result.returncode:

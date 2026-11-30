@@ -30,6 +30,9 @@ Active-only maintenance polling reuses this ledger without discovering or admitt
 Maintenance first-push admission uses approved local Git objects and requires
 the fresh PR head to match the pinned old head and differ from the candidate.
 Remote confirmation remains the publication and recovery evidence.
+Verified local Git preparation failures never enter transport. A direct review
+pin refusal before POST is recorded separately from the saved send intent and
+bound to that intent's revision and originating run.
 Uncertain maintenance writes use the owning task's native issue monitor for up
 to three readback wakes within fifteen minutes; no new queue is introduced.
 Maintenance hold questions originate in their owning task's run. Paperclip's
