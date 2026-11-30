@@ -565,6 +565,23 @@ class DirectWorkflowTest(unittest.TestCase):
         self.assertEqual(self.client.tasks[task]["status"], "done")
         self.assertEqual(len(self.github.posts), 1)
 
+    def test_targeted_poll_reads_back_saved_intent_on_closed_pr(self):
+        task = self.dispatch()
+        self.client.tasks[task]["status"] = "in_progress"
+        self.github.lose = True
+        worker = self.workflow(task, "reviewer", "worker-run")
+        self.assertEqual(worker.record_result(self.result())["status"], "submission_unknown")
+        self.client.runs["worker-run"]["status"] = "failed"
+        self.github.pr["state"] = "closed"
+        self.github.reviews.append({"id": 13, "state": "APPROVED", "body": self.github.posts[0]["body"],
+                                    "commit_id": "head", "user": {"id": 9, "login": "publisher"}})
+        self.client.tasks["tick"]["status"] = "in_progress"
+        output = self.workflow("tick", "routine", "readback").poll(target="owner/repo#7")
+        self.assertEqual(output, {"status": "complete", "tasks": [], "errors": []})
+        self.assertEqual(self.client.tasks[task]["status"], "done")
+        self.assertEqual(len(self.client.created), 1)
+        self.assertEqual(len(self.github.posts), 1)
+
     def test_unconfirmed_intent_exhausts_readback_without_a_new_worker_or_send(self):
         task = self.dispatch()
         self.client.tasks[task]["status"] = "in_progress"
@@ -913,6 +930,33 @@ class DirectMaintenanceTest(unittest.TestCase):
         self.assertEqual(self.workflow().poll()["status"], "complete")
         self.assertEqual(len(self.native.created), 1)
         self.assertEqual(self.native.tasks["step-1"]["status"], "todo")
+
+    def test_interrupted_capture_retires_only_after_creator_is_terminal(self):
+        create = self.native.create_document
+
+        def interrupt(task, key, body):
+            if key.startswith("input-"):
+                raise direct.ProtocolError("Interrupted before creating captured input")
+            return create(task, key, body)
+
+        with patch.object(self.native, "create_document", side_effect=interrupt):
+            self.assertEqual(self.workflow().poll()["status"], "partial")
+        reserved = self.native.slot()["active"]
+        self.assertEqual(reserved["phase"], "capturing")
+        self.assertEqual(self.native.created, [])
+        self.native.runs["run-tick"]["status"] = "running"
+        self.native.actor("tick-live", "routine", "run-live")
+        self.assertEqual(self.workflow().poll(active_only=True)["status"], "partial")
+        self.assertEqual(self.native.slot()["active"], reserved)
+        self.native.runs["run-tick"]["status"] = "failed"
+        self.native.actor("tick-recover", "routine", "run-recover")
+        self.assertEqual(self.workflow().poll(active_only=True)["status"], "complete")
+        self.assertIsNone(self.native.slot()["active"])
+        self.assertEqual(self.native.created, [])
+        self.native.actor("tick-fresh", "routine", "run-fresh")
+        self.assertEqual(self.workflow().poll()["status"], "complete")
+        self.assertEqual(len(self.native.created), 1)
+        self.assertNotEqual(self.native.slot()["active"]["id"], reserved["id"])
 
     def test_interrupted_activation_rechecks_pins_and_activates_backlog(self):
         update = self.native.update_issue

@@ -22,10 +22,12 @@ records and never reset an uncertain write to make a new send.
 If a poll reports that an owner needs operator recovery, inspect the original
 task and retained ledger records. For a saved review intent, use `begin` in an
 authorized owning run for readback only; do not clear the send claim or retry the
-POST. If a reviewer still asks for a result path, check that the installed helper
-and generated profile are from the same revision. Use the quoted stdin command
-returned by `begin`, even if an older saved plan mentions a file. Do not edit the
-saved plan or re-enable file edits.
+POST. Open-PR discovery does not find closed PRs: use direct review
+`poll --target owner/repo#number` from the authorized checker to reconcile a
+saved intent on a closed PR. If a reviewer still asks for a result path, check
+that the installed helper and generated profile are from the same revision.
+Use the quoted stdin command returned by `begin`, even if an older saved plan
+mentions a file. Do not edit the saved plan or re-enable file edits.
 
 For native assigned-PR reviews, `routine` only prints process-checker configuration,
 paused routine and disabled trigger requests. Use a dedicated checker identity,

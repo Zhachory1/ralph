@@ -364,6 +364,11 @@ Preparation requires the candidate commit, fixed feedback identifiers and actual
 passed-check evidence; materiality classification and review bundles are not
 required. The maintainer publishes through the checked helper. CI and ordinary
 PR review assess the updated head; only a human may merge.
+The helper checks the pinned old head in the Git push itself and requires a
+fast-forward. It refuses a checkout with an existing executable pre-push hook
+rather than bypassing it. A capture reservation with no input can be retired
+only after its verified creator run is terminal and no task or effect was
+admitted. Existing capture documents are recovered in place.
 The controller creates no reviewer dependencies and never rewrites blocker lists.
 A human hold closes writes. An answer settles the old task before fresh
 admission; it does not reopen the old write budget.

@@ -691,8 +691,23 @@ class GitWorkspace:
             if configured.returncode == 0 and configured.stdout.strip().casefold() not in (
                     "", "false", "no", "off", "0", "check"):
                 raise MaintenanceError("Implicit extra push references are forbidden")
-        self._git(workspace, "push", "--porcelain", "origin",
-                  prepared["commit"] + ":refs/heads/" + prepared["headRef"])
+        existing_hook = self._git(workspace, "rev-parse", "--git-path", "hooks/pre-push").stdout.strip()
+        if os.access(os.path.join(workspace, existing_hook), os.X_OK):
+            raise MaintenanceError("Refusing to replace an existing pre-push hook")
+        target = "refs/heads/" + prepared["headRef"]
+        # Check the advertisement for this push; receive-pack compares the same old OID when updating the ref.
+        with tempfile.TemporaryDirectory(prefix="ralph-maint-push-") as directory:
+            hook = Path(directory) / "pre-push"
+            hook.write_text(
+                '#!/bin/sh\n'
+                'IFS= read -r expected < "$0.expected" &&\n'
+                'IFS= read -r actual && [ "$actual" = "$expected" ] && ! IFS= read -r extra\n',
+                encoding="utf-8")
+            hook.with_suffix(".expected").write_text(
+                "{0} {0} {1} {2}\n".format(prepared["commit"], target, prepared["head"]), encoding="utf-8")
+            hook.chmod(0o700)
+            self._git(workspace, "-c", "core.hooksPath=" + directory, "push", "--porcelain", "origin",
+                      prepared["commit"] + ":" + target)
 
 
 class MaintenanceWorkflow:
@@ -865,7 +880,24 @@ class MaintenanceWorkflow:
         try:
             record, value, saved, run = self._read(ref["taskId"], ref["key"])
         except DocumentNotFound:
-            raise MaintenanceError("Captured input creation remains unknown; no replacement permitted") from None
+            if (job["phase"] != "capturing" or ref["revisionId"] is not None
+                    or not job["writesOpen"] or job["effects"]
+                    or any(effect.get("jobId") == job["id"] for effect in data["effects"].values())
+                    or not job["steps"] or any(step["taskId"] is not None or step["state"] != "reserved"
+                                               for step in job["steps"])):
+                raise MaintenanceError("Missing capture has admitted work; no replacement permitted") from None
+            origin = self.client.get_run(creator["runId"])
+            status = origin.get("status")
+            if status not in TERMINAL_RUN_STATUSES:
+                raise MaintenanceError("Captured input creation remains unknown; no replacement permitted") from None
+            validate_run(origin, creator["runId"], self.config["companyId"],
+                         self.config["routineAgentId"], ref["taskId"], status)
+            # The creator could have committed the input before becoming terminal.
+            try:
+                record, value, saved, run = self._read(ref["taskId"], ref["key"])
+            except DocumentNotFound:
+                job.update(stale=True, handled=[])
+                return self._close(key, doc, data)
         if (saved["createdByAgentId"] != self.config["routineAgentId"]
                 or saved["createdByRunId"] != creator["runId"] or _binding(run) != ref["taskId"]
                 or _digest("", value.get("snapshot")) != job["inputHash"]):

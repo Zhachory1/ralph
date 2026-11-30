@@ -200,12 +200,9 @@ class GitWorkspaceTest(unittest.TestCase):
         args, kwargs = pushes[0]
         self.assertEqual(args[:4], [str(self.bin / "git"), "--no-replace-objects",
                                     "-C", str(self.workspace)])
-        refspecs = (self.commit + ":refs/heads/feature", "HEAD:refs/heads/feature")
-        self.assertIn(args[4:], [
-            ["push", "origin", refspec] for refspec in refspecs
-        ] + [
-            ["push", "--porcelain", "origin", refspec] for refspec in refspecs
-        ])
+        self.assertEqual(args[4], "-c")
+        self.assertTrue(args[5].startswith("core.hooksPath="))
+        self.assertEqual(args[6:], ["push", "--porcelain", "origin", self.commit + ":refs/heads/feature"])
         self.assertFalse(any(arg.startswith(("--force", "+")) for arg in args))
         self.assertNotIn("rebase", args)
         self.assertNotIn("merge", args)
@@ -217,6 +214,36 @@ class GitWorkspaceTest(unittest.TestCase):
     def test_constructor_rejects_ambient_credentials_without_managed_authority(self):
         with self.assertRaises(maintain.MaintenanceError):
             maintain.GitWorkspace(env={"GH_TOKEN": "placeholder"})
+
+    def test_push_rejects_head_moved_to_another_candidate_ancestor(self):
+        remote = self.root / "remote.git"
+        self.git(self.workspace, "clone", "--bare", str(self.workspace), str(remote))
+        self.git(remote, "update-ref", "refs/heads/feature", self.root_commit)
+        prepared = dict(self.prepared(), head=self.root_commit)
+
+        def runner(args, **kwargs):
+            if "push" in args:
+                # Simulate a move after the final GitHub read, before Git sees the ref.
+                self.git(remote, "update-ref", "refs/heads/feature", self.head, self.root_commit)
+                args = [*args[:-2], str(remote), args[-1]]
+            return subprocess.run(args, **kwargs)
+
+        with self.assertRaises(maintain.MaintenanceError):
+            self.adapter(runner).push(str(self.workspace), prepared)
+        self.assertEqual(self.git(remote, "rev-parse", "refs/heads/feature"), self.head)
+
+    def test_push_advances_exact_pinned_head(self):
+        remote = self.root / "remote.git"
+        self.git(self.workspace, "clone", "--bare", str(self.workspace), str(remote))
+        self.git(remote, "update-ref", "refs/heads/feature", self.head)
+
+        def runner(args, **kwargs):
+            if "push" in args:
+                args = [*args[:-2], str(remote), args[-1]]
+            return subprocess.run(args, **kwargs)
+
+        self.adapter(runner).push(str(self.workspace), self.prepared())
+        self.assertEqual(self.git(remote, "rev-parse", "refs/heads/feature"), self.commit)
 
     def test_push_rejects_a_different_effective_push_repository(self):
         def runner(args, **kwargs):
@@ -236,6 +263,22 @@ class GitWorkspaceTest(unittest.TestCase):
 
         self.git(self.workspace, "config", "push.followTags", "true")
         with self.assertRaises(maintain.MaintenanceError):
+            self.adapter(runner).push(str(self.workspace), self.prepared())
+
+    def test_push_does_not_override_an_existing_pre_push_hook(self):
+        hooks = self.root / "custom-hooks"
+        hooks.mkdir()
+        hook = hooks / "pre-push"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o700)
+        self.git(self.workspace, "config", "core.hooksPath", str(hooks))
+
+        def runner(args, **kwargs):
+            if "push" in args:
+                self.fail("Push started despite the existing hook")
+            return subprocess.run(args, **kwargs)
+
+        with self.assertRaisesRegex(maintain.MaintenanceError, "existing pre-push hook"):
             self.adapter(runner).push(str(self.workspace), self.prepared())
 
 
