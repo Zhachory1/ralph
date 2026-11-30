@@ -8,6 +8,21 @@
 
 Each workflow: entry, exit, owners, and how it fails. Where the parts run is in [infrastructure.md](infrastructure.md).
 
+## Native feature delivery PR1
+
+An assigned expert advances one explicitly enrolled root. Each worker has a
+flat native task with a read-back initial plan and dependency edges. The root
+advances on child completion; `done` opens a dependency, not an evidence gate.
+PRD and Council-reviewed design decisions are Director-only confirmations of
+the exact current native revision. Changed pins require requalification.
+Council and code review each allow one correction; another adverse result
+holds. The builder owns tests and is the only PR writer. Review evidence must
+match the actual PR head and remote base, with independent native provenance.
+
+PR1 ends on hold even when the evidence is green. No merge receipt is issued,
+so launch-packet approval and verified SRE/maintenance handoff cannot be
+admitted. The protected executor and live qualification are separate work.
+
 ## Direct PR workers (prelaunch)
 
 The [local replacement](../compose/PAPERCLIP.md#direct-pr-workers-prelaunch)
