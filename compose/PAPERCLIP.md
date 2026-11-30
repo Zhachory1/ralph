@@ -455,9 +455,14 @@ account/head/body readback. A replay receipt alone does not prove publication.
 Administrative audit access is not a prerequisite for publishing.
 History reads retain the managed `get_reviews` pagination contract, error and
 page-cap handling, and pending-review conflicts.
-The obsolete `reviewHistoryUnfiltered` field is ignored for compatibility;
-new configuration does not need it. It neither changes history visibility nor
-proves that a review was sent.
+New reservations and gateway writes, including replay of saved intents, require
+`reviewHistoryUnfiltered: true` in private configuration. Set it only after
+verifying that the managed actor can read unfiltered review history, including
+its own pending and manual reviews. Missing or `false` blocks writes; non-boolean
+values are invalid. This setting does not change visibility. Exact GitHub
+readback can still reconcile without it. If the publisher, PR pin, or review
+result is no longer current, the helper returns `submitted_stale` with the
+review link, even if there is no native invocation receipt.
 
 No sandbox provider, publisher plugin or spend-limit setup is required. Design
 approval does not authorize launch. A passing fixture, tool catalog or local

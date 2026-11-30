@@ -157,11 +157,13 @@ def _feedback_items(reviews, threads, confirmed_receipt_ids):
             raise MaintenanceError("Incomplete review comments") from None
         if not isinstance(comments, list):
             raise MaintenanceError("Incomplete review comments")
-        root = comments[0].get("databaseId") if comments else None
-        for comment in comments:
+        root = None
+        for index, comment in enumerate(comments):
             if (not isinstance(comment, dict) or not _string(comment.get("id"))
                     or not isinstance(comment.get("body"), str) or not _string(comment.get("updatedAt"))):
                 raise MaintenanceError("Incomplete review comment")
+            if index == 0:
+                root = comment.get("databaseId")
             if (comment["id"] in confirmed
                     or (type(comment.get("databaseId")) is int and comment["databaseId"] in confirmed)):
                 continue
@@ -521,12 +523,22 @@ def _binding(run):
 
 
 def _pin(pr):
+    def optional_object(parent, key, path):
+        value = parent.get(key)
+        if value is None:
+            return {}
+        if not isinstance(value, dict):
+            raise MaintenanceError("Invalid pull request pin object: " + path)
+        return value
+
+    if not isinstance(pr, dict):
+        raise MaintenanceError("Invalid pull request pin object")
     result = [pr.get("number"), pr.get("state"), pr.get("body")]
-    author = pr.get("user") or {}
+    author = optional_object(pr, "user", "user")
     result.extend([author.get("id"), str(author.get("login", "")).casefold()])
     for kind in ("head", "base"):
-        value = pr.get(kind) or {}
-        repo = value.get("repo") or {}
+        value = optional_object(pr, kind, kind)
+        repo = optional_object(value, "repo", kind + ".repo")
         result.extend([value.get("sha"), value.get("ref"), repo.get("id"),
                        str(repo.get("full_name", "")).casefold()])
     return result

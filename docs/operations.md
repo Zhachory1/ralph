@@ -28,6 +28,9 @@ routine stops future intake, not accepted writes from active tasks.
 Resume publication with normal `publish` and the original native operation key.
 Paperclip deduplicates the write; the helper confirms GitHub readback using its
 native receipt, without requiring administrative audit permissions.
+If review history is not qualified, `publish` can reconcile an exact readback
+but cannot reserve or replay a write. If it returns `submitted_stale`, the
+linked review exists but does not complete the current task.
 Do not run PR tests as a reviewer or require test-command evidence to record a
 review. Authors and CI own execution; reviewers may read existing CI results.
 See [current status](../compose/PAPERCLIP.md#assigned-pr-reviews-prelaunch).

@@ -33,6 +33,8 @@ run-to-target interaction check enforces that boundary; the checker only observe
 and reconciles the question.
 Review publication reuses the native gateway's invocation receipt and stable
 operation key. It does not require a separate administrative audit integration.
+The managed actor's [review history must be qualified](../compose/PAPERCLIP.md#assigned-pr-reviews-prelaunch)
+before publication can reserve or dispatch a write.
 
 Where each part of Ralph runs, what it can touch, and how to check it is healthy. Workflows are in [workflows.md](workflows.md); day-to-day operations in [operations.md](operations.md).
 

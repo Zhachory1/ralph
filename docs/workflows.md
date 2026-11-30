@@ -30,7 +30,10 @@ See [as-built behavior and gates](../compose/PAPERCLIP.md#pr-maintenance-prelaun
 
 Discovery supplies new PR references. Saved per-PR jobs continue through direct
 PR reads if discovery fails, and one PR's read or dispatch failure does not stop
-other jobs. Durable claims and tasks survive interrupted polls and are reused.
+other jobs. If the initial snapshot metadata is malformed, the poll reports the
+affected PR without reading its reviews or checks. Malformed review comments
+also hold only the affected PR. Durable claims and tasks survive interrupted
+polls and are reused.
 `poll --active-only` advances saved active jobs without discovery or new admission.
 
 The writer diagnoses and tests in a separate checkout, merges the actual base,
@@ -71,6 +74,8 @@ Reviewers do not execute PR tests or repository scripts. CI owns PR test results
 existing CI evidence is optional review context, not a review admission gate.
 Paperclip owns write deduplication. The publisher uses its native write receipt
 and GitHub readback, not an administrative audit query, to report delivery.
+Exact readback is checked against the current publisher, PR pin and reviewer
+result revision even when the gateway acknowledgement was lost.
 The Director replaced pending/inline reviews with one submitted summary.
 Routine wiring remains paused and unqualified; see the
 [current status](../compose/PAPERCLIP.md#assigned-pr-reviews-prelaunch).

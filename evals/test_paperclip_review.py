@@ -177,7 +177,8 @@ class WorkflowTest(unittest.TestCase):
                        "expertAgentId": "expert", "reviewerAgentId": "reviewer",
                        "gatewayConnectionId": "connection", "ledgerIssueId": "ledger",
                        "assignmentLogin": "publisher", "publisherLogin": "publisher",
-                       "publisherAccountId": 9, "authors": ["author"], "repoFilter": []}
+                       "publisherAccountId": 9, "authors": ["author"], "repoFilter": [],
+                       "reviewHistoryUnfiltered": True}
         self.client = NativeFake()
 
     def workflow(self, task, agent, run):
@@ -563,8 +564,39 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(outcome["status"], "existing_review")
         self.assertIn("#pullrequestreview-31", outcome["url"])
         self.assertFalse([key for task, key in self.client.documents if key.startswith("receipt-")])
+        self.config["reviewHistoryUnfiltered"] = False
         self.assertEqual(self.workflow(expert, "expert", "restart-run").publish(), outcome)
         self.assertEqual(len([call for call in self.client.calls if call[0] == "pull_request_review_write"]), 1)
+
+    def test_lost_post_does_not_complete_stale_readback(self):
+        for drift in ("base", "result_revision"):
+            with self.subTest(drift=drift):
+                self.setUp()
+                expert = self.prepared()
+                self.client.lose_post = True
+                call = self.client.call_tool
+
+                def lose_ack_with_drift(connection, name, params, key, **kwargs):
+                    try:
+                        return call(connection, name, params, key, **kwargs)
+                    except ProtocolError:
+                        if drift == "base":
+                            self.client.base = "advanced"
+                        else:
+                            result = next(doc for (_, name), doc in self.client.documents.items()
+                                          if name == "review-result")
+                            result["latestRevisionId"] += "-advanced"
+                        raise
+
+                self.client.call_tool = lose_ack_with_drift
+                outcome = self.workflow(expert, "expert", "publish-run").publish()
+                self.assertEqual(outcome, {
+                    "status": "submitted_stale", "url": "https://github.com/o/r/pull/7#pullrequestreview-31",
+                })
+                self.assertEqual(self.workflow(expert, "expert", "restart-run").publish(), outcome)
+                self.assertFalse([key for _, key in self.client.documents if key.startswith("receipt-")])
+                self.assertEqual(len(self.client.reviews), 1)
+                self.assertEqual(sum(c[0] == "pull_request_review_write" for c in self.client.calls), 1)
 
     def test_lost_reservation_ack_can_resume_with_original_key(self):
         expert = self.prepared()
@@ -593,20 +625,37 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(self.workflow(expert, "expert", "publish-run-2").publish()["status"], "pending")
         self.assertFalse([call for call in self.client.calls if call[0] == "pull_request_review_write"])
 
-    def test_obsolete_history_flag_neither_blocks_nor_bypasses_pending(self):
-        for value in (True, False):
-            with self.subTest(value=value):
+    def test_restricted_history_cannot_reserve_or_replay(self):
+        for replay in (False, True):
+            with self.subTest(replay=replay):
                 self.setUp()
-                self.config["reviewHistoryUnfiltered"] = value
                 expert = self.prepared()
-                self.client.reviews.append({"id": 1, "state": "PENDING",
-                                            "user": {"id": 9, "login": "publisher"},
+                if replay:
+                    self.client.lose_reservation = True
+                    self.assertEqual(self.workflow(expert, "expert", "first-run").publish()["status"],
+                                     "submission_unknown")
+                    self.config["reviewHistoryUnfiltered"] = False
+                else:
+                    del self.config["reviewHistoryUnfiltered"]
+                self.client.reviews.append({"id": 1, "state": "PENDING", "user": {"id": 9, "login": "publisher"},
                                             "commit_id": "h", "body": "pending"})
-                self.assertEqual(self.workflow(expert, "expert", "first-run").publish()["status"], "conflict")
-                self.assertEqual(self.client.invocations, [])
-                self.client.reviews.clear()
-                self.assertEqual(self.workflow(expert, "expert", "second-run").publish()["status"], "submitted")
-                self.assertEqual(len(self.client.invocations), 1)
+                call = self.client.call_tool
+
+                def restricted_history(connection, name, params, key, **kwargs):
+                    invocation, value = call(connection, name, params, key, **kwargs)
+                    if name == "pull_request_read" and params["method"] == "get_reviews":
+                        value = [review for review in value if review["state"] != "PENDING"]
+                    return invocation, value
+
+                self.client.call_tool = restricted_history
+                original = {key: doc.copy() for (_, key), doc in self.client.documents.items()
+                            if key.startswith("send-")}
+                self.assertEqual(len(original), int(replay))
+                with self.assertRaisesRegex(ReviewError, "Unfiltered review history is not qualified"):
+                    self.workflow(expert, "expert", "publish-run").publish()
+                self.assertFalse(any(c[0] == "pull_request_review_write" for c in self.client.calls))
+                self.assertEqual({key: doc for (_, key), doc in self.client.documents.items()
+                                  if key.startswith("send-")}, original)
 
     def test_manual_review_and_publisher_pending_stop_before_reservation(self):
         expert = self.prepared()
@@ -1301,10 +1350,14 @@ class ReviewTest(unittest.TestCase):
         self.assertIn("src/a.py:4", body)
         self.assertNotIn("python -m unittest", body)
 
-    def test_obsolete_review_history_flag_is_ignored(self):
-        for value in (True, False, "obsolete"):
-            with self.subTest(value=value):
-                validate_config(dict(json.loads(EXAMPLE.read_text()), reviewHistoryUnfiltered=value))
+    def test_review_history_qualification_must_be_boolean(self):
+        example = json.loads(EXAMPLE.read_text())
+        validate_config(example)
+        for value in (True, False):
+            validate_config(dict(example, reviewHistoryUnfiltered=value))
+        for value in ("true", 1, None):
+            with self.subTest(value=value), self.assertRaises(ReviewError):
+                validate_config(dict(example, reviewHistoryUnfiltered=value))
 
     def test_search_pagination_refuses_incomplete_results(self):
         from bootstrap.paperclip_review import search_pages
