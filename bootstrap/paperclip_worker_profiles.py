@@ -6,7 +6,7 @@ import os
 import re
 import sys
 
-REVIEW_RESULT = ".ralph/direct-review-result.json"
+REVIEW_JSON_DELIMITER = "RALPH_REVIEW_JSON"
 
 
 def reviewer_profile(python_path, helper_path, config_path):
@@ -14,21 +14,21 @@ def reviewer_profile(python_path, helper_path, config_path):
     if any(not isinstance(path, str) or not re.fullmatch(r"/[A-Za-z0-9_./-]+", path)
            or os.path.normpath(path) != path for path in paths):
         raise ValueError("Profile commands require fixed absolute paths")
-    commands = [
-        "{} {} {} --review-config {}".format(python_path, helper_path, action, config_path)
-        for action in ("begin", "record-result")
-    ]
+    begin = "{} {} begin --review-config {}".format(*paths)
+    record = "{} {} record-result --review-config {}".format(*paths)
+    # OpenCode matches the full heredoc; vary only the literal stdin body.
+    record += " <<'{0}'\n*\n{0}".format(REVIEW_JSON_DELIMITER)
     permissions = [
         {"action": "subagent", "resource": "*", "effect": "deny"},
         {"action": "edit", "resource": "*", "effect": "deny"},
-        {"action": "edit", "resource": REVIEW_RESULT, "effect": "allow"},
         {"action": "external_directory", "resource": "*", "effect": "deny"},
         {"action": "shell", "resource": "*", "effect": "deny"},
     ]
-    permissions.extend({"action": "shell", "resource": command, "effect": "allow"} for command in commands)
+    permissions.extend({"action": "shell", "resource": command, "effect": "allow"} for command in (begin, record))
     frontmatter = {"description": "Review pinned pull requests using the trusted helper",
                    "mode": "primary", "permissions": permissions}
-    system = ("Review the assigned pull request. Use the provided helper commands and fixed result file. "
+    system = ("Review the assigned pull request. Use the helper commands from the task and submit JSON "
+              "through the quoted heredoc returned by begin; do not write any files. "
                "Do not run PR tests, launch other agents, or publish directly.")
     return "---\n" + json.dumps(frontmatter, indent=2) + "\n---\n" + system + "\n"
 

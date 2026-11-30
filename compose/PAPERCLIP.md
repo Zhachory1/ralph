@@ -315,17 +315,22 @@ respectively, in an agent directory discovered by the running OpenCode service
 for the native workspace, such as a project `.opencode/agents/` directory.
 Verify both IDs in that workspace's agent catalog before dispatch; a CLI-only
 `XDG_CONFIG_HOME` change does not change an already-running shared service's
-global configuration. Install only during approved setup. Reviewer tasks request
-native isolated workspaces. The helper requires the active workspace to belong
-to both the issue and the current run. The profile allows only the fixed helper
-commands and `.ralph/direct-review-result.json` and denies access to external
-directories. Maintainers retain their existing writer shell authority for
+global configuration. Install the matching helper and reviewer profile only
+during approved setup. Reviewers need no isolated workspace. The profile denies
+all file edits and access to external directories. It allows only the fixed
+`begin` command and `record-result` with a quoted stdin heredoc; only the JSON
+body varies. Maintainers retain their existing writer shell authority for
 tests; the profile is not a shell sandbox. Repository protection and managed
 GitHub authorization remain prerequisites for human-controlled merges.
 
 Only native owning runs may invoke operational commands. Reviewers run `begin`
-and `record-result` with `--review-config <private-config>`; `begin` supplies the
-pins and fixed result path. Reviews use the result schema described below.
+with `--review-config <private-config>` to get the pins, `recordCommand`, and
+`recordDelimiter`. Run the returned command followed by one JSON object and
+the delimiter on its own line. Keep the opening delimiter quoted so the shell
+does not expand the JSON; do not use a file, pipe, or arbitrary shell command.
+Use `reviewedHead`, `reviewedBase`, `verdict`, `coverage`, and `findings` from
+the result schema below. For an older saved plan that mentions a result file,
+follow `begin` instead; existing plans and send intents are not rewritten.
 Before activation and before a new send, the controller checks current PR pins,
 assignment and repository identity. A terminal keyed task is never reopened.
 An inactive, unsent attempt may be cancelled before admitting a changed revision,

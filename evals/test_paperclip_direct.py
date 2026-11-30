@@ -1,8 +1,9 @@
 """Exercise direct review admission without native or GitHub writes."""
 
+import json
 import unittest
 from copy import deepcopy
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -177,12 +178,12 @@ class DirectWorkflowTest(unittest.TestCase):
         self.client = DirectNativeFake()
         self.github = DirectGitHub()
 
-    def workflow(self, task, agent, run):
+    def workflow(self, task, agent, run, config_path="/private/review.json"):
         self.client.actor(task, agent, run)
-        return direct.DirectReview(self.client, self.github, self.config, "/private/review.json")
+        return direct.DirectReview(self.client, self.github, self.config, config_path)
 
-    def dispatch(self):
-        output = self.workflow("tick", "routine", "tick-run").poll()
+    def dispatch(self, config_path="/private/review.json"):
+        output = self.workflow("tick", "routine", "tick-run", config_path).poll()
         self.assertEqual(output["status"], "complete")
         return output["tasks"][0]
 
@@ -207,20 +208,38 @@ class DirectWorkflowTest(unittest.TestCase):
                               "dangerouslySkipPermissions": False}})
         self.assertEqual(self.client.tasks[task]["assigneeAdapterOverrides"],
                          self.client.created[0]["assigneeAdapterOverrides"])
-        self.assertEqual(self.client.created[0]["executionWorkspaceSettings"], {"mode": "isolated_workspace"})
+        self.assertNotIn("executionWorkspaceSettings", self.client.created[0])
 
-    def test_result_path_requires_native_workspace_owned_by_task(self):
-        task = self.dispatch()
-        worker = self.workflow(task, "reviewer", "worker-run")
-        workspace = {"mode": "isolated_workspace", "sourceIssueId": task, "status": "active",
-                     "id": "isolated", "cwd": str(Path.cwd())}
-        self.client.runs["worker-run"]["contextSnapshot"] = {"executionWorkspaceId": "isolated"}
-        self.client.issue_workspace = lambda _: workspace
-        with patch.object(Path, "mkdir"):
-            self.assertEqual(worker.begin()["resultPath"], str(Path.cwd() / ".ralph/direct-review-result.json"))
-        for fields in ({"mode": "shared_workspace"}, {"sourceIssueId": "another-review"}):
-            with self.subTest(fields=fields), patch.dict(workspace, fields), self.assertRaises(direct.DirectError):
-                worker.begin()
+    def test_begin_and_cli_submission_need_no_workspace_or_result_file(self):
+        result = dict(self.result(), coverage="Diff includes literal $HOME, `text`, and quotes.")
+        with TemporaryDirectory() as folder:
+            config_path = Path(folder) / "review.json"
+            config_path.write_text(json.dumps(self.config), encoding="utf-8")
+            task = self.dispatch(str(config_path))
+            self.client.tasks[task]["status"] = "in_progress"
+            worker = self.workflow(task, "reviewer", "worker-run", str(config_path))
+            self.client.issue_workspace = lambda _: self.fail("review must not consult workspace state")
+            ready = worker.begin()
+            self.assertEqual(ready["status"], "ready")
+            self.assertNotIn("resultPath", ready)
+            self.assertIn("<<'RALPH_REVIEW_JSON'", ready["recordCommand"])
+            self.assertIn(ready["recordCommand"], self.client.created[0]["description"])
+            args = ["record-result", "--review-config", str(config_path)]
+            with patch.object(direct, "PaperclipClient", return_value=self.client), \
+                    patch.object(direct.maintain, "GitHubCLI", return_value=self.github), \
+                    patch.dict(direct.os.environ, {"PAPERCLIP_API_URL": "local", "PAPERCLIP_API_KEY": "fixture",
+                                                   "PAPERCLIP_RUN_ID": "worker-run"}):
+                for invalid in ("", "[]", '{"verdict":"APPROVE","verdict":"COMMENT"}',
+                                '{"x":NaN}', '{"x":1e999}', "{}{}", " " * 65537):
+                    with self.subTest(invalid=invalid[:80]), redirect_stderr(StringIO()), \
+                            patch.object(direct.sys, "stdin", StringIO(invalid)):
+                        self.assertEqual(direct.main(args), 2)
+                        self.assertNotIn((task, "direct-result"), self.client.documents)
+                        self.assertEqual(self.github.posts, [])
+                with patch.object(direct.sys, "stdin", StringIO(json.dumps(result))), redirect_stdout(StringIO()):
+                    self.assertEqual(direct.main(args), 0)
+        self.assertEqual(json.loads(self.client.documents[task, "direct-result"]["body"]), result)
+        self.assertEqual(len(self.github.posts), 1)
 
     def test_tampered_profile_override_prevents_worker_execution(self):
         task = self.dispatch()
@@ -269,6 +288,27 @@ class DirectWorkflowTest(unittest.TestCase):
         self.assertEqual(worker.record_result(self.result())["status"], "submitted")
         self.assertEqual(len(self.github.posts), 1)
         self.assertEqual(self.client.tasks[task]["status"], "done")
+
+    def test_saved_file_based_plan_and_unknown_intent_keep_original_revisions(self):
+        controller = self.workflow("tick", "routine", "tick-run")
+        make_plan = controller._plan
+        with patch.object(controller, "_plan", side_effect=lambda candidate, **_: make_plan(candidate, legacy=True)):
+            task = controller.poll()["tasks"][0]
+        self.client.tasks[task]["status"] = "in_progress"
+        worker = self.workflow(task, "reviewer", "worker-run")
+        self.assertNotIn("resultPath", worker.begin())
+        self.github.lose = True
+        self.assertEqual(worker.record_result(self.result())["status"], "submission_unknown")
+        saved = {key: deepcopy(self.client.documents[task, key])
+                 for key in ("plan", "direct-result", "direct-intent")}
+        self.assertIn("Write JSON to the returned result path", saved["plan"]["body"])
+        self.assertEqual(worker.begin()["status"], "submission_unknown")
+        posted = self.github.posts[0]
+        self.github.reviews.append({"id": 12, "state": "APPROVED", "body": posted["body"],
+                                    "commit_id": "head", "user": {"id": 9, "login": "publisher"}})
+        self.assertEqual(worker.begin(), {"status": "submitted", "reviewId": 12})
+        self.assertEqual(len(self.github.posts), 1)
+        self.assertEqual({key: self.client.documents[task, key] for key in saved}, saved)
 
     def test_unknown_create_replays_stable_native_key_without_duplicate(self):
         original = self.client.create_issue
@@ -608,7 +648,7 @@ class DirectMaintenanceTest(unittest.TestCase):
 
     def test_offline_routine_cli_renders_maintenance_without_native_client(self):
         with TemporaryDirectory() as folder:
-            path = direct.Path(folder) / "maintenance.json"
+            path = Path(folder) / "maintenance.json"
             path.write_text(direct.json.dumps(self.native.config))
             with patch.object(direct, "PaperclipClient", side_effect=AssertionError("unexpected native access")):
                 with redirect_stdout(StringIO()) as output:

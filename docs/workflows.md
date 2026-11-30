@@ -20,6 +20,8 @@ repair, re-review and no-loop polling passed on unmerged
 [#351](https://github.com/Zhachory1/ralph/pull/351). Production routines remain
 paused pending launch approval. Retain the older helpers below for saved records;
 their fresh-admission CLI paths are retired.
+Direct reviewers submit JSON to the trusted helper without writing a workspace
+file. The owning run and pinned review result are still verified before publication.
 
 Inactive reviewers and maintainers can resume on the same task within a bounded
 budget. Once a review intent exists, recovery can only read back the exact

@@ -4,7 +4,6 @@ import hashlib
 import json
 import argparse
 import os
-from pathlib import Path
 import re
 import shlex
 import sys
@@ -13,15 +12,16 @@ try:
     from bootstrap import paperclip_maintain as maintain
     from bootstrap import paperclip_review as review
     from bootstrap.paperclip_client import DocumentNotFound, PaperclipClient, ProtocolError
-    from bootstrap.paperclip_worker_profiles import REVIEW_RESULT
+    from bootstrap.paperclip_worker_profiles import REVIEW_JSON_DELIMITER
 except ModuleNotFoundError:
     import paperclip_maintain as maintain
     import paperclip_review as review
     from paperclip_client import DocumentNotFound, PaperclipClient, ProtocolError
-    from paperclip_worker_profiles import REVIEW_RESULT
+    from paperclip_worker_profiles import REVIEW_JSON_DELIMITER
 
 RECOVERY_ATTEMPTS = 2
 BLOCKING_SECTION = "\n\n## Blocking findings\n"
+MAX_REVIEW_JSON_CHARS = 64 * 1024
 
 
 class DirectError(ValueError):
@@ -86,6 +86,23 @@ def review_candidate(github, config, repo, number, active_task=None):
 
 def _encoded(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+def _review_json(stream):
+    def reject_number(_):
+        raise DirectError("Review JSON only accepts integer numbers")
+
+    text = stream.read(MAX_REVIEW_JSON_CHARS + 1)
+    if len(text) > MAX_REVIEW_JSON_CHARS:
+        raise DirectError("Review JSON exceeds the input limit")
+    try:
+        result = json.loads(text, object_pairs_hook=maintain.unique_object,
+                            parse_constant=reject_number, parse_float=reject_number)
+    except RecursionError:
+        raise DirectError("Review JSON is nested too deeply") from None
+    if not isinstance(result, dict):
+        raise DirectError("Review JSON must be an object")
+    return result
 
 
 def _slot(company, pr):
@@ -239,17 +256,26 @@ class DirectReview:
             raise DirectError("Reviewer cannot be controller")
         return agent
 
-    def _plan(self, candidate):
-        command = shlex.join([sys.executable, os.path.abspath(__file__), "begin", "--review-config", self.config_path])
-        record = shlex.join([sys.executable, os.path.abspath(__file__), "record-result",
-                             "--review-config", self.config_path])
+    def _review_command(self, action):
+        return shlex.join([sys.executable, os.path.abspath(__file__), action, "--review-config", self.config_path])
+
+    def _record_command(self):
+        return self._review_command("record-result") + " <<'{}'".format(REVIEW_JSON_DELIMITER)
+
+    def _plan(self, candidate, *, legacy=False):
+        instructions = "Run `{}`. Review pinned code without running PR tests. ".format(
+            self._review_command("begin"))
+        schema = ("verdict APPROVE or COMMENT, coverage, reviewedHead, reviewedBase, "
+                  "and findings (each has classification blocking or non-blocking, path, line, evidence, correction)")
+        if legacy:
+            instructions += "Write JSON to the returned result path with {}, then run `{}`.".format(
+                schema, self._review_command("record-result"))
+        else:
+            instructions += ("Submit one JSON object with {} by running:\n\n```sh\n{}\n"
+                             "<JSON object>\n{}\n```\nKeep the delimiter quoted as shown; do not edit files.").format(
+                                 schema, self._record_command(), REVIEW_JSON_DELIMITER)
         return {"kind": "direct-review", **candidate, "reviewerAgentId": self._route(candidate["pr"]["repo"]),
-                "controllerId": self.config["routineAgentId"],
-                "instructions": "Run `{}`. Review pinned code without running PR tests. "
-                                "Write JSON to the returned result path with verdict APPROVE or COMMENT, "
-                                "coverage, reviewedHead, reviewedBase, and findings (each has classification "
-                                "blocking or non-blocking, path, line, evidence, correction), then run `{}`.".format(
-                                    command, record)}
+                "controllerId": self.config["routineAgentId"], "instructions": instructions}
 
     def _task_plan(self, task, plan):
         if (not isinstance(task, dict) or not isinstance(task.get("id"), str) or not task["id"]
@@ -262,7 +288,8 @@ class DirectReview:
                 or task.get("assigneeUserId") is not None):
             raise DirectError("Reviewer task identity mismatch")
         _, saved, _ = self._document(task["id"], "plan", self.config["routineAgentId"])
-        if saved != plan or plan != self._plan({"jobKey": plan["jobKey"], "pr": plan["pr"]}):
+        candidate = {"jobKey": plan["jobKey"], "pr": plan["pr"]}
+        if saved != plan or plan not in (self._plan(candidate), self._plan(candidate, legacy=True)):
             raise DirectError("Reviewer plan mismatch")
 
     def _dispatch(self, repo, number):
@@ -399,7 +426,6 @@ class DirectReview:
             "status": "backlog", "title": "Review {}#{}".format(pr["repo"], pr["number"]),
             "description": plan["instructions"], "initialPlan": _encoded(plan), "idempotencyKey": plan["jobKey"],
             "assigneeAdapterOverrides": _profile("ralph-direct-reviewer"),
-            "executionWorkspaceSettings": {"mode": "isolated_workspace"},
         })
         self._task_plan(task, plan)
         index["taskId"] = task["id"]
@@ -461,7 +487,6 @@ class DirectReview:
         if self._has_intent({"id": task}):
             return self._settle_review(task, plan, self._saved_payload(task, plan))
         self._fresh(plan)
-        path = self._result_path()
         try:
             _, result, binding = self._document(task, "direct-result", plan["reviewerAgentId"])
         except DocumentNotFound:
@@ -470,23 +495,8 @@ class DirectReview:
             if binding != task:
                 raise DirectError("Result provenance mismatch")
             return self.record_result(result)
-        return {"status": "ready", "pr": plan["pr"], "resultPath": str(path)}
-
-    def _result_path(self):
-        task = self.context["taskId"]
-        workspace = self.client.issue_workspace(task)
-        run = self.client.get_run(self.context["runId"])
-        workspace_id = (run.get("contextSnapshot") or {}).get("executionWorkspaceId")
-        cwd = Path.cwd().resolve()
-        if (not workspace_id or workspace.get("id") != workspace_id or workspace.get("sourceIssueId") != task
-                or workspace.get("mode") != "isolated_workspace" or workspace.get("status") != "active"
-                or not workspace.get("cwd") or Path(workspace["cwd"]).resolve() != cwd):
-            raise DirectError("Reviewer requires its own native isolated workspace")
-        path = cwd / REVIEW_RESULT
-        if path.resolve() != path:
-            raise DirectError("Result path must not follow a symlink")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        return path
+        return {"status": "ready", "pr": plan["pr"], "recordCommand": self._record_command(),
+                "recordDelimiter": REVIEW_JSON_DELIMITER}
 
     def _receipt(self, plan, payload):
         review.validate_publisher_identity(self.github.identity(), self.config["publisherAccountId"],
@@ -981,11 +991,7 @@ def main(argv=None):
             elif args.command == "begin":
                 output = workflow.begin()
             else:
-                workflow._worker_plan()
-                path = workflow._result_path()
-                with path.open(encoding="utf-8") as source:
-                    result = json.load(source, object_pairs_hook=maintain.unique_object)
-                output = workflow.record_result(result)
+                output = workflow.record_result(_review_json(sys.stdin))
         else:
             workflow = DirectMaintenance(client, maintain.GitHubCLI(), config, config_path)
             if args.command == "poll":

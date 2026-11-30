@@ -10,7 +10,7 @@ from bootstrap.paperclip_worker_profiles import maintainer_profile, reviewer_pro
 
 
 class ReviewerProfileTest(unittest.TestCase):
-    def test_profile_denies_shell_and_subagents_except_fixed_helper_calls(self):
+    def test_profile_denies_all_edits_and_only_allows_fixed_helper_calls(self):
         text = reviewer_profile("/usr/bin/python3", "/ralph/bootstrap/paperclip_direct.py", "/private/review.json")
         frontmatter, system = text.split("---\n", 2)[1:]
         config = json.loads(frontmatter)
@@ -19,16 +19,16 @@ class ReviewerProfileTest(unittest.TestCase):
         rules = config["permissions"]
         self.assertIn({"action": "subagent", "resource": "*", "effect": "deny"}, rules)
         self.assertIn({"action": "edit", "resource": "*", "effect": "deny"}, rules)
-        self.assertEqual([rule["resource"] for rule in rules if rule["action"] == "edit"
-                          and rule["effect"] == "allow"], [".ralph/direct-review-result.json"])
+        self.assertEqual([rule for rule in rules if rule["action"] == "edit"],
+                         [{"action": "edit", "resource": "*", "effect": "deny"}])
         self.assertIn({"action": "external_directory", "resource": "*", "effect": "deny"}, rules)
         self.assertIn({"action": "shell", "resource": "*", "effect": "deny"}, rules)
         allowed = [rule["resource"] for rule in rules if rule["action"] == "shell" and rule["effect"] == "allow"]
         self.assertEqual(allowed, [
             "/usr/bin/python3 /ralph/bootstrap/paperclip_direct.py begin --review-config /private/review.json",
-            "/usr/bin/python3 /ralph/bootstrap/paperclip_direct.py record-result --review-config /private/review.json",
+            "/usr/bin/python3 /ralph/bootstrap/paperclip_direct.py record-result --review-config /private/review.json"
+            " <<'RALPH_REVIEW_JSON'\n*\nRALPH_REVIEW_JSON",
         ])
-        self.assertTrue(all("*" not in command and "?" not in command for command in allowed))
 
     def test_untrusted_command_path_is_rejected(self):
         for path in ("/private/review*.json", "/private/x;echo", "relative", "/private/../other"):
