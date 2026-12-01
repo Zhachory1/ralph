@@ -1,0 +1,23 @@
+{
+  "companyId": "<company-uuid>",
+  "projectId": "<dedicated-project-uuid>",
+  "featureIssueId": "<approved-feature-root-uuid>",
+  "goalRevisionId": "<enrolled-goal-revision-uuid>",
+  "directorUserId": "<director-user-id>",
+  "repository": "example/project",
+  "baseRef": "main",
+  "headRef": "example-feature",
+  "paths": ["src/", "tests/", "docs/product.md"],
+  "roles": {
+    "expert": "<expert-agent-id>",
+    "research": "<researcher-agent-id>",
+    "prd": "<prd-author-agent-id>",
+    "design": "<design-author-agent-id>",
+    "council": "<council-agent-id>",
+    "plan": "<planner-agent-id>",
+    "build": "<builder-agent-id>",
+    "review": "<reviewer-agent-id>"
+  },
+  "builderAccountId": 0,
+  "reviewerAccountId": 0
+}

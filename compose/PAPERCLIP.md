@@ -37,6 +37,23 @@ explicit human instruction; a review approval, green checks, or an agent request
 is not that instruction. PRD, design, and launch human approval gates are separate.
 The actual review workflow is outside this platform slice.
 
+## Native feature delivery (merge disabled)
+
+`bootstrap.paperclip_feature` maps one enrolled root to flat Paperclip tasks:
+research → PRD → Director → design/Council → Director → plan → build/test
+→ independent review → merge-readiness hold. This does not install any
+profile, routine, workspace mode or credential. The example is deliberately
+invalid until an operator supplies separately authorized private configuration.
+See [operations](../docs/operations.md#native-feature-delivery-pr1) for the
+owning-run procedure and [workflows](../docs/workflows.md#native-feature-delivery-pr1)
+for admission and recovery rules.
+
+The templates adapt the
+[autopraxis contracts at `a251eb8`](https://github.com/Zhachory1/autopraxis/tree/a251eb8e5f0f76c4db6b079cfcbff49b07bf03c5):
+`plan-to-launch`, `council`, `pr-review`, and the evidence handoff from
+`debug-investigation`. Ralph adds native task and role binding, not a copy
+of those workflows.
+
 ## Prerequisites
 
 - Docker Compose, Node `26.13.0`, and a private tailnet with MagicDNS and HTTPS

@@ -4,6 +4,38 @@
 > the current platform setup and recovery. The procedures below describe the
 > previous implementation.
 
+## Native feature delivery PR1
+
+Local implementation only; do not point live routines at it. After separate
+setup authorization, use one enrolled root and a private copy of
+[`feature-delivery.example.json`](../compose/feature-delivery.example.json).
+Verify the Director can view the root, each role can read its pinned evidence,
+and each actor is restricted to its own task and repository permissions.
+Pin the enrolled root's `goal` document revision in the private configuration.
+
+- The owning expert invokes `python3 -m bootstrap.paperclip_feature advance
+  --config <private-config>` on the root or on native child, approval or
+  `issue_monitor_due` wakes.
+  `waiting_for_child` leaves the root for the Paperclip child-completion wake;
+  `waiting_for_result` means the child is done but its verified producer is
+  still running. Leave the root `in_progress` and yield to the saved native
+  monitor. It rechecks at one-minute intervals, at most three times per root
+  and within fifteen minutes of scheduling the wait. A held or exhausted
+  recheck needs operator review; do not reset the count or replace a monitor.
+  `in_review` means the adapter saved and bound the exact confirmation.
+- The assigned worker invokes the same module with `begin` before work, and
+  `record` with the result JSON on stdin before completing its own task. Read
+  document inputs by exact revision. The root must remain `in_progress` under
+  the configured expert, but does not need an active expert checkout while the
+  child runs. A cancelled dependency, held root or stale pin is a hold, not
+  permission to rewrite plans, edges, or human decisions. Do not retry a refused
+  transition with a different actor.
+- Recover an ambiguous create by replaying the same root invocation and key.
+  On `hold`, preserve all evidence and record the owning native blocker; do
+  not promote a replacement writer. The adapter starts no external polling
+  chain and does not change existing monitor bounds. No command can merge or
+  launch; approval alone does not replace a verified merge receipt.
+
 The [direct PR workers](../compose/PAPERCLIP.md#direct-pr-workers-prelaunch)
 passed controlled native qualification, not a production cutover. Their renderers are
 offline-only; install profiles and change native routing only with setup
