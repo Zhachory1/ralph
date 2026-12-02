@@ -3,6 +3,11 @@
 The importer configures native Multica records after owner sign-in.
 It creates no task instances, recurring jobs, or external connections.
 
+The [ordered verification plan](plans/2026-12-02-multica-workflow-verification.md)
+covers proposed PR review/maintenance schedules, existing feature routing,
+functional feature/rework checks, and correspondence. Verify current feature
+handlers before changing them; writing the plan activates no work.
+
 ## Feature delivery
 
 Use one issue through `PRD -> Design Plan -> Implement -> Review -> Maintain`.
