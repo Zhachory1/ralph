@@ -1,29 +1,45 @@
 # Working in this repository
 
-Ralph is layer 2 of a three-layer system: runtime-agnostic workflows upstream in [autopraxis](https://github.com/Zhachory1/autopraxis), the Hermes machinery here, and a private overlay downstream. Read the [README](README.md) before changing anything; the layer boundary decides where most changes belong.
+Ralph preserves portable agent guidance and prepares native Multica workflows.
+Runtime-agnostic workflow sources remain upstream in
+[autopraxis](https://github.com/Zhachory1/autopraxis); private configuration belongs
+in the owner's private overlay. Read the [README](README.md) before changing anything.
 
 ## What belongs here, and what doesn't
 
-This repository ships **machinery**, not content.
+This branch prepares a **native-Multica migration** and preserves reusable agent
+content. It no longer ships the Paperclip setup. Read
+`docs/paperclip-to-multica-migration.md` and `agents/README.md` for current scope.
+No runtime has been installed or qualified by these branch changes.
 
 | Belongs here | Belongs elsewhere |
 | --- | --- |
-| Gate and council adapters, dispatcher glue | A workflow's prose and procedures (layer 1) |
-| `bootstrap`, `extend`, `retire`, `doctor` | A user's skills, `SOUL.md` files, invariant values (their config repo) |
-| Kill-switch scripts, the eval harness | Employer-specific doc standards, internal MCP servers (layer 3) |
-| Card and profile templates | Anything naming a private company system |
+| Portable prompts, skills, principles, and stage briefs | Secrets, private preferences, and live environment/configuration |
+| Asset inventories and offline checks | Employer-specific doc standards and internal MCP endpoints |
+| Native-Multica setup and workflow guidance | A new custom dispatcher or Paperclip compatibility service |
+| Clearly labeled historical source material | Anything naming a private company system |
 
-The default profiles and templates shipped here are starting points. Users copy and edit them, and their edits are never overwritten by an upgrade. Write them to be forked, not to be depended on.
+The retained `profiles/`, `skills/`, and `agents/reference/` trees are source
+material, not installed runtime configuration. Do not execute archived heartbeat,
+checkout, default-branch write, publishing, or memory-storage instructions.
+Apply current repository/user permissions when adapting them. Register target
+stage briefs and skills only after explicit setup authorization.
 
 ## Shared principles
 
-Read [profiles/PRINCIPLES.md](profiles/PRINCIPLES.md) before working in this repository. Ground the current system, reuse what exists, apply MVP/Occam/80-20 to scope, respect the Law of Demeter and profile boundaries, check system-wide effects, and carry work through review and maintenance. Then follow [profiles/STANDARDS.md](profiles/STANDARDS.md) for code, tests, ownership, and documentation. `bootstrap/install` puts both sources before every profile's role instructions; do not maintain separate copies here. Principles never override the narrower permissions and human approval rules below.
+Use [agents/PRINCIPLES.md](agents/PRINCIPLES.md) as the active portable principles
+and engineering guidance. It identifies what carries forward from the original
+[principles](profiles/PRINCIPLES.md) and [standards](profiles/STANDARDS.md).
+Those originals remain historical source, including their retired installer,
+board, storage, and default-branch-write assumptions; do not execute those
+procedures. No installer injects them in this branch. Current repository/user
+permissions and approval requirements take precedence over reference text.
 
 ## Hard rules
 
 - **Nothing private, internal, or employer-specific in this repository.** No internal hostnames, service names, document-standard names, MCP endpoints, ticket IDs, or incident-process detail. This repository is public. Layer 3 exists precisely so that material has somewhere else to live.
 - **No secrets, tokens, or credentials**, including in examples, tests, and fixtures. Examples use obvious placeholders.
-- **Invariants are enforced in permissions, not prose.** A safety property that exists only as text in a `SKILL.md` is not enforced, because Hermes can rewrite skill text. If you add a safety rule, add the token scope, blocked command, or branch protection that backs it, and say in the same change which mechanism enforces it.
+- **Invariants are enforced in permissions, not prose.** A `SKILL.md`, reference prompt, or workflow label does not enforce a safety property. Qualify the actual token scope, runtime permission, provider limit, or repository protection before claiming enforcement.
 - **Agents may comment, review, and approve agent-authored work, but may not merge without explicit human instruction.** An approving review, green checks, or an agent request is not merge authorization. PRD, design, and launch human approval gates remain separate.
 - **Pin image versions.** Never `latest`, anywhere.
 
@@ -38,7 +54,10 @@ Read [profiles/PRINCIPLES.md](profiles/PRINCIPLES.md) before working in this rep
 
 ## Changes to behavior need a failing test first
 
-Orchestration is code and is tested like code. The eval harness uses stub profiles returning canned outputs, so tests assert behavior rather than prose: that a gate card blocks and resumes, that a review loop escalates at its cap, that an approved design doc with N planned PRs produces N chains with the right stacking parents, that the notifier posts exactly once per blocked card.
+Run `python3 -m unittest discover -s evals -p 'test_*.py'` for offline asset and
+removal checks. Those tests do not qualify Multica behavior. Runtime changes need
+the real feature/rework, PR repair, pause, spend, and provider journeys described
+in the migration report.
 
 Never weaken or skip a test to make code pass. If a test looks wrong, say so rather than working around it.
 
@@ -53,4 +72,4 @@ The README's open-questions list exists because Hermes moves quickly and several
 - Out-of-scope problems you notice go under **Other observations**, one line each. Report them; don't fix them.
 - If you can't finish without broader changes, stop and say what's needed and why. Don't proceed on an assumption you can't defend.
 
-Before changing infrastructure or a workflow, read [docs/infrastructure.md](docs/infrastructure.md), [docs/workflows.md](docs/workflows.md) and [docs/operations.md](docs/operations.md), and update them in the same pull request when behavior changes.
+Before changing infrastructure or a workflow, read [docs/infrastructure.md](docs/infrastructure.md), [docs/workflows.md](docs/workflows.md) and [docs/operations.md](docs/operations.md), and update them in the same pull request when behavior changes. Keep the live Paperclip installation paused and untouched unless the user explicitly requests otherwise.

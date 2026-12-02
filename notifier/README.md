@@ -1,5 +1,9 @@
 # Notifier
 
+> **Historical Hermes reference only.** The notifier implementation is not present
+> on this branch. Commands below are not supported setup instructions.
+> See [Multica preparation](../compose/MULTICA.md) for the current target.
+
 Polls a Kanban board for gates waiting on a human and posts each one once to a Google Chat space.
 
 ## Why it looks like this

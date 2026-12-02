@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "agents": [
+    {"slug": "ceo", "name": "CEO", "kind": "llm", "model": "openai/gpt-6.2-sol", "variant": "high"},
+    {"slug": "cto", "name": "Chief Technology Officer", "kind": "llm", "model": "openai/gpt-6.2-sol", "variant": null},
+    {"slug": "software-engineer", "name": "Software Engineer", "kind": "llm", "model": "openai/gpt-6.2-sol", "variant": null},
+    {"slug": "code-reviewer", "name": "Code Reviewer", "kind": "llm", "model": "openai/gpt-6.2-sol", "variant": null},
+    {"slug": "technical-writer", "name": "Technical Writer", "kind": "llm", "model": "openai/gpt-6-luna", "variant": "low"},
+    {"slug": "product-owner", "name": "Product Owner", "kind": "llm", "model": "openai/gpt-6.1-terra", "variant": "medium"},
+    {"slug": "qa-engineer", "name": "QA Engineer", "kind": "llm", "model": "openai/gpt-6-luna", "variant": "low"},
+    {"slug": "devops-engineer", "name": "DevOps Engineer", "kind": "llm", "model": "openai/gpt-6.1-terra", "variant": "medium"},
+    {"slug": "security-engineer", "name": "Security Engineer", "kind": "llm", "model": "openai/gpt-6.2-sol", "variant": "high"},
+    {"slug": "designer", "name": "UI & Brand Designer", "kind": "llm", "model": "openai/gpt-6.1-terra", "variant": "medium"},
+    {"slug": "cmo", "name": "Chief Marketing Officer", "kind": "llm", "model": "openai/gpt-6.1-terra", "variant": "medium"},
+    {"slug": "cfo", "name": "Chief Financial Officer", "kind": "llm", "model": "openai/gpt-6.1-terra", "variant": "medium"},
+    {"slug": "pr-maintenance-checker", "name": "PR Maintenance Checker", "kind": "retired-process", "model": null, "variant": null},
+    {"slug": "pr-review-checker", "name": "PR Review Checker", "kind": "retired-process", "model": null, "variant": null}
+  ]
+}
