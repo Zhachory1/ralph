@@ -1,0 +1,88 @@
+"""Check private local configuration and the native Multica Compose stack."""
+
+import importlib.util
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class PrivateConfigurationTest(unittest.TestCase):
+    def load_setup(self):
+        spec = importlib.util.spec_from_file_location(
+            "multica_setup", ROOT / "bootstrap/multica_setup.py",
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_initialization_writes_private_random_secrets(self):
+        with tempfile.TemporaryDirectory() as temp:
+            file = self.load_setup().initialize(Path(temp) / "instance")
+            values = dict(line.split("=", 1) for line in file.read_text().splitlines())
+            self.assertEqual(stat.S_IMODE(file.stat().st_mode), 0o600)
+            for name in ("MULTICA_DB_PASSWORD", "MULTICA_JWT_SECRET"):
+                self.assertRegex(values[name], r"^[0-9a-f]{64}$")
+            self.assertNotEqual(values["MULTICA_DB_PASSWORD"], values["MULTICA_JWT_SECRET"])
+            self.assertEqual(values["MULTICA_WEB_PORT"], "3001")
+            self.assertEqual(values["MULTICA_API_PORT"], "8081")
+
+    def test_initialization_does_not_replace_existing_configuration(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            file = home / "stack.env"
+            file.write_text("EXISTING_CONFIGURATION=keep\n")
+            self.assertEqual(self.load_setup().initialize(home), file)
+            self.assertEqual(file.read_text(), "EXISTING_CONFIGURATION=keep\n")
+
+    def test_interrupted_initialization_does_not_publish_a_partial_file(self):
+        setup = self.load_setup()
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp) / "instance"
+            with patch.object(setup.secrets, "token_hex",
+                              side_effect=["0" * 64, OSError("generation interrupted")]):
+                with self.assertRaisesRegex(OSError, "interrupted"):
+                    setup.initialize(home)
+            self.assertFalse((home / "stack.env").exists())
+            self.assertTrue(setup.initialize(home).is_file())
+
+
+class NativeComposeTest(unittest.TestCase):
+    def test_stack_is_pinned_private_persistent_and_separate_from_paperclip(self):
+        env = dict(os.environ, MULTICA_DB_PASSWORD="example-not-a-real-password",
+                   MULTICA_JWT_SECRET="example-not-a-real-jwt-secret",
+                   MULTICA_WEB_PORT="3001", MULTICA_API_PORT="8081")
+        result = subprocess.run(
+            ["docker", "compose", "--env-file", os.devnull,
+             "-f", str(ROOT / "compose/multica.yaml"), "config", "--format", "json"],
+            env=env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = json.loads(result.stdout)
+        self.assertEqual(config["name"], "ralph-multica")
+        services = config["services"]
+        self.assertEqual(set(services), {"postgres", "backend", "frontend"})
+        self.assertNotIn("ports", services["postgres"])
+        for service in services.values():
+            self.assertRegex(service["image"], r"@sha256:[0-9a-f]{64}$")
+            self.assertTrue(service["volumes"] if "volumes" in service else service["healthcheck"])
+        for name, port in (("backend", "8081"), ("frontend", "3001")):
+            self.assertEqual(services[name]["ports"][0]["host_ip"], "127.0.0.1")
+            self.assertEqual(services[name]["ports"][0]["published"], port)
+        backend = services["backend"]["environment"]
+        self.assertEqual(backend["APP_ENV"], "production")
+        self.assertEqual(backend["DO_NOT_TRACK"], "true")
+        self.assertNotIn("MULTICA_DEV_VERIFICATION_CODE", backend)
+        self.assertEqual(services["frontend"]["environment"]["REMOTE_API_URL"], "http://backend:8080")
+        self.assertEqual(len(config["volumes"]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

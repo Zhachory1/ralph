@@ -1,13 +1,14 @@
 # Target workflows
 
-These are proposed native-Multica workflows. No agents, triggers, or external
-connections have been activated by this branch.
+The importer configures native Multica records after owner sign-in.
+It creates no task instances, recurring jobs, or external connections.
 
 ## Feature delivery
 
 Use one issue through `PRD -> Design Plan -> Implement -> Review -> Maintain`.
-Configure handlers, forward transitions, and backward rework edges using upstream
-Project Workflows. A successful run does not advance status by itself.
+The importer configures handlers, forward transitions, and backward rework edges
+using upstream Project Workflows. A successful run does not advance status by itself.
+Custom status keys use the `ralph_` prefix.
 
 | Stage | Brief | Typical source role |
 | --- | --- | --- |
@@ -25,15 +26,15 @@ a replacement policy. Do not add manager acceptance for ordinary in-scope handof
 
 ## PR loops
 
-One review scan and one maintenance scan run every 15 minutes after qualification.
-The target cron is `*/15 * * * *` in UTC, not an enabled schedule in this checkout.
+The intended review and maintenance scan interval is every 15 minutes:
+`*/15 * * * *` in UTC. This build does not create or enable Autopilots.
 Keep one writer per PR, bind checks/reviews to the exact head, and deduplicate
 repeated triggers. Native GitHub PR visibility does not authorize publication.
 Keep substantive maintenance on the existing issue and use bounded wakeups there.
 
 ## Chat and email
 
-Qualify only selected chat channels. Gmail remains integration work: keep the
+Add only selected chat channels. Gmail remains integration work: keep the
 existing Desktop OAuth client, private runtime preferences, and same-day timing
 from `reply soon` label application in `America/New_York`.
 Draft validation precedes explicitly enabled autonomous sending; the final

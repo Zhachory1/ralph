@@ -1,8 +1,9 @@
 # Infrastructure
 
-The target uses Multica's upstream web/API/database services and its daemon to
-execute OpenCode on an approved always-on host. This repository supplies agent
-assets and migration guidance; it supplies no active runtime or Compose stack.
+The local setup uses upstream Multica v0.14.0 web/API images and PostgreSQL/pgvector,
+pinned by digest in [the Compose stack](../compose/multica.yaml). The native daemon
+executes OpenCode on the host. UI/API ports default to loopback 3001/8081; PostgreSQL
+is internal. Separate `pgdata` and `uploads` volumes belong to `ralph-multica`.
 
 ```mermaid
 flowchart LR
@@ -14,12 +15,13 @@ flowchart LR
     Evidence --> Board
 ```
 
-The handler saves evidence and updates the issue status to hand off. Credentials,
-runtime registration, spend enforcement, and global pause behavior require
-qualification on the selected versions; this diagram claims none of them work yet.
+The handler saves evidence and updates issue status to hand off.
+[The importer](../bootstrap/multica_import.py) creates native workspace records;
+it does not schedule jobs or replace Multica dispatch. Owner login and a registered
+OpenCode runtime are required for the import, not a separate certification process.
 
-- Setup prerequisites: [Multica preparation](../compose/MULTICA.md).
-- Proposed handoffs: [workflows](workflows.md).
+- Startup and login: [Multica setup](../compose/MULTICA.md).
+- Native handoffs: [workflows](workflows.md).
 - Limits, rollback, and runtime checks: [operations](operations.md).
 - Decision and acceptance evidence: [migration report](paperclip-to-multica-migration.md).
 - Prior Hermes infrastructure: [historical reference](history/hermes-infrastructure.md).

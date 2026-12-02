@@ -1,54 +1,99 @@
-# Multica setup preparation
+# Local Multica
 
-**Status:** proposed setup, not installed or qualified. Read the
-[migration report](../docs/paperclip-to-multica-migration.md) before execution.
-The user authorized branch changes, not deployment or provider activity.
+The stack uses upstream Multica **v0.14.0** images and PostgreSQL/pgvector,
+all pinned by digest. It has separate volumes and a separate Compose project
+from the retired Paperclip installation. No source build or custom dispatcher
+is required.
 
-## Use upstream machinery
+## Start
 
-Use Multica's own pinned server/CLI distribution rather than translating the
-removed Paperclip adapters. Its documented entry points include `make selfhost`,
-`multica setup self-host`, and `multica daemon status`.
-Do not run them as part of this branch preparation.
+Prerequisites: Docker Compose, Python 3, and the native Multica v0.14.0 CLI.
 
-The report links the checked upstream source revision. Select a released version
-for the pilot and consult that version's setup guide. Pin container images and
-the CLI; do not copy a mutable installer or `latest` image into this repository.
-No Multica Compose file is vendored here because a release and host have not
-been selected.
+```sh
+python3 -m bootstrap.multica_setup
+docker compose --env-file "$HOME/.local/share/ralph-multica/stack.env" \
+  -f compose/multica.yaml up -d --wait --wait-timeout 240
+```
 
-## Before setup
+Open **http://localhost:3001**. The API listens on **http://localhost:8081**.
+Both bind to loopback; PostgreSQL has no host port. The default ports avoid
+services already using 3000/8080 on the setup host.
 
-1. Confirm the approved host, available ports, storage, access restrictions, and
-   exact Multica/OpenCode versions. Default upstream ports are not reservations.
-2. Configure production login and secret storage. Keep keys, OAuth client files,
-   agent environment, and private preferences outside this public repository.
-3. Define a separate pilot spend allowance and attempt limit. Preserve
-   already-incurred spend toward the existing email project's $50 lifetime
-   hard stop; that limit is not a new allowance for the migration pilot.
-4. Inventory the [retained assets](../agents/README.md). Select needed roles and
-   skills; do not bulk-install reference prompts or their old platform commands.
-5. Decide telemetry policy before startup and keep optional memory/collaboration
-   services out of the first pilot.
-6. Keep the installed Paperclip company and its routines paused.
+The initializer creates `stack.env` with random secrets and mode `0600` outside
+the repository. It leaves an existing file unchanged. Edit its port values before
+startup if needed; do not change the database password for an existing volume
+without following PostgreSQL's password-change procedure.
 
-## Configure the pilot after authorization
+The backend uses production authentication and disables deployment telemetry.
+No fixed development login code or model-provider key is configured.
+Without an email provider, upstream writes sign-in codes to backend logs:
 
-- Run the daemon on an always-on host with the intended scoped OpenCode tools.
-- Give one isolated project the workflow in [workflows.md](../docs/workflows.md).
-- Start with issues in Backlog and Autopilots paused. Creation can otherwise start
-  agents before credentials, budgets, and pause semantics have been qualified.
-- Register reviewed [stage briefs](../agents/stages/) and chosen skills explicitly.
-  Multica registration and runtime compatibility remain unverified.
-- Use the native GitHub integration for read-side PR state. Agent branch/review
-  writes need their own scoped authority; keep human-controlled merges.
-- Configure both PR scans for `*/15 * * * *` in UTC. Add bounded Issue Wakeups
-  for existing work instead of another always-running coordinator.
+```sh
+docker compose --env-file "$HOME/.local/share/ralph-multica/stack.env" \
+  -f compose/multica.yaml logs --tail 30 backend
+```
 
-## Qualification and rollback
+Treat those codes as credentials. Do not paste logs into issues or commit them.
 
-Follow the report's feature/rework, PR repair, pause, spend, privacy, and email
-acceptance cases. A healthy server or offline asset test is not a completed pilot.
-Keep one live owner per job. Pause target work before reconciling any rollback;
-do not resume Paperclip, delete volumes, or change credentials without an explicit
-request covering that action.
+## Connect the native CLI and OpenCode
+
+This setup installed the official, checksum-verified macOS ARM64 CLI at
+`$HOME/.local/share/ralph-multica/bin/multica`. For another host, use the matching
+[v0.14.0 release archive and checksums](https://github.com/multica-ai/multica/releases/tag/v0.14.0).
+No installer script is downloaded or executed by this repository.
+
+```sh
+export PATH="$HOME/.local/share/ralph-multica/bin:$PATH"
+MULTICA="$HOME/.local/share/ralph-multica/bin/multica"
+"$MULTICA" --profile ralph config set server_url http://localhost:8081
+"$MULTICA" --profile ralph config set app_url http://localhost:3001
+"$MULTICA" --profile ralph config set disable_auto_update true
+"$MULTICA" --profile ralph config set workspaces_root "$HOME/.local/share/ralph-multica/workspaces"
+"$MULTICA" --profile ralph login
+"$MULTICA" --profile ralph daemon start
+```
+
+Finish the browser sign-in as the workspace owner. The daemon detects OpenCode
+from the host's `PATH`; keep the Multica CLI on that path for child-agent tools.
+The daemon does not need a separate runtime certification step.
+Create/select the workspace, then list the native workspace and OpenCode runtime:
+
+```sh
+"$MULTICA" --profile ralph workspace list --output json
+"$MULTICA" --profile ralph runtime list --output json
+python3 -m bootstrap.multica_import --cli "$MULTICA" --profile ralph \
+  --workspace <workspace-id> --runtime <opencode-runtime-id>
+```
+
+The importer creates/reuses 12 role agents, a project named **Ralph**, the
+five-stage feature workflow, and 50 workspace skills with their support files.
+It uses portable principles and role SOUL text, not archived Paperclip heartbeat
+or checkout instructions. Historical model/effort choices come from the roster.
+It reports conflicts rather than overwriting an existing human configuration.
+
+Skills enter the library without automatic role assignment. No issues, paid
+agent runs, or recurring Autopilots are created. PR discovery's intended cadence
+remains 15 minutes; provider credentials, repository scope, and spend bounds
+must exist before enabling that work.
+
+## Normal checks and stopping
+
+```sh
+python3 -m unittest discover -s evals -p 'test_*.py'
+curl --fail http://localhost:8081/healthz
+curl --fail --output /dev/null http://localhost:3001
+```
+
+These are ordinary checks, not a separate 48-hour qualification program.
+Authenticated workspace setup still needs a real owner login.
+
+To stop this stack without deleting stored data:
+
+```sh
+"$MULTICA" --profile ralph daemon stop
+docker compose --env-file "$HOME/.local/share/ralph-multica/stack.env" \
+  -f compose/multica.yaml stop
+```
+
+Do not use `down -v`. Paperclip's server/database and former HTTPS route have
+been shut down separately; these commands do not restart or manage them.

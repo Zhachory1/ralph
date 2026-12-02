@@ -36,6 +36,7 @@ They grant no tools, credentials, publishing rights, or spend authority.
   push, merge, or deploy without authority covering that destination and action.
 - Preserve pause controls and agreed spend limits. Define paid-run and retry
   bounds before execution; stop at the boundary instead of changing the limit.
-- Use runtime capabilities only after qualification. Historical Hermes boards,
+- Check actual runtime contracts and normal behavior before claiming success;
+  do not add a separate certification gate. Historical Hermes boards,
   installers, Docker wrappers, memory writes, and Paperclip checkout/heartbeat
   commands do not apply to the target workflow.

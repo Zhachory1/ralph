@@ -7,23 +7,23 @@ in the owner's private overlay. Read the [README](README.md) before changing any
 
 ## What belongs here, and what doesn't
 
-This branch prepares a **native-Multica migration** and preserves reusable agent
+This branch builds a **native-Multica setup** and preserves reusable agent
 content. It no longer ships the Paperclip setup. Read
 `docs/paperclip-to-multica-migration.md` and `agents/README.md` for current scope.
-No runtime has been installed or qualified by these branch changes.
+Use `compose/MULTICA.md` for the actual setup and authentication steps.
 
 | Belongs here | Belongs elsewhere |
 | --- | --- |
 | Portable prompts, skills, principles, and stage briefs | Secrets, private preferences, and live environment/configuration |
 | Asset inventories and offline checks | Employer-specific doc standards and internal MCP endpoints |
-| Native-Multica setup and workflow guidance | A new custom dispatcher or Paperclip compatibility service |
+| Pinned native-Multica setup and one-time import tooling | A new custom dispatcher or Paperclip compatibility service |
 | Clearly labeled historical source material | Anything naming a private company system |
 
 The retained `profiles/`, `skills/`, and `agents/reference/` trees are source
 material, not installed runtime configuration. Do not execute archived heartbeat,
 checkout, default-branch write, publishing, or memory-storage instructions.
 Apply current repository/user permissions when adapting them. Register target
-stage briefs and skills only after explicit setup authorization.
+stage briefs and skills through the native importer for an authorized workspace.
 
 ## Shared principles
 
@@ -54,16 +54,20 @@ permissions and approval requirements take precedence over reference text.
 
 ## Changes to behavior need a failing test first
 
-Run `python3 -m unittest discover -s evals -p 'test_*.py'` for offline asset and
-removal checks. Those tests do not qualify Multica behavior. Runtime changes need
-the real feature/rework, PR repair, pause, spend, and provider journeys described
-in the migration report.
+Run `python3 -m unittest discover -s evals -p 'test_*.py'` for offline asset,
+setup, and import checks. Use normal Compose and HTTP health checks for startup.
+The user explicitly waived a separate runtime-qualification program; do not
+require certification or an observation period before building. Claim an actual
+provider/workflow outcome only when it has occurred.
 
 Never weaken or skip a test to make code pass. If a test looks wrong, say so rather than working around it.
 
 ## Verify before you build on it
 
-The README's open-questions list exists because Hermes moves quickly and several design decisions rest on behavior that hasn't been confirmed. Don't write code that assumes an unverified answer. Confirm it against your installed version, then remove the item in the same PR as the code that depends on it.
+Use the pinned native CLI help and release source for API/configuration contracts,
+then run the affected normal checks. Do not invent platform behavior or claim a
+provider/workflow outcome from an offline fixture. This is ordinary implementation
+verification, not a separate runtime-qualification gate.
 
 ## If you are an agent working here
 
@@ -72,4 +76,4 @@ The README's open-questions list exists because Hermes moves quickly and several
 - Out-of-scope problems you notice go under **Other observations**, one line each. Report them; don't fix them.
 - If you can't finish without broader changes, stop and say what's needed and why. Don't proceed on an assumption you can't defend.
 
-Before changing infrastructure or a workflow, read [docs/infrastructure.md](docs/infrastructure.md), [docs/workflows.md](docs/workflows.md) and [docs/operations.md](docs/operations.md), and update them in the same pull request when behavior changes. Keep the live Paperclip installation paused and untouched unless the user explicitly requests otherwise.
+Before changing infrastructure or a workflow, read [docs/infrastructure.md](docs/infrastructure.md), [docs/workflows.md](docs/workflows.md) and [docs/operations.md](docs/operations.md), and update them in the same pull request when behavior changes. The user requested Paperclip shutdown; do not restart it or delete its stored data without a separate request.

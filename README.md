@@ -1,21 +1,23 @@
 # Ralph: Multica migration
 
 This branch replaces the Paperclip-specific setup with portable agent assets and a
-native-Multica migration plan. OpenCode remains the intended execution runtime.
+native-Multica stack and import tooling. OpenCode is the execution runtime.
 
-**Status:** migration preparation, not a working or deployed Multica installation.
-The installed Paperclip company remains paused. Changing this branch does not
-uninstall it, delete its database, or authorize a restart.
+**Status:** pinned local stack and native workspace importer implemented.
+Start with [the setup guide](compose/MULTICA.md): UI on `http://localhost:3001`,
+API on `http://localhost:8081`. Owner sign-in is required to populate a workspace.
+No model tasks or external publication are started by the bootstrap.
+The user requested Paperclip shutdown; its stored data and source branches remain.
 
 ## Start here
 
 - [Expanded comparison and migration report](docs/paperclip-to-multica-migration.md):
   decision, evidence, preserved requirements, staged rollout, and acceptance.
-- [Multica setup preparation](compose/MULTICA.md): upstream setup path and prerequisites.
+- [Multica setup](compose/MULTICA.md): startup, native owner login, and agent/workflow import.
 - [Agent assets](agents/README.md): retained role prompts, skills, supporting docs,
   model choices, and source inventory.
 - [Project workflow](docs/workflows.md): same-issue handoffs and rework.
-- [Operations](docs/operations.md): pause, recovery, budget, and qualification.
+- [Operations](docs/operations.md): normal checks, stopping, recovery, and budget.
 
 ## What this branch preserves
 
@@ -27,7 +29,7 @@ uninstall it, delete its database, or authorize a restart.
 | Skills and their support files | [skills/](skills/) | Preserved source; select and qualify before registration. |
 | Configured role instruction bundles | [agents/reference/configured/](agents/reference/configured/) | Reference snapshots; entry files use `AGENTS.reference.md` to prevent autoload. |
 | Earlier feature-stage prompts | [agents/reference/feature-delivery/](agents/reference/feature-delivery/) | Original source for adaptation, including its obsolete platform language. |
-| Target stage briefs | [agents/stages/](agents/stages/) | Draft briefs for the proposed Multica workflow. |
+| Target stage briefs | [agents/stages/](agents/stages/) | Native workflow briefs used by the importer. |
 | Historical operating guides | [docs/history/](docs/history/) | Prior Hermes procedures, not current setup instructions. |
 
 The source inventory records preserved file hashes. Private preferences, credentials,
@@ -41,9 +43,9 @@ worker-profile renderer, database Compose file, enrollment examples, or their
 platform-specific tests. Retaining a reference prompt does not retain its executor.
 Do not use old helper commands embedded in reference material.
 
-Multica's upstream services should own tracking, dispatch, workflow handlers,
-Autopilots, and Issue Wakeups. This branch adds no compatibility shim or custom
-replacement control plane.
+Multica's upstream services own tracking, dispatch, workflow handlers, Autopilots,
+and Issue Wakeups. A one-time native CLI importer registers the retained content;
+this branch adds no compatibility shim or custom replacement control plane.
 
 ## Local checks
 
@@ -52,8 +54,10 @@ python3 -m unittest discover -s evals -p 'test_*.py'
 git diff --check
 ```
 
-These checks verify repository assets and removal boundaries. They do not start
-containers, agents, or provider calls and do not qualify a live Multica workflow.
+These checks verify repository assets, private configuration, Compose rendering,
+and importer behavior. They do not start containers, agents, or provider calls.
+The setup guide includes ordinary service health checks; no separate runtime
+qualification program is required to build or use the local setup.
 
 ## License
 

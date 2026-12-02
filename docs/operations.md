@@ -1,17 +1,17 @@
-# Operations and qualification
+# Local operations
 
-This branch prepares a migration. It contains no operational Multica deployment.
-Use the [setup guide](../compose/MULTICA.md) and
-[acceptance matrix](paperclip-to-multica-migration.md#11-acceptance-rollback-and-open-decisions)
-for later authorized runtime work.
+Use the [setup guide](../compose/MULTICA.md) for the pinned local stack, native
+owner login, and workspace import. Startup uses normal Compose/HTTP health checks.
+The user waived the separate runtime-qualification and 48-hour observation program.
 
-## Preserve the pause
+## Retired Paperclip installation
 
-Keep the installed Paperclip company and recurring work paused. Do not use the old
-source branch to resume its agents or run its helpers while preparing this branch.
-Repository edits are not a live migration or uninstall.
+The user requested shutdown: the server and database are stopped, and the
+dedicated HTTPS route is disabled. Source branches, credentials, and the database
+volume remain intact. Do not restart or delete them without a new request.
+The Multica stack has independent volumes and credentials.
 
-Before unattended Multica work, test stopping each enabled entry path: workflow
+When enabling unattended work, preserve stopping controls for workflow
 handoffs, Autopilots, Issue Wakeups, and webhook-triggered work.
 Inspect active-run and in-flight provider behavior. Pausing an Autopilot alone
 does not establish a workspace-wide stop.
@@ -31,12 +31,12 @@ A provider alert or shared key does not prove equivalent project enforcement.
 Keep credentials, private configuration, preference values, and live state out
 of this public repository and its agent asset snapshots.
 
-## Evidence and rollback
+## Checks and rollback
 
 Record versions, artifact/commit references, actual checks, and outcome gaps.
-Require a feature/rework cycle and PR repair cases, then observe the exercised
-flows for at least 48 hours. Do not substitute uptime or a green asset inventory
-for a live journey.
+Do not substitute uptime or an offline importer test for a completed feature,
+PR repair, or email send. Those workflow outcomes remain separate from building
+and starting the system; they are not prerequisites for local setup.
 
 On a failed criterion, pause the affected target work and preserve evidence.
 Reconcile external effects before a rollback. Obtain an explicit request before
