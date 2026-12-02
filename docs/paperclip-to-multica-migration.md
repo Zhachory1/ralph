@@ -8,7 +8,7 @@ source_system: Paperclip
 target_system: Multica
 primary_runtime: OpenCode
 owner: Repository owner
-execution_status: local_stack_built_workspace_setup_pending
+execution_status: local_stack_and_workspace_built
 tags: [multi-agent, orchestration, multica, paperclip, migration, opencode, hindsight, para]
 ---
 
@@ -19,6 +19,8 @@ the separate runtime-qualification/48-hour program. The runnable setup is in
 [compose/MULTICA.md](../compose/MULTICA.md). The phased qualification proposal below
 is historical planning, not a gate on building the system. The requester also
 ordered Paperclip shut down; stored source data remains preserved.
+The local workspace now contains the 12 role agents, 50 library skills, and
+the five-stage workflow. No recurring jobs or task instances were created.
 
 ## 1. Executive decision
 

@@ -120,7 +120,7 @@ def import_workspace(cli, workspace, runtime):
         status = one(statuses, "key", key(slug), "status")
         named = one(statuses, "name", name, "status")
         if status:
-            if (status.get("name") != name or status.get("category") != "started"
+            if (status.get("name") != name or status.get("category") != "in_progress"
                     or status.get("archived_at") or (named and named["id"] != status["id"])):
                 raise ValueError(f"status {name!r} differs; resolve manually")
         elif named:

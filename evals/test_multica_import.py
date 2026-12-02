@@ -55,6 +55,8 @@ class FakeCLI:
             self.agents.append(obj)
         elif command == ("issue-status", "create"):
             obj = {k[2:].replace("-", "_"): v for k, v in flags.items()}
+            if obj["category"] == "started":
+                obj["category"] = "in_progress"
             obj["id"] = obj["key"]
             self.statuses.append(obj)
         elif command == ("workflow", "create"):
@@ -94,6 +96,7 @@ class ImportTest(unittest.TestCase):
         multica_import.import_workspace(cli, "ws", "rt")
         self.assertEqual(len(cli.agents), 12)
         self.assertEqual(len(cli.skills), 50)
+        self.assertEqual({s["category"] for s in cli.statuses}, {"in_progress"})
         self.assertEqual(cli.projects[0]["workflow_id"], "wf")
         steps = {s["status_key"]: s for s in cli.workflows[0]["steps"]}
         self.assertEqual(steps["ralph_maintain"]["back_status_key"], "ralph_review")
