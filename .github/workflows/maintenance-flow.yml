@@ -1,0 +1,32 @@
+name: Maintenance flow fixture
+
+on:
+  pull_request:
+    branches: [test/maintenance-flow-base]
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  fixture:
+    name: maintenance-fixture
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Check the fixture data contract
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          lines = Path("evals/fixtures/maintenance-flow/state.txt").read_text().splitlines()
+          assert len(lines) == 3, "Keep exactly three fixture fields"
+          values = dict(line.split("=", 1) for line in lines)
+          assert set(values) == {"health", "message", "notes"}, "Keep the fixture keys"
+          assert values["health"] == "ok", "Fix fixture health to ok; do not weaken this check"
+          print("maintenance fixture: healthy")
+          PY
