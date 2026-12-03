@@ -1,7 +1,8 @@
 # Target workflows
 
 The importer configures native Multica records after owner sign-in.
-It creates no task instances, recurring jobs, or external connections.
+The importer creates no task instances, recurring jobs, or external connections.
+Separate code-only discovery setup prepares an unloaded host schedule.
 
 The [ordered verification plan](plans/2026-12-02-multica-workflow-verification.md)
 covers proposed PR review/maintenance schedules, existing feature routing,
@@ -31,11 +32,35 @@ a replacement policy. Do not add manager acceptance for ordinary in-scope handof
 
 ## PR loops
 
-The intended review and maintenance scan interval is every 15 minutes:
-`*/15 * * * *` in UTC. This build does not create or enable Autopilots.
+The review and maintenance discovery cadence is every 15 minutes.
+[Code-only assigned-review setup](../compose/MULTICA.md#code-only-assigned-review-discovery)
+and [maintenance setup](../compose/MULTICA.md#code-only-pr-maintenance-discovery)
+prepare unloaded 900-second launchd intervals. The historical model-driven
+review Autopilot stays paused with its cron trigger disabled.
 Keep one writer per PR, bind checks/reviews to the exact head, and deduplicate
 repeated triggers. Native GitHub PR visibility does not authorize publication.
 Keep substantive maintenance on the existing issue and use bounded wakeups there.
+
+The poller selects open, non-draft review requests, not PR assignees, within
+explicit author/repository scope. It makes no model calls. It reuses canonical
+native issues and assigns new standalone work to PR Review Agent, not the feature
+Review handler. Admitted reviews still use a model; report-only delivery
+prohibits GitHub posts as task policy, not as a read-only credential boundary.
+
+Maintenance selects the configured author's open PRs in explicit repositories.
+It detects current-head CI failures, confirmed conflicts and new potentially
+actionable feedback. Pending/unknown or superseded CI and acknowledgement/self
+replies do not start repairs. Ambiguous new feedback can receive one model
+assessment per version; admission is not proof that a comment needs a fix.
+Admitted feedback versions survive head changes, preventing repair/reply loops.
+The existing PR Maintainer performs repairs, not the poller. Foreign owners,
+feature issues and saved waits are deferred rather than stolen or duplicated.
+
+One configured host serializes both scans with a shared file lock and intent.
+Native records retain source identity and admitted evidence; replay is a no-op.
+An uncertain write stops further admissions until native evidence reconciles it.
+This is not a multi-host exactly-once guarantee or a token permission boundary.
+Do not run the old Autopilot and host poller together.
 
 ## Chat and email
 

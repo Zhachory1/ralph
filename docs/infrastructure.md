@@ -7,6 +7,7 @@ is internal. Separate `pgdata` and `uploads` volumes belong to `ralph-multica`.
 
 ```mermaid
 flowchart LR
+    Intake[Code-only GitHub intake] --> Board
     Board[Multica issue and workflow] --> Daemon[Upstream daemon]
     Daemon --> Runtime[OpenCode]
     Assets[Reviewed prompts and skills] --> Runtime
@@ -17,8 +18,11 @@ flowchart LR
 
 The handler saves evidence and updates issue status to hand off.
 [The importer](../bootstrap/multica_import.py) creates native workspace records;
-it does not schedule jobs or replace Multica dispatch. Owner login and a registered
-OpenCode runtime are required for the import, not a separate certification process.
+it creates no schedules. Assigned-review and maintenance discovery use
+standard-library host pollers and native Multica issue admission, not LLM scans
+or a replacement dispatcher. Separate setup prepares unloaded 15-minute launchd
+jobs. Both flows share one local admission lock and uncertain-write guard.
+Owner login and a registered OpenCode runtime remain required.
 
 - Startup and login: [Multica setup](../compose/MULTICA.md).
 - Native handoffs: [workflows](workflows.md).

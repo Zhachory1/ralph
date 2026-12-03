@@ -16,6 +16,34 @@ handoffs, Autopilots, Issue Wakeups, and webhook-triggered work.
 Inspect active-run and in-flight provider behavior. Pausing an Autopilot alone
 does not establish a workspace-wide stop.
 
+## Code-only discovery controls
+
+The [assigned-review](../compose/MULTICA.md#code-only-assigned-review-discovery)
+and [maintenance](../compose/MULTICA.md#code-only-pr-maintenance-discovery) setups
+prepare private code copies and unloaded launchd jobs. They never load or enable
+a schedule. Keep the historical review Autopilot paused/disabled.
+Only one host/installation may admit work for this scope.
+The host must be online: launchd interval ticks missed during sleep do not queue
+catch-up scans. Each subsequent scan reconciles current eligible state.
+
+Both jobs use the same `pr-review-state` directory: its legacy name now covers
+both PR intake flows. Do not split their lock/intent across independent state
+directories. A pending write belongs to its recorded flow; the other flow stops
+without consuming it.
+
+Keep the shared lock and uncertain-write intent outside Git. After an unknown
+write, wait for in-flight requests to settle and reconcile native identity,
+fingerprint and run evidence. An empty read is not permission to resend.
+Do not delete an unresolved intent to force another admission.
+
+Unloading host discovery stops new admissions, not review workers already
+queued or running. Use native issue run/cancel controls for those workers.
+Confirm an unattended paid-review/repair allowance before automatic admission;
+the completed manual pilot's allowance does not authorize unlimited recurrence.
+Maintenance publication needs separate task or standing authority. `publish=false`
+forbids pushes, GitHub replies and thread resolution as task policy; it does not
+replace credential permissions. PR merging remains a human action.
+
 ## Recover saved work
 
 Persist the wait and its owner before yielding. Verify the native wakeup and its

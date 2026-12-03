@@ -10,9 +10,16 @@ GitHub, Gmail, and Chat remain the authorities for external state and delivery.
 **Tech stack:** Multica/CLI 0.14.0, OpenCode 2.3.2, GitHub CLI, Google Workspace CLI
 0.22.5, and the existing Python standard-library bootstrap/tests.
 
-**Status:** proposed; no schedule activation or workflow execution by this plan.
+**Status:** implementation underway; recurrence disabled.
 **Owner:** repository/workspace owner.
 **Branch:** `feat/multica-migration-plan`.
+
+**Implementation update:** after the manual report-only pilot, the owner chose
+code-only PR discovery to avoid model charges for polling. The assigned-review
+and maintenance Autopilot proposals below are superseded; follow
+[current workflows](../workflows.md) and [setup](../../compose/MULTICA.md).
+Code-only maintenance intake is being added for the existing native maintainer;
+live repairs and correspondence remain separate, unfinished verification slices.
 
 ## 1. Order and completion rule
 

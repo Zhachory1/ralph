@@ -76,6 +76,119 @@ agent runs, or recurring Autopilots are created. PR discovery's intended cadence
 remains 15 minutes; provider credentials, repository scope, and spend bounds
 must exist before enabling that work.
 
+## Code-only assigned-review discovery
+
+This separate setup requires an existing **PR Review Agent** on the selected
+OpenCode runtime. It does not rerun the workspace import or start an LLM scan.
+Save the following shape in an owner-only JSON file outside Git, replacing the
+placeholder identities and repositories with the approved scope:
+
+```json
+{
+  "review_target": "reviewer",
+  "publisher_login": "publisher",
+  "publisher_id": 42,
+  "authors": ["author"],
+  "all_authors": false,
+  "repositories": ["owner/repo"],
+  "all_repositories": false,
+  "delivery": "report-only"
+}
+```
+
+`publisher_id` is the stable numeric GitHub account ID. Each scope list must be
+nonempty unless its corresponding `all_*` is explicitly true and the list is
+empty. `delivery` accepts `report-only` or explicitly authorized `post`.
+All keys are required; unknown keys are rejected.
+
+Use mode `0600` for this file. The poller verifies the configured GitHub publisher
+identity, pages candidates and native records, and fails closed on incomplete or
+ambiguous evidence. It creates no new queue; Multica owns admitted issues/runs.
+
+```sh
+python3 -m bootstrap.pr_review_poll --cli "$MULTICA" --profile ralph \
+  --workspace <workspace-id> --runtime <opencode-runtime-id> \
+  --config "$HOME/.local/share/ralph-multica/assigned-review.json" \
+  --state-dir "$HOME/.local/share/ralph-multica/pr-review-state"
+```
+
+The default is preview. Add `--apply` only when native review admission is
+authorized. Scanning uses no model; a new or changed eligible PR can start a paid
+review worker. Native issue descriptions use stdin rather than process arguments.
+
+Prepare the unloaded macOS schedule:
+
+```sh
+python3 -m bootstrap.pr_review_schedule --cli "$MULTICA" --profile ralph \
+  --workspace <workspace-id> --runtime <opencode-runtime-id> \
+  --config "$HOME/.local/share/ralph-multica/assigned-review.json"
+```
+
+This copies the standalone poller to the private home and prepares
+`pr-review-discovery.plist` there, outside `Library/LaunchAgents`. The job uses
+`StartInterval=900`, `RunAtLoad=false` and `Disabled=true`; setup never calls
+`launchctl`. The cadence is a 15-minute interval, not a UTC calendar cron.
+Matching setup files are reused; differing files require explicit reconciliation.
+Do not load it until scope and unattended paid-review authority are ready.
+Keep the historical model-driven Autopilot paused and its trigger disabled.
+Setup rejects Git and launchd auto-load directories and configures no persistent
+output logs. Any logging destination needs its own retention and file-permission choice.
+
+The file lock protects one configured host only. Preserve uncertain-write state
+until native records prove what committed; do not clear it to force a retry.
+Follow the [verification plan](../docs/plans/2026-12-02-multica-workflow-verification.md#5-slice-1-assigned-pr-reviews)
+and [operating controls](../docs/operations.md#code-only-discovery-controls).
+
+## Code-only PR maintenance discovery
+
+This reuses the existing **PR Maintainer** and the same native admission
+safeguards. It does not restore the retired Paperclip adapter or repair code.
+Save an owner-only (`0600`) file outside Git with exactly these keys:
+
+```json
+{
+  "author_login": "author",
+  "author_id": 17,
+  "publisher_login": "publisher",
+  "publisher_id": 42,
+  "repositories": ["owner/repo"],
+  "include_drafts": false,
+  "publish": false
+}
+```
+
+Author and publisher IDs are stable numeric GitHub IDs. Repository scope must be
+explicit and nonempty. `publish=false` permits no push, GitHub reply or thread
+resolution; changing it requires the corresponding owner authorization.
+
+```sh
+python3 -m bootstrap.pr_maintenance_poll --cli "$MULTICA" --profile ralph \
+  --workspace <workspace-id> --runtime <opencode-runtime-id> \
+  --config "$HOME/.local/share/ralph-multica/pr-maintenance.json" \
+  --state-dir "$HOME/.local/share/ralph-multica/pr-review-state"
+```
+
+Preview is the default; `--apply` permits native task admission. The code checks
+current-head CI, confirmed conflicts and complete feedback pages. New ambiguous
+feedback may need one paid assessment, but empty/repeated discovery has no model
+call. Admitted feedback versions remain recorded across head changes.
+
+Prepare the unloaded job with the existing setup command:
+
+```sh
+python3 -m bootstrap.pr_review_schedule --flow maintenance \
+  --cli "$MULTICA" --profile ralph \
+  --workspace <workspace-id> --runtime <opencode-runtime-id> \
+  --config "$HOME/.local/share/ralph-multica/pr-maintenance.json"
+```
+
+This installs `bin/pr-maintenance-poll.py` plus its importable review-utility
+companion and prepares `pr-maintenance-discovery.plist`. The review launcher
+remains standalone. Both jobs use the shared `pr-review-state` lock/intent and
+remain unloaded, disabled, and set to 900 seconds. Do not activate either path
+without its actual scope, paid-work allowance and publication authority.
+Never merge a PR automatically or restart the shut-down Paperclip runtime.
+
 ## Normal checks and stopping
 
 ```sh
