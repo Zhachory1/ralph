@@ -47,7 +47,24 @@ Multica's upstream services own tracking, dispatch, workflow handlers, Autopilot
 and Issue Wakeups. A one-time native CLI importer registers the retained content;
 this branch adds no compatibility shim or custom replacement control plane.
 
-## Local checks
+## Source asset summary and local checks
+
+Run `python3 bootstrap/asset_summary.py` from the checkout, or invoke the script
+by absolute path from another directory. It defaults to the script's checkout;
+pass `--root PATH` to summarize a different source tree.
+
+The command prints one JSON line, for example:
+
+```json
+{"source_llm_roles": 12, "source_skill_definitions": 50}
+```
+
+It counts `llm` roster entries (excluding retired process entries) and regular
+files named `SKILL.md` under `skills/`. These are source counts, not installed or
+live workspace assets. The command runs offline and writes no files.
+
+If source inputs are invalid or unreadable, the command exits nonzero, reports
+the error on stderr, and leaves stdout empty.
 
 ```sh
 python3 -m unittest discover -s evals -p 'test_*.py'
