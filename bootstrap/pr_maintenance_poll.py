@@ -458,7 +458,7 @@ def description(data):
             "wakeup; preserve unrelated saved waits. Do not create unbounded recurring schedules, helpers, "
             "or other PR jobs. Report actual outcomes, handled tokens, post-repair "
             "remote head and check evidence in a native issue comment; preserve managed JSON and foreign "
-            "text.\n\n" + COMPLETION_BRIEF)
+            "text.\n\n" + common.STARTUP_BRIEF + "\n\n" + COMPLETION_BRIEF)
 
 
 def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False):
@@ -486,11 +486,28 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False):
             if (not issue or not common.owned(issue, workspace, agent)
                     or managed(issue.get("description") or "") != intent["data"]):
                 raise ValueError("uncertain write requires reconciliation")
-            runs = cli("issue", "runs", issue["id"])
             if intent["kind"] == "create":
+                runs = cli("issue", "runs", issue["id"])
                 if not common.assignment_source(runs, issue["id"], agent):
                     raise ValueError("assignment not proven")
+            elif intent["kind"] == "update" and intent["phase"] == "prepared":
+                raw = intent.get("snapshot")
+                data = intent["data"]
+                if (not isinstance(raw, dict)
+                        or {k: v for k, v in raw.items() if k != "feedback_refs"} !=
+                           {k: v for k, v in data.items()
+                            if k not in ("admitted", "delta", "feedback_refs")}
+                        or not isinstance(raw.get("feedback_refs"), list)
+                        or [ref for ref in raw["feedback_refs"] if ref.get("token") in data["delta"]]
+                           != data["feedback_refs"]):
+                    raise ValueError("ambiguous prepared snapshot")
+                common.resume_prepared(cli, issue, workspace, agent, intent, intent_path, found,
+                                       lambda repo, number: snapshot(gh, scope, repo, number),
+                                       managed, raw, apply)
+                return {"candidates": len(found), "created": 0, "updated": int(apply),
+                        "deferred": 0, "unchanged": 0}
             elif intent["kind"] == "update" and intent["phase"] == "dispatching":
+                runs = cli("issue", "runs", issue["id"])
                 newer = [r for r in runs if r.get("id") not in intent["prior_runs"]
                          and r.get("agent_id") == agent and r.get("issue_id") == issue["id"]
                          and r.get("kind") == "direct"
@@ -543,15 +560,20 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False):
                         or latest.get("description") != issue["description"]
                         or latest.get("description_revision") != issue["description_revision"]
                         or latest.get("status") != issue.get("status")
-                        or latest.get("status") in ("done", "cancelled")
+                        or latest.get("status") == "cancelled"
                         or common.idle_runs(cli, latest, agent) != runs):
                     summary["deferred"] += 1
                     continue
                 text = MARKER.sub(lambda _: block(data), latest["description"], count=1)
                 if COMPLETION_BRIEF not in text:
                     text += "\n\n" + COMPLETION_BRIEF
+                if common.STARTUP_BRIEF not in text:
+                    text += "\n\n" + common.STARTUP_BRIEF
                 intent = {"flow": "maintenance", "kind": "update", "phase": "prepared", "data": data,
-                          "source_run": source["id"], "prior_runs": [r["id"] for r in runs]}
+                          "issue_id": issue["id"], "source_run": source["id"],
+                          "prior_runs": [r["id"] for r in runs],
+                          "prior_history_sha256": common.history_digest(runs),
+                          "snapshot": current}
                 common.save_intent(intent_path, intent)
                 cli("issue", "update", issue["id"], "--description-stdin", "--description-base-revision",
                     str(issue["description_revision"]), "--no-start", stdin=text)

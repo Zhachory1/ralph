@@ -4,6 +4,7 @@ import argparse
 from contextlib import contextmanager
 from datetime import datetime
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -275,6 +276,12 @@ COMPLETION_BRIEF = (
     "or merge; never self-approve or merge the PR."
 )
 
+STARTUP_BRIEF = (
+    "At startup, check the native issue status and that you are still assigned; stop before "
+    "provider writes if cancelled or no longer assigned. Do not wait for manual reopening; "
+    "you may set the issue active only after this check."
+)
+
 
 def description(data):
     return (block(data) + "\n\nFor " + data["url"] + ", before reading PR content or delivering, "
@@ -287,7 +294,7 @@ def description(data):
             "or merging. Follow the delivery policy (report-only means no GitHub comments or "
             "reviews), deliver the report and handled head/request receipt as a native issue comment, "
             "and leave the managed admission JSON unchanged; do not replace the issue description."
-            "\n\n" + COMPLETION_BRIEF)
+            "\n\n" + STARTUP_BRIEF + "\n\n" + COMPLETION_BRIEF)
 
 
 def canonical(cli, issues, data):
@@ -416,6 +423,55 @@ def save_intent(path, value):
             os.unlink(name)
 
 
+def history_digest(runs):
+    return hashlib.sha256(json.dumps(runs, sort_keys=True, separators=(",", ":"),
+                                     ensure_ascii=True).encode()).hexdigest()
+
+
+def resume_prepared(cli, issue, workspace, agent, intent, intent_path, found, evidence,
+                    marker, expected, apply):
+    data = intent["data"]
+    matches = [(repo, number) for repo, number in found
+               if f"https://github.com/{repo}/pull/{number}".lower() == data["url"].lower()]
+    if (len(matches) != 1 or issue["id"] != intent.get("issue_id")
+            or not isinstance(expected, dict)):
+        raise ValueError("ambiguous prepared update")
+
+    def check(current):
+        if (current.get("id") != intent["issue_id"] or not owned(current, workspace, agent)
+                or not isinstance(current.get("status"), str) or not current["status"]
+                or current["status"] == "cancelled"
+                or marker(current.get("description") or "") != data):
+            raise ValueError("prepared update requires reconciliation")
+        runs = idle_runs(cli, current, agent)
+        if (runs is None or history_digest(runs) != intent.get("prior_history_sha256")
+                or [r["id"] for r in runs] != intent.get("prior_runs")
+                or len({r["id"] for r in runs}) != len(runs)):
+            raise ValueError("prepared update run history changed")
+        source = assignment_source(runs, current["id"], agent)
+        if not source or source["id"] != intent.get("source_run"):
+            raise ValueError("prepared update assignment changed")
+        return current["status"]
+
+    status = check(issue)
+    if evidence(*matches[0]) != expected:
+        raise ValueError("prepared update evidence changed")
+    latest = cli("issue", "get", issue["id"])
+    if check(latest) != status:
+        raise ValueError("prepared update status changed")
+    if not apply:
+        return
+    intent["phase"] = "dispatching"
+    save_intent(intent_path, intent)
+    result = cli("issue", "rerun-task", intent["source_run"], "--issue", issue["id"], "--fresh")
+    if (not isinstance(result, dict) or not result.get("id") or result["id"] in intent["prior_runs"]
+            or result.get("agent_id") != agent or result.get("issue_id") != issue["id"]
+            or result.get("kind") != "direct" or (result.get("attribution") or {}).get("precise") is not True
+            or (result.get("attribution") or {}).get("rerun_of_task_id") != intent["source_run"]):
+        raise ValueError("uncertain native rerun")
+    intent_path.unlink()
+
+
 @contextmanager
 def state_guard(state_dir):
     directory = Path(state_dir)
@@ -462,10 +518,18 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False):
                     raise ValueError("created issue has no proven assignment run")
                 if apply:
                     intent_path.unlink()
-            elif intent["phase"] == "dispatching":
+            elif intent["kind"] == "update" and intent["phase"] == "prepared":
+                resume_prepared(cli, issue, workspace, agent, intent, intent_path, found,
+                                lambda repo, number: fresh(gh, scope, repo, number),
+                                managed, intent["data"], apply)
+                return {"candidates": len(found), "created": 0, "updated": int(apply),
+                        "deferred": 0, "unchanged": 0}
+            elif intent["kind"] == "update" and intent["phase"] == "dispatching":
                 runs = cli("issue", "runs", issue["id"])
                 newer = [r for r in runs if r.get("id") not in intent["prior_runs"]
-                         and r.get("agent_id") == agent
+                         and r.get("agent_id") == agent and r.get("issue_id") == issue["id"]
+                         and r.get("kind") == "direct"
+                         and (r.get("attribution") or {}).get("precise") is True
                          and (r.get("attribution") or {}).get("rerun_of_task_id")
                          == intent["source_run"]]
                 if len(newer) != 1:
@@ -508,16 +572,19 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False):
                 if (not owned(latest, workspace, agent) or latest.get("description") != issue["description"]
                         or latest.get("description_revision") != issue["description_revision"]
                         or latest.get("status") != issue.get("status")
-                        or latest.get("status") in ("done", "cancelled")
+                        or latest.get("status") == "cancelled"
                         or latest_runs != runs):
                     summary["deferred"] += 1
                     continue
                 new_text = MARKER.sub(lambda _: block(data), latest["description"], count=1)
                 if COMPLETION_BRIEF not in new_text:
                     new_text += "\n\n" + COMPLETION_BRIEF
+                if STARTUP_BRIEF not in new_text:
+                    new_text += "\n\n" + STARTUP_BRIEF
                 intent = {"kind": "update", "phase": "prepared", "data": data,
                           "issue_id": issue["id"], "source_run": source["id"],
-                          "prior_runs": [r["id"] for r in runs]}
+                          "prior_runs": [r["id"] for r in runs],
+                          "prior_history_sha256": history_digest(runs)}
                 save_intent(intent_path, intent)
                 cli("issue", "update", issue["id"], "--description-stdin",
                     "--description-base-revision", str(issue["description_revision"]),

@@ -23,7 +23,8 @@ standard-library host pollers and native Multica issue admission, not LLM scans
 or a replacement dispatcher. Separate setup prepares unloaded 15-minute launchd
 jobs. Both flows share one local admission lock and uncertain-write guard.
 The lock does not cover operator status changes. Intake does not write issue
-status when updating an existing job.
+status when updating an existing job, including when new evidence dispatches
+work on an idle Done issue.
 Owner login and a registered OpenCode runtime remain required.
 
 The native Chat Triage Agent uses GPT-5.4 mini; it triages selected Google Chat

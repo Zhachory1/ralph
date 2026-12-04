@@ -69,9 +69,9 @@ is published and verified, or a verified no-action assessment, with no remaining
 repair or CI wait. Neither waits for owner acceptance, code approval or PR merge.
 Required independent review of a changed PR head remains separate from closing
 the repair job. The agent writes Done and reads it back before claiming completion.
-Unchanged evidence remains a no-op. For new evidence on a Done issue, intake
-defers without consuming it until an operator reopens the same issue. Intake
-does not automatically reopen cancelled issues. Before dispatching an eligible
+Unchanged evidence remains a no-op. New evidence can start another run on the
+same idle Done issue without an operator reopening it. Intake does not change
+the issue status or dispatch cancelled issues. Before dispatching an eligible
 existing issue, intake adds the current completion instructions if missing and
 preserves other prose. Feature workflow approval and merge gates are unchanged.
 

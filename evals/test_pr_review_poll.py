@@ -144,8 +144,8 @@ class PollTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.gh, self.native = GitHub(), Native()
 
-    def scan(self, apply=True):
-        return poll.scan(deepcopy(SCOPE), "ws", "rt", self.temp.name,
+    def scan(self, apply=True, state_dir=None):
+        return poll.scan(deepcopy(SCOPE), "ws", "rt", state_dir or self.temp.name,
                          self.gh, self.native, apply=apply)
 
     def test_scope_matches_importer(self):
@@ -278,7 +278,8 @@ class PollTest(unittest.TestCase):
                        "editing the repository", "merging", "report-only",
                        "native issue comment", "leave the managed admission JSON unchanged",
                        "verify the handled head/request receipt", "write native issue status Done",
-                       "read it back", "independent PR approval", "merge"):
+                       "read it back", "independent PR approval", "merge",
+                       "cancelled", "still assigned", "before provider writes"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, brief)
 
@@ -334,10 +335,11 @@ class PollTest(unittest.TestCase):
         self.assertEqual(self.scan()["updated"], 1)
         self.assertIn(notes, issue["description"])
         self.assertIn("issue status Done and read it back", issue["description"])
+        self.assertIn("still assigned", issue["description"])
         self.assertEqual(poll.managed(issue["description"])["head"], "newhead")
         self.assertEqual(self.native.writes[-1][0][:2], ("issue", "rerun-task"))
 
-    def test_done_review_defers_new_generation_without_consuming_it(self):
+    def test_done_review_dispatches_new_generation_once_without_status_write(self):
         self.scan()
         self.native.runs = [deepcopy(ASSIGNMENT)]
         self.native.issues[0]["status"] = "done"
@@ -347,16 +349,15 @@ class PollTest(unittest.TestCase):
         self.gh.events[0].append({"id": 56, "event": "review_requested",
                                   "created_at": "2026-01-02T00:00:00Z",
                                   "requested_reviewer": {"login": "reviewer"}})
-        self.assertEqual(self.scan()["deferred"], 1)
-        self.assertEqual(len(self.native.writes), 1)
-        self.assertFalse(Path(self.temp.name, "intent.json").exists())
-        self.native.issues[0]["status"] = "in_progress"
         self.assertEqual(self.scan()["updated"], 1)
         self.assertEqual(len(self.native.issues), 1)
         update, rerun = self.native.writes[-2:]
         self.assertIn("--no-start", update[0])
         self.assertNotIn("--status", update[0])
         self.assertIn("--fresh", rerun[0])
+        self.assertEqual(self.native.issues[0]["status"], "done")
+        self.assertEqual(self.scan()["unchanged"], 1)
+        self.assertEqual(len(self.native.writes), 3)
 
     def test_done_review_does_not_overwrite_cancellation_after_final_read(self):
         self.scan()
@@ -368,12 +369,11 @@ class PollTest(unittest.TestCase):
 
         def cancelled(*args, **kwargs):
             nonlocal reads
-            result = native(*args, **kwargs)
             if args[:2] == ("issue", "get"):
                 reads += 1
                 if reads == 2:
                     native.issues[0]["status"] = "cancelled"
-            return result
+            return native(*args, **kwargs)
 
         self.native = cancelled
         self.assertEqual(self.scan()["deferred"], 1)
@@ -420,9 +420,54 @@ class PollTest(unittest.TestCase):
                          [("issue", "create"), ("issue", "update")])
         intent = Path(self.temp.name, "intent.json")
         self.assertEqual(json.loads(intent.read_text())["phase"], "prepared")
+        self.assertEqual(self.scan()["updated"], 1)
+        self.assertFalse(intent.exists())
+        self.assertEqual(len(native.writes), 3)
+
+    def test_review_cancelled_during_update_keeps_prepared_intent(self):
+        self.scan()
+        self.native.runs = [deepcopy(ASSIGNMENT)]
+        self.gh.pull["head"]["sha"] = "newhead"
+        native = self.native
+
+        def cancelled(*args, **kwargs):
+            if args[:2] == ("issue", "update"):
+                native.issues[0]["status"] = "cancelled"
+            return native(*args, **kwargs)
+
+        self.native = cancelled
+        with self.assertRaises(ValueError):
+            self.scan()
+        intent = Path(self.temp.name, "intent.json")
+        self.assertEqual(json.loads(intent.read_text())["phase"], "prepared")
         with self.assertRaises(ValueError):
             self.scan()
         self.assertTrue(intent.exists())
+        self.assertEqual(len(native.writes), 2)
+
+    def test_prepared_review_status_change_on_final_read_is_not_dispatched(self):
+        self.scan()
+        self.native.runs = [deepcopy(ASSIGNMENT)]
+        self.gh.pull["head"]["sha"] = "newhead"
+        self.native.fail_update = True
+        with self.assertRaises(RuntimeError):
+            self.scan()
+        native = self.native
+        native.fail_update = False
+        reads = 0
+
+        def changed(*args, **kwargs):
+            nonlocal reads
+            if args[:2] == ("issue", "get"):
+                reads += 1
+                if reads == 2:
+                    native.issues[0]["status"] = "cancelled"
+            return native(*args, **kwargs)
+
+        self.native = changed
+        with self.assertRaises(ValueError):
+            self.scan()
+        self.assertTrue(Path(self.temp.name, "intent.json").exists())
         self.assertEqual(len(native.writes), 2)
 
     def test_uncertain_create_never_retried_if_not_visible(self):
@@ -528,8 +573,8 @@ class PollTest(unittest.TestCase):
         self.scan()
         self.assertEqual(len(self.native.writes), 1)
 
-    def test_prepared_update_and_uncertain_rerun_never_auto_retry(self):
-        for failure in ("fail_update", "fail_rerun"):
+    def test_uncertain_rerun_never_auto_retries(self):
+        for failure in ("fail_rerun",):
             with self.subTest(failure=failure):
                 self.native, self.gh = Native(), GitHub()
                 self.scan()
@@ -544,6 +589,115 @@ class PollTest(unittest.TestCase):
                 self.assertEqual(len(self.native.writes), before)
                 Path(self.temp.name, "intent.json").unlink()
 
+    def test_prepared_update_resumes_once_and_preview_preserves_intent(self):
+        self.scan()
+        self.native.runs = [deepcopy(ASSIGNMENT), {
+            "id": "other-run", "status": "completed",
+            "result": {"body": "private-run-sentinel", "state": "ok"}}]
+        self.native.issues[0]["status"] = "done"
+        self.gh.pull["head"]["sha"] = "newhead"
+        self.native.fail_update = True
+        with self.assertRaises(RuntimeError):
+            self.scan()
+        self.native.fail_update = False
+        intent = Path(self.temp.name, "intent.json")
+        before = intent.read_bytes()
+        self.assertNotIn(b"private-run-sentinel", before)
+        self.native.runs[1]["result"]["body"] = "changed"
+        with self.assertRaises(ValueError):
+            self.scan()
+        self.assertEqual(intent.read_bytes(), before)
+        self.native.runs[1]["result"] = {"state": "ok", "body": "private-run-sentinel"}
+        self.scan(False)
+        self.assertEqual(intent.read_bytes(), before)
+        self.assertEqual(len(self.native.writes), 2)
+        self.assertEqual(self.scan()["updated"], 1)
+        self.assertFalse(intent.exists())
+        self.assertEqual(self.scan()["unchanged"], 1)
+        self.assertEqual(len(self.native.writes), 3)
+
+    def test_prepared_update_ambiguous_state_stays_protected(self):
+        for variant in ("cancelled", "owner", "issue_id", "history", "lineage",
+                        "wakeup", "active", "evidence", "marker", "legacy", "missing_history",
+                        "not_found"):
+            with self.subTest(variant=variant), tempfile.TemporaryDirectory() as directory:
+                self.native, self.gh = Native(), GitHub()
+                self.scan(state_dir=directory)
+                self.native.runs = [deepcopy(ASSIGNMENT)]
+                self.gh.pull["head"]["sha"] = "newhead"
+                self.native.fail_update = True
+                with self.assertRaises(RuntimeError):
+                    self.scan(state_dir=directory)
+                self.native.fail_update = False
+                intent = Path(directory, "intent.json")
+                saved = json.loads(intent.read_text())
+                if variant == "cancelled":
+                    self.native.issues[0]["status"] = "cancelled"
+                elif variant == "owner":
+                    self.native.issues[0]["assignee_id"] = "other"
+                elif variant == "issue_id":
+                    saved["issue_id"] = "other"
+                elif variant == "history":
+                    self.native.runs.append({**deepcopy(ASSIGNMENT), "id": "extra"})
+                elif variant == "lineage":
+                    self.native.runs[0]["attribution"]["evidence"]["kind"] = "comment"
+                elif variant == "wakeup":
+                    self.native.wakeups = [{"id": "wake"}]
+                elif variant == "active":
+                    self.native.runs[0]["status"] = "running"
+                elif variant == "evidence":
+                    self.gh.pull["head"]["sha"] = "superseded"
+                elif variant == "marker":
+                    self.native.issues[0]["description"] = "unwritten marker"
+                elif variant == "legacy":
+                    saved.pop("issue_id", None)
+                elif variant == "missing_history":
+                    saved.pop("prior_history_sha256", None)
+                    saved["prior_history"] = deepcopy(self.native.runs)
+                elif variant == "not_found":
+                    self.gh.search[0].update(total_count=0, items=[])
+                poll.save_intent(intent, saved)
+                before = intent.read_bytes()
+                with self.assertRaises(ValueError):
+                    self.scan(state_dir=directory)
+                self.assertEqual(intent.read_bytes(), before)
+                self.assertEqual(len(self.native.writes), 2)
+
+    def test_prepared_recovery_dispatch_failure_is_not_retried(self):
+        self.scan()
+        self.native.runs = [deepcopy(ASSIGNMENT)]
+        self.gh.pull["head"]["sha"] = "newhead"
+        self.native.fail_update = True
+        with self.assertRaises(RuntimeError):
+            self.scan()
+        self.native.fail_update = False
+        self.native.fail_rerun = True
+        with self.assertRaises(RuntimeError):
+            self.scan()
+        intent = Path(self.temp.name, "intent.json")
+        self.assertEqual(json.loads(intent.read_text())["phase"], "dispatching")
+        with self.assertRaises(ValueError):
+            self.scan()
+        self.assertTrue(intent.exists())
+        self.assertEqual(len(self.native.writes), 3)
+
+    def test_dispatching_reconcile_requires_matching_issue_and_precise_direct_run(self):
+        self.scan()
+        self.native.runs = [deepcopy(ASSIGNMENT)]
+        self.gh.pull["head"]["sha"] = "newhead"
+        self.native.fail_rerun = True
+        with self.assertRaises(RuntimeError):
+            self.scan()
+        intent = Path(self.temp.name, "intent.json")
+        for change in ({"issue_id": "other"}, {"kind": "autopilot"},
+                       {"attribution": {"rerun_of_task_id": "old", "precise": False}}):
+            self.native.runs = [{**deepcopy(ASSIGNMENT), "id": "forged",
+                                 "attribution": {"rerun_of_task_id": "old", "precise": True},
+                                 **change}, deepcopy(ASSIGNMENT)]
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.scan()
+            self.assertTrue(intent.exists())
+        self.assertEqual(len(self.native.writes), 3)
     def test_newer_comment_run_not_reused_as_original_trigger(self):
         self.scan()
         self.gh.pull["head"]["sha"] = "newhead"

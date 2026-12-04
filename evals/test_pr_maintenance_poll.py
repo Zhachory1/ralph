@@ -74,8 +74,8 @@ class MaintenanceTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.gh, self.native = GitHub(), Native()
 
-    def scan(self, apply=True):
-        return poll.scan(deepcopy(CONFIG), "ws", "rt", self.temp.name,
+    def scan(self, apply=True, state_dir=None):
+        return poll.scan(deepcopy(CONFIG), "ws", "rt", state_dir or self.temp.name,
                          self.gh, self.native, apply=apply)
 
     def check(self, identifier=1, conclusion="failure", status="completed"):
@@ -307,10 +307,11 @@ class MaintenanceTest(unittest.TestCase):
         self.assertEqual(self.scan()["updated"], 1)
         self.assertIn(notes, issue["description"])
         self.assertIn("issue status Done and read it back", issue["description"])
+        self.assertIn("still assigned", issue["description"])
         self.assertEqual([ref["id"] for ref in poll.managed(issue["description"])["feedback_refs"]], [51])
         self.assertEqual(self.native.writes[-1][0][:2], ("issue", "rerun-task"))
 
-    def test_done_maintenance_defers_new_delta_without_consuming_it(self):
+    def test_done_maintenance_dispatches_new_delta_once_without_status_write(self):
         self.gh.comments = [self.comment()]
         self.scan()
         self.native.runs = [deepcopy(ASSIGNMENT)]
@@ -319,16 +320,15 @@ class MaintenanceTest(unittest.TestCase):
         self.assertEqual(self.native.issues[0]["status"], "done")
         self.assertEqual(len(self.native.writes), 1)
         self.gh.comments.append({**self.comment("New feedback"), "id": 51})
-        self.assertEqual(self.scan()["deferred"], 1)
-        self.assertEqual(len(self.native.writes), 1)
-        self.assertFalse(Path(self.temp.name, "intent.json").exists())
-        self.native.issues[0]["status"] = "in_progress"
         self.assertEqual(self.scan()["updated"], 1)
         self.assertEqual(len(self.native.issues), 1)
         update, rerun = self.native.writes[-2:]
         self.assertIn("--no-start", update[0])
         self.assertNotIn("--status", update[0])
         self.assertIn("--fresh", rerun[0])
+        self.assertEqual(self.native.issues[0]["status"], "done")
+        self.assertEqual(self.scan()["unchanged"], 1)
+        self.assertEqual(len(self.native.writes), 3)
 
     def test_done_maintenance_does_not_overwrite_cancellation_after_final_read(self):
         self.gh.comments = [self.comment()]
@@ -341,12 +341,11 @@ class MaintenanceTest(unittest.TestCase):
 
         def cancelled(*args, **kwargs):
             nonlocal reads
-            result = native(*args, **kwargs)
             if args[:2] == ("issue", "get"):
                 reads += 1
                 if reads == 2:
                     native.issues[0]["status"] = "cancelled"
-            return result
+            return native(*args, **kwargs)
 
         self.native = cancelled
         self.assertEqual(self.scan()["deferred"], 1)
@@ -395,9 +394,56 @@ class MaintenanceTest(unittest.TestCase):
                          [("issue", "create"), ("issue", "update")])
         intent = Path(self.temp.name, "intent.json")
         self.assertEqual(json.loads(intent.read_text())["phase"], "prepared")
+        self.assertEqual(self.scan()["updated"], 1)
+        self.assertFalse(intent.exists())
+        self.assertEqual(len(native.writes), 3)
+
+    def test_maintenance_cancelled_during_update_keeps_prepared_intent(self):
+        self.gh.comments = [self.comment()]
+        self.scan()
+        self.native.runs = [deepcopy(ASSIGNMENT)]
+        self.gh.comments.append({**self.comment("New feedback"), "id": 51})
+        native = self.native
+
+        def cancelled(*args, **kwargs):
+            if args[:2] == ("issue", "update"):
+                native.issues[0]["status"] = "cancelled"
+            return native(*args, **kwargs)
+
+        self.native = cancelled
+        with self.assertRaises(ValueError):
+            self.scan()
+        intent = Path(self.temp.name, "intent.json")
+        self.assertEqual(json.loads(intent.read_text())["phase"], "prepared")
         with self.assertRaises(ValueError):
             self.scan()
         self.assertTrue(intent.exists())
+        self.assertEqual(len(native.writes), 2)
+
+    def test_prepared_maintenance_status_change_on_final_read_is_not_dispatched(self):
+        self.gh.comments = [self.comment()]
+        self.scan()
+        self.native.runs = [deepcopy(ASSIGNMENT)]
+        self.gh.comments.append({**self.comment("New feedback"), "id": 51})
+        self.native.fail_update = True
+        with self.assertRaises(RuntimeError):
+            self.scan()
+        native = self.native
+        native.fail_update = False
+        reads = 0
+
+        def changed(*args, **kwargs):
+            nonlocal reads
+            if args[:2] == ("issue", "get"):
+                reads += 1
+                if reads == 2:
+                    native.issues[0]["status"] = "cancelled"
+            return native(*args, **kwargs)
+
+        self.native = changed
+        with self.assertRaises(ValueError):
+            self.scan()
+        self.assertTrue(Path(self.temp.name, "intent.json").exists())
         self.assertEqual(len(native.writes), 2)
 
     def test_managed_rejects_inconsistent_delta_references(self):
@@ -462,7 +508,8 @@ class MaintenanceTest(unittest.TestCase):
                        "other PR jobs", "publish=false", "do not push", "Never merge",
                        "never rebase or force-push", "restart Paperclip", "delete data",
                        "write native issue status Done", "read it back",
-                       "no-action", "unresolved repair", "independent PR review"):
+                       "no-action", "unresolved repair", "independent PR review",
+                       "cancelled", "still assigned", "before provider writes"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, brief)
         self.assertNotIn("wakeups, helpers", brief)
@@ -692,17 +739,103 @@ class MaintenanceTest(unittest.TestCase):
             self.scan()
         self.assertEqual(len(self.native.writes), 1)
 
-    def test_update_uncertainty_never_retries_blindly(self):
-        self.gh.comments = [self.comment()]
+    def test_prepared_update_resumes_once_and_preview_preserves_intent(self):
+        self.gh.comments = [self.comment("private-feedback-sentinel")]
         self.scan()
-        self.native.runs = [deepcopy(ASSIGNMENT)]
-        self.gh.comments[0]["body"] = "Edited feedback"
+        self.native.runs = [deepcopy(ASSIGNMENT), {
+            "id": "other-run", "status": "completed",
+            "result": {"body": "private-run-sentinel", "state": "ok"}}]
+        self.native.issues[0]["status"] = "done"
+        self.gh.comments.append({**self.comment("New feedback"), "id": 51})
         self.native.fail_update = True
         with self.assertRaises(RuntimeError):
             self.scan()
+        self.native.fail_update = False
+        intent = Path(self.temp.name, "intent.json")
+        before = intent.read_bytes()
+        self.assertNotIn(b"private-run-sentinel", before)
+        self.assertNotIn(b"private-feedback-sentinel", before)
+        self.native.runs[1]["result"]["body"] = "changed"
         with self.assertRaises(ValueError):
             self.scan()
+        self.assertEqual(intent.read_bytes(), before)
+        self.native.runs[1]["result"] = {"state": "ok", "body": "private-run-sentinel"}
+        self.scan(False)
+        self.assertEqual(intent.read_bytes(), before)
         self.assertEqual(len(self.native.writes), 2)
+        self.assertEqual(self.scan()["updated"], 1)
+        self.assertFalse(intent.exists())
+        self.assertEqual(self.scan()["unchanged"], 1)
+        self.assertEqual(len(self.native.writes), 3)
+
+    def test_prepared_update_ambiguous_state_stays_protected(self):
+        for variant in ("cancelled", "owner", "issue_id", "history", "lineage",
+                        "wakeup", "active", "evidence", "marker", "legacy", "snapshot",
+                        "missing_history", "not_found"):
+            with self.subTest(variant=variant), tempfile.TemporaryDirectory() as directory:
+                self.native, self.gh = Native(), GitHub()
+                self.gh.comments = [self.comment()]
+                self.scan(state_dir=directory)
+                self.native.runs = [deepcopy(ASSIGNMENT)]
+                self.gh.comments.append({**self.comment("New feedback"), "id": 51})
+                self.native.fail_update = True
+                with self.assertRaises(RuntimeError):
+                    self.scan(state_dir=directory)
+                self.native.fail_update = False
+                intent = Path(directory, "intent.json")
+                saved = json.loads(intent.read_text())
+                if variant == "cancelled":
+                    self.native.issues[0]["status"] = "cancelled"
+                elif variant == "owner":
+                    self.native.issues[0]["assignee_id"] = "other"
+                elif variant == "issue_id":
+                    saved["issue_id"] = "other"
+                elif variant == "history":
+                    self.native.runs.append({**deepcopy(ASSIGNMENT), "id": "extra"})
+                elif variant == "lineage":
+                    self.native.runs[0]["attribution"]["evidence"]["kind"] = "comment"
+                elif variant == "wakeup":
+                    self.native.wakeups = [{"id": "wake"}]
+                elif variant == "active":
+                    self.native.runs[0]["status"] = "running"
+                elif variant == "evidence":
+                    self.gh.comments[0]["body"] = "Superseded feedback"
+                elif variant == "marker":
+                    self.native.issues[0]["description"] = "unwritten marker"
+                elif variant == "legacy":
+                    saved.pop("issue_id", None)
+                elif variant == "snapshot":
+                    saved.pop("snapshot", None)
+                elif variant == "missing_history":
+                    saved.pop("prior_history_sha256", None)
+                    saved["prior_history"] = deepcopy(self.native.runs)
+                elif variant == "not_found":
+                    self.gh.search[0].update(total_count=0, items=[])
+                poll.common.save_intent(intent, saved)
+                before = intent.read_bytes()
+                with self.assertRaises(ValueError):
+                    self.scan(state_dir=directory)
+                self.assertEqual(intent.read_bytes(), before)
+                self.assertEqual(len(self.native.writes), 2)
+
+    def test_prepared_recovery_dispatch_failure_is_not_retried(self):
+        self.gh.comments = [self.comment()]
+        self.scan()
+        self.native.runs = [deepcopy(ASSIGNMENT)]
+        self.gh.comments.append({**self.comment("New feedback"), "id": 51})
+        self.native.fail_update = True
+        with self.assertRaises(RuntimeError):
+            self.scan()
+        self.native.fail_update = False
+        self.native.fail_rerun = True
+        with self.assertRaises(RuntimeError):
+            self.scan()
+        intent = Path(self.temp.name, "intent.json")
+        self.assertEqual(json.loads(intent.read_text())["phase"], "dispatching")
+        with self.assertRaises(ValueError):
+            self.scan()
+        self.assertTrue(intent.exists())
+        self.assertEqual(len(self.native.writes), 3)
 
     def test_uncertain_committed_rerun_reconciles_without_duplicate(self):
         self.gh.comments = [self.comment()]
