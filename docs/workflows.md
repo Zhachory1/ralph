@@ -30,6 +30,13 @@ for external waits; a comment about future work is not a continuation.
 Keep existing required human product/design/merge gates until the owner adopts
 a replacement policy. Do not add manager acceptance for ordinary in-scope handoffs.
 
+The [local MCP bridge](../compose/MULTICA.md#connect-local-agents-to-ralph-over-mcp)
+can file a CTO advice request or start a new Ralph issue in PRD. It returns the
+issue reference immediately after acceptance. The local caller can check status
+and recent agent reports later; it does not wait for an agent to finish.
+MCP submissions do not constitute owner approval, skip workflow stages, or
+grant PR, publishing, or deployment authority.
+
 ## PR loops
 
 The review and maintenance discovery cadence is every 15 minutes.
@@ -61,6 +68,9 @@ Native records retain source identity and admitted evidence; replay is a no-op.
 An uncertain write stops further admissions until native evidence reconciles it.
 This is not a multi-host exactly-once guarantee or a token permission boundary.
 Do not run the old Autopilot and host poller together.
+Optional MCP calls `request_review` and `maintain_pr` use this same intake for
+one explicit PR. They do not create GitHub review requests, change permission
+scope or publishing policy, or take ownership from another flow.
 
 These standalone PR issues track finite jobs, not the lifetime of the PR.
 A review job is Done after its authorized review/report and handled receipt

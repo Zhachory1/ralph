@@ -76,6 +76,65 @@ agent runs, or recurring Autopilots are created. PR discovery's intended cadence
 remains 15 minutes; provider credentials, repository scope, and spend bounds
 must exist before enabling that work.
 
+## Connect local agents to Ralph over MCP
+
+The optional stdio bridge uses the existing signed-in Multica CLI. It does not
+need a GitHub App or expose a server port. Install `uv` and use Python 3.10 or
+newer for this bridge; the normal Ralph offline suite does not require the MCP
+SDK.
+
+After the workspace setup above, find the Ralph project and the Chief Technology
+Officer agent in Multica. Use their IDs, the workspace ID, and the authorized
+owner account's user ID in your **local** client configuration. Get the owner's
+`id` from `multica --profile ralph user profile get --output json`.
+For OpenCode, run this from the project that should have
+access (replace the placeholder paths and IDs):
+
+```sh
+mkdir -p -m 700 "$HOME/.local/share/ralph-mcp"
+opencode mcp add ralph -- /absolute/path/to/uv run --script \
+  /absolute/path/to/ralph/bootstrap/ralph_mcp.py \
+  --cli "$HOME/.local/share/ralph-multica/bin/multica" --profile ralph \
+  --workspace WORKSPACE_UUID --project RALPH_PROJECT_UUID --cto-agent CTO_AGENT_UUID \
+  --owner-user OWNER_USER_UUID \
+  --state-dir "$HOME/.local/share/ralph-mcp" --enable-writes
+```
+
+For other MCP clients, use the same executable and arguments as a local stdio
+server. Keep the resulting configuration out of public Git. With
+`--enable-writes`, a call to `ask_cto` or `submit_work` may start a paid native
+run. Omit the flag if the client should only read receipts already saved in that
+state directory. Do not make the bridge available to clients or repositories
+you do not trust with that workspace profile.
+
+Example tool calls:
+
+- `ask_cto`: `{ "request_id": "<fresh-uuid>", "question": "Which of these two designs is simpler to operate?" }`
+- `submit_work`: `{ "request_id": "<fresh-uuid>", "title": "Document rollback", "description": "Propose a short rollback section for the approved repository." }`
+- `get_work`: `{ "issue_id": "<returned-issue-uuid>" }`
+
+Use the **same** request UUID when retrying the same submission, and share the
+same private state directory between clients for that deployment. A receipt
+means Multica accepted the issue, not that the run started or finished.
+
+To enable single-PR tools, also pass `--pr-runtime OPENCODE_RUNTIME_UUID` and
+`--pr-state-dir /absolute/path/to/pr-review-state`. Use **the same state
+directory as both PR pollers**, not the MCP receipt directory. Add
+`--review-config /absolute/path/to/assigned-review.json` for `request_review`
+and/or `--maintenance-config /absolute/path/to/pr-maintenance.json` for
+`maintain_pr`. Use the private configuration files described below.
+The shared directory and lock must already exist. On a fresh setup, initialize
+them with a normal poller preview (omit `--apply`) before using these tools.
+
+Both tools take `pr_url`, for example
+`{"pr_url":"https://github.com/example/project/pull/42"}`. They check only that PR.
+`request_review` requires an existing GitHub request for the configured reviewer;
+it does not create one. `maintain_pr` admits only new eligible CI, conflict, or
+feedback evidence. Neither bypasses scope, publishing policy, or canonical
+ownership: a PR already owned by another flow defers rather than being reassigned.
+Use `get_work` with the returned `issue_id` when intake finds an owned native job.
+These calls can start paid work but do not load a schedule.
+
 ## Code-only assigned-review discovery
 
 This separate setup requires an existing **PR Review Agent** on the selected

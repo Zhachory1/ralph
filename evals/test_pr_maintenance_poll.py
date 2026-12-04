@@ -2,6 +2,8 @@
 
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 from pathlib import Path
 import shutil
@@ -9,9 +11,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from bootstrap import pr_maintenance_poll as poll
-from evals.test_pr_review_poll import ASSIGNMENT, GitHub as ReviewGitHub, Native as ReviewNative
+from evals.test_pr_review_poll import ASSIGNMENT, KEY, SCOPE, GitHub as ReviewGitHub, Native as ReviewNative
 
 
 CONFIG = {"author_login": "author", "author_id": 11, "publisher_login": "publisher",
@@ -74,9 +77,163 @@ class MaintenanceTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.gh, self.native = GitHub(), Native()
 
-    def scan(self, apply=True, state_dir=None):
+    def scan(self, apply=True, state_dir=None, pr=None):
         return poll.scan(deepcopy(CONFIG), "ws", "rt", state_dir or self.temp.name,
-                         self.gh, self.native, apply=apply)
+                         self.gh, self.native, apply=apply, pr=pr)
+
+    def test_targeted_create_replay_scope_and_ownership(self):
+        url = "https://github.com/owner/repo/pull/7"
+        with poll.common.state_guard(self.temp.name):
+            pass
+        self.assertNotIn("issue", self.scan(pr=url))
+        self.assertFalse(self.native.writes)
+        self.gh.checks = [self.check()]
+        result = self.scan(pr=url)
+        self.assertEqual(result["issue"], {"id": "i1", "identifier": "RAL-1"})
+        self.assertEqual(result["created"], 1)
+        self.assertFalse(any(call[0] == "search/issues" for call in self.gh.calls))
+        self.assertEqual(self.scan(pr=url)["unchanged"], 1)
+        self.assertNotIn("issue", self.scan())
+        self.assertEqual(len(self.native.writes), 1)
+        self.native.issues[0]["assignee_id"] = "review-agent"
+        self.assertNotIn("issue", self.scan(pr=url))
+        self.native.issues[0]["assignee_id"] = "agent"
+        self.gh.pull["user"]["id"] = 12
+        self.assertNotIn("issue", self.scan(pr=url))
+        self.gh.pull["user"]["id"] = 11
+        self.native.issues[0]["identifier"] = ""
+        self.assertNotIn("issue", self.scan(pr=url))
+        self.native.issues[0]["identifier"] = "RAL-1"
+        self.native.issues[0]["description"] = poll.common.block({
+            "source": KEY, "url": url, "head": "head", "base": "base",
+            "generation": 55, "scope": SCOPE})
+        self.assertNotIn("issue", self.scan(pr=url))
+        self.native.issues[0]["description"] = url
+        self.assertNotIn("issue", self.scan(pr=url))
+        self.assertEqual(len(self.native.writes), 1)
+
+    def test_targeted_other_pending_intent_is_never_consumed(self):
+        url = "https://github.com/owner/repo/pull/7"
+        self.gh.comments = [self.comment()]
+        self.scan()
+        self.native.runs = [deepcopy(ASSIGNMENT)]
+        self.gh.comments.append({**self.comment("New feedback"), "id": 51})
+        self.native.fail_update = True
+        with self.assertRaises(RuntimeError):
+            self.scan()
+        self.native.fail_update = False
+        intent = Path(self.temp.name, "intent.json")
+        before, writes = intent.read_bytes(), len(self.native.writes)
+        with self.assertRaises(ValueError):
+            self.scan(pr=url.replace("/7", "/8"))
+        self.assertEqual(intent.read_bytes(), before)
+        self.assertEqual(len(self.native.writes), writes)
+        self.gh.pull["base"]["repo"]["id"] = 456
+        with self.assertRaises(ValueError):
+            self.scan(pr=url)
+        self.assertEqual(intent.read_bytes(), before)
+        self.assertEqual(len(self.native.writes), writes)
+        self.gh.pull["base"]["repo"]["id"] = 123
+        self.assertEqual(self.scan(False, pr=url)["issue"], {"id": "i1", "identifier": "RAL-1"})
+        self.assertEqual(intent.read_bytes(), before)
+        result = self.scan(pr=url)
+        self.assertEqual(result["issue"], {"id": "i1", "identifier": "RAL-1"})
+        self.assertEqual(result["updated"], 1)
+        self.assertEqual(self.scan(pr=url)["unchanged"], 1)
+
+    def test_targeted_recovery_requires_stable_provider_identity(self):
+        url = "https://github.com/owner/repo/pull/7"
+        self.gh.checks = [self.check()]
+        self.native.commit_then_fail_create = True
+        with self.assertRaises(RuntimeError):
+            self.scan()
+        self.native.commit_then_fail_create = False
+        intent = Path(self.temp.name, "intent.json")
+        before, writes = intent.read_bytes(), len(self.native.writes)
+        for changes in ({"id": 456}, {"id": True}, {"full_name": "owner/other"}):
+            with self.subTest(changes=changes):
+                self.gh.pull["base"]["repo"].update(changes)
+                calls = len(self.native.calls)
+                with self.assertRaises(ValueError):
+                    self.scan(pr=url)
+                self.assertEqual(intent.read_bytes(), before)
+                self.assertEqual(len(self.native.writes), writes)
+                self.assertFalse(any(args[:2] == ("issue", "pull-requests")
+                                     for args, _ in self.native.calls[calls:]))
+                self.gh.pull["base"]["repo"] = {"id": 123, "full_name": "owner/repo"}
+        self.gh.pull["state"] = "closed"
+        self.scan(pr=url)
+        self.assertFalse(intent.exists())
+        self.assertEqual(len(self.native.writes), writes)
+
+    def test_targeted_receipt_survives_repository_rename(self):
+        self.gh.checks = [self.check()]
+        self.scan()
+        self.gh.pull["base"]["repo"]["full_name"] = "owner/renamed"
+        self.gh.pull["html_url"] = "https://github.com/owner/renamed/pull/7"
+        scope = {**CONFIG, "repositories": ["owner/renamed"]}
+        gh = self.gh
+
+        def renamed(endpoint, **kwargs):
+            return gh(endpoint.replace("repos/owner/renamed/", "repos/owner/repo/"), **kwargs)
+
+        result = poll.scan(scope, "ws", "rt", self.temp.name, renamed, self.native,
+                           apply=True, pr=self.gh.pull["html_url"])
+        self.assertEqual(result["issue"], {"id": "i1", "identifier": "RAL-1"})
+        self.assertEqual(result["unchanged"], 1)
+        self.assertEqual(len(self.native.writes), 1)
+
+    def test_targeted_dispatched_recovery_requires_identity_not_eligibility(self):
+        url = "https://github.com/owner/repo/pull/7"
+        self.gh.comments = [self.comment()]
+        self.scan()
+        self.native.runs = [deepcopy(ASSIGNMENT)]
+        self.gh.comments.append({**self.comment("New feedback"), "id": 51})
+        self.native.commit_then_fail_rerun = True
+        with self.assertRaises(RuntimeError):
+            self.scan()
+        intent = Path(self.temp.name, "intent.json")
+        self.assertEqual(json.loads(intent.read_text())["phase"], "dispatching")
+        before, writes = intent.read_bytes(), len(self.native.writes)
+        self.gh.pull["base"]["repo"]["id"] = 456
+        with self.assertRaises(ValueError):
+            self.scan(pr=url)
+        self.assertEqual(intent.read_bytes(), before)
+        self.assertEqual(len(self.native.writes), writes)
+        self.gh.pull["base"]["repo"]["id"] = 123
+        self.gh.pull["state"] = "closed"
+        self.scan(pr=url)
+        self.assertFalse(intent.exists())
+        self.assertEqual(len(self.native.writes), writes)
+
+    def test_targeted_state_must_already_exist(self):
+        url = "https://github.com/owner/repo/pull/7"
+        missing = Path(self.temp.name, "missing")
+        with self.assertRaises((ValueError, OSError)):
+            self.scan(False, state_dir=missing, pr=url)
+        self.assertFalse(missing.exists())
+        with self.assertRaises((ValueError, OSError)):
+            self.scan(False, pr=url)
+        lock = Path(self.temp.name, "lock")
+        self.assertFalse(lock.exists())
+        lock.write_text("")
+        lock.chmod(0o644)
+        with self.assertRaises(ValueError):
+            self.scan(False, pr=url)
+        self.assertFalse(self.native.writes)
+
+    def test_cli_forwards_target(self):
+        url = "https://github.com/owner/repo/pull/7"
+        config = Path(self.temp.name, "config.json")
+        config.write_text(json.dumps(CONFIG))
+        config.chmod(0o600)
+        argv = ["poll", "--cli", "/cli", "--profile", "profile", "--workspace", "ws",
+                "--runtime", "rt", "--config", str(config), "--state-dir", self.temp.name,
+                "--pr", url, "--apply"]
+        with patch.object(sys, "argv", argv), patch.object(poll, "scan", return_value={}) as scan, \
+                redirect_stdout(StringIO()):
+            self.assertEqual(poll.main(), 0)
+        self.assertEqual(scan.call_args.kwargs, {"apply": True, "pr": url})
 
     def check(self, identifier=1, conclusion="failure", status="completed"):
         completed = (datetime(2026, 1, 1, tzinfo=timezone.utc)
