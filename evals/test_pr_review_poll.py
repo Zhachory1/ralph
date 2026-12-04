@@ -72,7 +72,6 @@ class Native:
         self.emit_assignment = True
         self.links = {}
         self.wakeups = []
-        self.ignore_status = False
 
     def __call__(self, *args, stdin=None):
         self.calls.append((args, stdin))
@@ -118,7 +117,7 @@ class Native:
             issue = next(i for i in self.issues if i["id"] == args[2])
             issue["description"] = stdin
             issue["description_revision"] += 1
-            if "--status" in args and not self.ignore_status:
+            if "--status" in args:
                 issue["status"] = args[args.index("--status") + 1]
             if self.fail_update:
                 raise RuntimeError("uncertain update")
@@ -318,13 +317,27 @@ class PollTest(unittest.TestCase):
         self.scan()
         update, rerun = self.native.writes[-2:]
         self.assertIn("--description-base-revision", update[0])
+        self.assertEqual(update[1].count("issue status Done and read it back"), 1)
         self.assertIn("--no-start", update[0])
         self.assertEqual(rerun[0][:3], ("issue", "rerun-task", "old"))
         self.assertIn("--fresh", rerun[0])
         self.scan()
         self.assertEqual(len(self.native.writes), 3)
 
-    def test_done_review_reopens_only_for_new_generation_before_rerun(self):
+    def test_legacy_review_update_carries_completion_instructions(self):
+        self.scan()
+        self.native.runs = [deepcopy(ASSIGNMENT)]
+        issue = self.native.issues[0]
+        notes = "\n\nOperator notes\n\nLeave the managed admission JSON unchanged."
+        issue["description"] = poll.block(poll.managed(issue["description"])) + notes
+        self.gh.pull["head"]["sha"] = "newhead"
+        self.assertEqual(self.scan()["updated"], 1)
+        self.assertIn(notes, issue["description"])
+        self.assertIn("issue status Done and read it back", issue["description"])
+        self.assertEqual(poll.managed(issue["description"])["head"], "newhead")
+        self.assertEqual(self.native.writes[-1][0][:2], ("issue", "rerun-task"))
+
+    def test_done_review_defers_new_generation_without_consuming_it(self):
         self.scan()
         self.native.runs = [deepcopy(ASSIGNMENT)]
         self.native.issues[0]["status"] = "done"
@@ -334,38 +347,44 @@ class PollTest(unittest.TestCase):
         self.gh.events[0].append({"id": 56, "event": "review_requested",
                                   "created_at": "2026-01-02T00:00:00Z",
                                   "requested_reviewer": {"login": "reviewer"}})
-        native = self.native
-
-        def observed(*args, **kwargs):
-            if args[:2] == ("issue", "rerun-task"):
-                self.assertEqual(native.issues[0]["status"], "in_progress")
-            return native(*args, **kwargs)
-
-        self.native = observed
+        self.assertEqual(self.scan()["deferred"], 1)
+        self.assertEqual(len(self.native.writes), 1)
+        self.assertFalse(Path(self.temp.name, "intent.json").exists())
+        self.native.issues[0]["status"] = "in_progress"
         self.assertEqual(self.scan()["updated"], 1)
-        self.assertEqual(len(native.issues), 1)
-        update, rerun = native.writes[-2:]
+        self.assertEqual(len(self.native.issues), 1)
+        update, rerun = self.native.writes[-2:]
         self.assertIn("--no-start", update[0])
-        self.assertEqual(update[0][update[0].index("--status") + 1], "in_progress")
+        self.assertNotIn("--status", update[0])
         self.assertIn("--fresh", rerun[0])
 
-    def test_done_review_status_must_persist_before_dispatch(self):
+    def test_done_review_does_not_overwrite_cancellation_after_final_read(self):
         self.scan()
         self.native.runs = [deepcopy(ASSIGNMENT)]
         self.native.issues[0]["status"] = "done"
-        self.native.ignore_status = True
         self.gh.pull["head"]["sha"] = "newhead"
-        with self.assertRaisesRegex(ValueError, "reconciliation"):
-            self.scan()
-        self.assertEqual([args[:2] for args, _ in self.native.writes],
-                         [("issue", "create"), ("issue", "update")])
-        with self.assertRaises(ValueError):
-            self.scan()
+        native = self.native
+        reads = 0
+
+        def cancelled(*args, **kwargs):
+            nonlocal reads
+            result = native(*args, **kwargs)
+            if args[:2] == ("issue", "get"):
+                reads += 1
+                if reads == 2:
+                    native.issues[0]["status"] = "cancelled"
+            return result
+
+        self.native = cancelled
+        self.assertEqual(self.scan()["deferred"], 1)
+        self.assertEqual(self.scan()["deferred"], 1)
+        self.assertEqual(native.issues[0]["status"], "cancelled")
+        self.assertEqual(len(native.writes), 1)
 
     def test_review_status_change_before_update_defers(self):
         self.scan()
         self.native.runs = [deepcopy(ASSIGNMENT)]
-        self.native.issues[0]["status"] = "done"
+        self.native.issues[0]["status"] = "in_review"
         self.gh.pull["head"]["sha"] = "newhead"
         native = self.native
         reads = 0

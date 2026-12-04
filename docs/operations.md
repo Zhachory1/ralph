@@ -52,8 +52,11 @@ Save the evidence, update the native job to Done, and verify the persisted statu
 Status read-back and dispatch are not one atomic operation; a concurrent UI
 change after the read remains possible. Do not claim a server-side status lock.
 Do not confuse that job status with approval or merging of the underlying PR.
-Genuinely new evidence may reactivate the same canonical job; receipt replay must
-not create work. Keep the separate feature workflow's real human gates intact.
+The pinned CLI cannot make a status update conditional on the issue revision.
+Both pollers defer new evidence on Done or cancelled issues without recording it
+as admitted or starting a run. If new work is authorized on a Done issue, an
+operator can move that same issue to In Progress with `--no-start`; the next scan
+rechecks evidence and activity before dispatch. Receipt replay must not create work.
 
 ## Recover saved work
 
