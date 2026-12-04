@@ -53,6 +53,8 @@ intake or provider outcomes. Keep existing email requirements, test allowances,
 and the $50 lifetime hard stop unchanged.
 Chat checkpoints use JSON text in a string-valued issue metadata key. Decode the
 bare string returned by `metadata get`; there is no `value` response wrapper.
+Read-only and empty-batch-only probes leave the whole checkpoint unchanged and
+dispatch no response work, even when the scan finds nothing actionable.
 The issue's complete metadata map is limited to 8 KB. Keep checkpoints bounded,
 retain completed evidence in native issue/run records, and stop rather than
 discard uncertain work or reset state.

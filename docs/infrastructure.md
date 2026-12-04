@@ -30,6 +30,8 @@ the importer, which neither registers this extra role nor changes existing
 external roles. The `run_only` Autopilot is paused with zero
 triggers. Existing Google credential scopes do not change. Checkpoint metadata
 belongs on an existing native control/verification issue, not in public Git.
+Read-only probes leave that checkpoint unchanged under the
+[triage task policy](../agents/autopilots/chat-triage.md#admission-and-checkpoints).
 
 - Startup and login: [Multica setup](../compose/MULTICA.md).
 - Native handoffs: [workflows](workflows.md).

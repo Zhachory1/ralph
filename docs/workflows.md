@@ -72,9 +72,11 @@ actual owner mention annotation; exclude self-authored messages, bots and `@all`
 Do not backfill pre-activation messages. Newly discovered DMs use the account
 activation cutoff so their first request is not lost. Confirm native response
 dispatch or existing work/delivery before checkpointing an admitted source.
-Keep threaded replies in the original thread and unthreaded DM replies in the
-original DM space. The importer does not register this extra
-role or update the privately configured correspondence roles.
+In spaces or sessions that support thread replies, keep threaded replies in the
+original thread. For an ordinary human DM, reply with plain text in the same DM
+even if the source includes `thread.name`; omit `thread` and `messageReplyOption`.
+The importer does not register this extra role or update the privately configured
+correspondence roles.
 
 Gmail remains integration work: keep the
 existing Desktop OAuth client, private runtime preferences, and same-day timing
