@@ -26,6 +26,15 @@ The lock does not cover operator status changes. Intake does not write issue
 status when updating an existing job.
 Owner login and a registered OpenCode runtime remain required.
 
+The native Chat Triage Agent uses GPT-5.4 mini; it triages selected Google Chat
+sources before the existing Correspondence Agent. Its brief is separate from
+the importer, which neither registers this extra role nor changes existing
+external roles. The `run_only` Autopilot is paused with zero
+triggers. Existing Google credential scopes do not change. Checkpoint metadata
+belongs on an existing native control/verification issue, not in public Git.
+Read-only probes leave that checkpoint unchanged under the
+[triage task policy](../agents/autopilots/chat-triage.md#admission-and-checkpoints).
+
 - Startup and login: [Multica setup](../compose/MULTICA.md).
 - Native handoffs: [workflows](workflows.md).
 - Limits, rollback, and runtime checks: [operations](operations.md).

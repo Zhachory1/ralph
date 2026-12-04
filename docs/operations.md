@@ -58,6 +58,21 @@ as admitted or starting a run. If new work is authorized on a Done issue, an
 operator can move that same issue to In Progress with `--no-start`; the next scan
 rechecks evidence and activity before dispatch. Receipt replay must not create work.
 
+The Chat Triage `run_only` Autopilot is paused and has zero
+triggers; this does not mean automatic DM intake or live Chat replies. Native
+settings enforce GPT-5.4 mini and one concurrent triage run, but no-send behavior
+is task policy, not a read-only OAuth boundary. Do not infer a hard cost limit or
+exactly-once processing. Synthetic classifier checks do not establish real DM
+intake or provider outcomes. Keep existing email requirements, test allowances,
+and the $50 lifetime hard stop unchanged.
+Chat checkpoints use JSON text in a string-valued issue metadata key. Decode the
+bare string returned by `metadata get`; there is no `value` response wrapper.
+Read-only and empty-batch-only probes leave the whole checkpoint unchanged and
+dispatch no response work, even when the scan finds nothing actionable.
+The issue's complete metadata map is limited to 8 KB. Keep checkpoints bounded,
+retain completed evidence in native issue/run records, and stop rather than
+discard uncertain work or reset state.
+
 ## Recover saved work
 
 Persist the wait and its owner before yielding. Verify the native wakeup and its
