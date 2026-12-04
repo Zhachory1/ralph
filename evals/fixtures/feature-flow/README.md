@@ -11,7 +11,9 @@ The native engineer owns `bootstrap/asset_summary.py`,
 The `feature-fixture` check runs the real offline suite and CLI on the exact
 PR head. Do not weaken the check, skip tests, or replace missing setup with
 invented success. The workflow uses a pinned checkout action and a read-only
-token without persisted checkout credentials.
+token without persisted checkout credentials. It runs only for the same-repo
+`test/feature-flow` head, and its whitespace check covers the committed PR
+range.
 
 ## Controlled rework
 
