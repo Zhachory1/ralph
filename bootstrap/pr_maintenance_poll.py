@@ -503,7 +503,7 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False):
                     raise ValueError("ambiguous prepared snapshot")
                 common.resume_prepared(cli, issue, workspace, agent, intent, intent_path, found,
                                        lambda repo, number: snapshot(gh, scope, repo, number),
-                                       managed, raw, apply)
+                                       managed, raw, COMPLETION_BRIEF, apply)
                 return {"candidates": len(found), "created": 0, "updated": int(apply),
                         "deferred": 0, "unchanged": 0}
             elif intent["kind"] == "update" and intent["phase"] == "dispatching":
@@ -582,6 +582,13 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False):
                         or updated.get("status") != latest.get("status")
                         or common.idle_runs(cli, updated, agent) != runs
                         or snapshot(gh, scope, repo, number) != current):
+                    raise ValueError("updated issue requires reconciliation")
+                final = cli("issue", "get", issue["id"])
+                if (final.get("id") != issue["id"] or not common.owned(final, workspace, agent)
+                        or final.get("status") != updated.get("status")
+                        or final.get("status") == "cancelled" or final.get("description") != text
+                        or type(updated.get("description_revision")) is not int
+                        or final.get("description_revision") != updated["description_revision"]):
                     raise ValueError("updated issue requires reconciliation")
                 intent["phase"] = "dispatching"
                 common.save_intent(intent_path, intent)

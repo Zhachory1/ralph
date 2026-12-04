@@ -470,6 +470,74 @@ class PollTest(unittest.TestCase):
         self.assertTrue(Path(self.temp.name, "intent.json").exists())
         self.assertEqual(len(native.writes), 2)
 
+    def test_prepared_review_requires_briefs_on_final_read(self):
+        for brief in (poll.STARTUP_BRIEF, poll.COMPLETION_BRIEF):
+            with self.subTest(brief=brief), tempfile.TemporaryDirectory() as directory:
+                self.native, self.gh = Native(), GitHub()
+                self.scan(state_dir=directory)
+                self.native.runs = [deepcopy(ASSIGNMENT)]
+                self.gh.pull["head"]["sha"] = "newhead"
+                self.native.fail_update = True
+                with self.assertRaises(RuntimeError):
+                    self.scan(state_dir=directory)
+                native = self.native
+                native.fail_update = False
+                intent = Path(directory, "intent.json")
+                before = intent.read_bytes()
+                marker = poll.managed(native.issues[0]["description"])
+                reads = 0
+
+                def changed(*args, **kwargs):
+                    nonlocal reads
+                    if args[:2] == ("issue", "get"):
+                        reads += 1
+                        if reads == 2:
+                            native.issues[0]["description"] = native.issues[0]["description"].replace(brief, "")
+                    return native(*args, **kwargs)
+
+                self.native = changed
+                with self.assertRaises(ValueError):
+                    self.scan(state_dir=directory)
+                self.assertEqual(poll.managed(native.issues[0]["description"]), marker)
+                self.assertEqual(intent.read_bytes(), before)
+                self.assertEqual(len(native.writes), 2)
+
+    def test_review_final_read_after_provider_refresh_blocks_changes(self):
+        for change in ("cancelled", "owner", "description", "revision"):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as directory:
+                self.native, self.gh = Native(), GitHub()
+                self.scan(state_dir=directory)
+                self.native.runs = [deepcopy(ASSIGNMENT)]
+                self.native.issues[0]["status"] = "done"
+                self.gh.pull["head"]["sha"] = "newhead"
+                native, github = self.native, self.gh
+                mutated = False
+
+                def changed(endpoint, **kwargs):
+                    nonlocal mutated
+                    result = github(endpoint, **kwargs)
+                    if (not mutated and endpoint.endswith("/events")
+                            and native.writes[-1][0][:2] == ("issue", "update")):
+                        mutated = True
+                        issue = native.issues[0]
+                        if change == "cancelled":
+                            issue["status"] = "cancelled"
+                        elif change == "owner":
+                            issue["assignee_id"] = "other"
+                        elif change == "description":
+                            issue["description"] += "\nchanged"
+                        else:
+                            issue["description_revision"] += 1
+                    return result
+
+                self.gh = changed
+                with self.assertRaises(ValueError):
+                    self.scan(state_dir=directory)
+                self.assertTrue(mutated)
+                intent = Path(directory, "intent.json")
+                self.assertEqual(json.loads(intent.read_text())["phase"], "prepared")
+                self.assertEqual(len(native.writes), 2)
+
     def test_uncertain_create_never_retried_if_not_visible(self):
         self.native.uncertain = True
         with self.assertRaises(RuntimeError):

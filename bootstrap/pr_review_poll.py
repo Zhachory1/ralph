@@ -429,7 +429,7 @@ def history_digest(runs):
 
 
 def resume_prepared(cli, issue, workspace, agent, intent, intent_path, found, evidence,
-                    marker, expected, apply):
+                    marker, expected, completion_brief, apply):
     data = intent["data"]
     matches = [(repo, number) for repo, number in found
                if f"https://github.com/{repo}/pull/{number}".lower() == data["url"].lower()]
@@ -438,10 +438,12 @@ def resume_prepared(cli, issue, workspace, agent, intent, intent_path, found, ev
         raise ValueError("ambiguous prepared update")
 
     def check(current):
+        text = current.get("description") or ""
         if (current.get("id") != intent["issue_id"] or not owned(current, workspace, agent)
                 or not isinstance(current.get("status"), str) or not current["status"]
                 or current["status"] == "cancelled"
-                or marker(current.get("description") or "") != data):
+                or not isinstance(text, str) or marker(text) != data
+                or STARTUP_BRIEF not in text or completion_brief not in text):
             raise ValueError("prepared update requires reconciliation")
         runs = idle_runs(cli, current, agent)
         if (runs is None or history_digest(runs) != intent.get("prior_history_sha256")
@@ -521,7 +523,7 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False):
             elif intent["kind"] == "update" and intent["phase"] == "prepared":
                 resume_prepared(cli, issue, workspace, agent, intent, intent_path, found,
                                 lambda repo, number: fresh(gh, scope, repo, number),
-                                managed, intent["data"], apply)
+                                managed, intent["data"], COMPLETION_BRIEF, apply)
                 return {"candidates": len(found), "created": 0, "updated": int(apply),
                         "deferred": 0, "unchanged": 0}
             elif intent["kind"] == "update" and intent["phase"] == "dispatching":
@@ -594,6 +596,13 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False):
                         or updated.get("status") != latest.get("status")
                         or idle_runs(cli, updated, agent) != runs
                         or fresh(gh, scope, repo, number) != data):
+                    raise ValueError("updated issue requires manual reconciliation")
+                final = cli("issue", "get", issue["id"])
+                if (final.get("id") != issue["id"] or not owned(final, workspace, agent)
+                        or final.get("status") != updated.get("status")
+                        or final.get("status") == "cancelled" or final.get("description") != new_text
+                        or type(updated.get("description_revision")) is not int
+                        or final.get("description_revision") != updated["description_revision"]):
                     raise ValueError("updated issue requires manual reconciliation")
                 intent["phase"] = "dispatching"
                 save_intent(intent_path, intent)
