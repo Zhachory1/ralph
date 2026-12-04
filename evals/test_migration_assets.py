@@ -94,6 +94,25 @@ class MigrationAssetsTest(unittest.TestCase):
             with self.subTest(stage=stage):
                 self.assertTrue((ROOT / "agents/stages" / f"{stage}.md").is_file())
 
+    def test_chat_triage_read_only_probe_cannot_write_or_dispatch(self):
+        brief = (ROOT / "agents/autopilots/chat-triage.md").read_text()
+        admission = " ".join(brief.split("## Admission and checkpoints\n", 1)[1].split())
+        prohibition = "do not write any checkpoint state or dispatch response work"
+        self.assertIn(prohibition, admission)
+        self.assertLess(admission.index(prohibition), admission.index("persist the decision"))
+        self.assertIn("even if the batch is empty or contains only ignored sources", admission)
+
+    def test_chat_reply_guidance_distinguishes_ordinary_dms_from_threaded_sessions(self):
+        for path in ("agents/autopilots/chat-triage.md", "docs/workflows.md"):
+            with self.subTest(path=path):
+                guidance = " ".join((ROOT / path).read_text().split())
+                self.assertIn("spaces or sessions that support thread replies", guidance)
+                self.assertIn(
+                    "plain text in the same DM even if the source includes `thread.name`",
+                    guidance,
+                )
+                self.assertIn("omit `thread` and `messageReplyOption`", guidance)
+
     def test_current_guidance_local_links_resolve(self):
         for relative in (
             "README.md", "AGENTS.md", "agents/README.md", "agents/PRINCIPLES.md",
