@@ -27,6 +27,12 @@ status when updating an existing job, including when new evidence dispatches
 work on an idle Done issue.
 Owner login and a registered OpenCode runtime remain required.
 
+The optional [local MCP bridge](../compose/MULTICA.md#connect-local-agents-to-ralph-over-mcp)
+is a stdio process started by the client. It uses the existing Multica CLI and
+can run one-PR intake with the same state directory as both pollers. It has no
+listener, scheduler, or task queue; its private SQLite file holds submission
+receipts, not task bodies.
+
 The native Chat Triage Agent uses GPT-5.4 mini; it triages selected Google Chat
 sources before the existing Correspondence Agent. Its brief is separate from
 the importer, which neither registers this extra role nor changes existing

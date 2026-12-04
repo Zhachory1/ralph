@@ -21,6 +21,26 @@ LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}")
 REPO = re.compile(r"[A-Za-z0-9_.-]{1,100}")
 
 
+def parse_pr(url):
+    if not isinstance(url, str):
+        raise ValueError("invalid pull request URL")
+    match = re.fullmatch(r"https://(?i:github\.com)/([^/]+)/([^/]+)/pull/([1-9][0-9]{0,9})", url)
+    if not match:
+        raise ValueError("invalid pull request URL")
+    owner, repo, number = match.groups()
+    number = int(number)
+    if (not LOGIN.fullmatch(owner) or not REPO.fullmatch(repo) or repo in (".", "..")
+            or repo.startswith("-") or number > 2147483647):
+        raise ValueError("invalid pull request URL")
+    return owner + "/" + repo, number
+
+
+def issue_receipt(issue):
+    if all(isinstance(issue.get(k), str) and issue[k].strip() for k in ("id", "identifier")):
+        return {"id": issue["id"], "identifier": issue["identifier"]}
+    return None
+
+
 def validate_scope(scope):
     keys = {"review_target", "publisher_login", "publisher_id", "authors", "all_authors",
             "repositories", "all_repositories", "delivery"}
@@ -495,11 +515,12 @@ def state_guard(state_dir):
         yield directory / "intent.json"
 
 
-def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False):
+def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False, pr=None):
     validate_scope(scope)
+    target = parse_pr(pr) if pr is not None else None
     with state_guard(state_dir) as intent_path:
         agent = context(scope, workspace, runtime, gh, cli)
-        found = candidates(gh, scope)
+        found = [target] if target else candidates(gh, scope)
         issues = native_issues(cli)
         if intent_path.is_symlink():
             raise ValueError("invalid intent file")
@@ -511,6 +532,10 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False):
             intent = json.loads(intent_path.read_text())
             if intent.get("flow", "review") != "review":
                 raise ValueError("foreign flow intent requires reconciliation")
+            if target:
+                repo, number = parse_pr(intent.get("data", {}).get("url"))
+                if (repo.lower(), number) != (target[0].lower(), target[1]):
+                    raise ValueError("foreign pull request intent requires reconciliation")
             issue = canonical(cli, issues, intent["data"])
             if (not issue or not owned(issue, workspace, agent)
                     or managed(issue.get("description") or "") != intent["data"]):
@@ -524,8 +549,11 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False):
                 resume_prepared(cli, issue, workspace, agent, intent, intent_path, found,
                                 lambda repo, number: fresh(gh, scope, repo, number),
                                 managed, intent["data"], COMPLETION_BRIEF, apply)
-                return {"candidates": len(found), "created": 0, "updated": int(apply),
-                        "deferred": 0, "unchanged": 0}
+                result = {"candidates": len(found), "created": 0, "updated": int(apply),
+                          "deferred": 0, "unchanged": 0}
+                if target and issue_receipt(issue):
+                    result["issue"] = issue_receipt(issue)
+                return result
             elif intent["kind"] == "update" and intent["phase"] == "dispatching":
                 runs = cli("issue", "runs", issue["id"])
                 newer = [r for r in runs if r.get("id") not in intent["prior_runs"]
@@ -551,6 +579,10 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False):
                 if not owned(issue, workspace, agent):
                     summary["deferred"] += 1
                     continue
+                marker = managed(issue.get("description") or "")
+                if (target and marker and marker["url"].lower() == data["url"].lower()
+                        and issue_receipt(issue)):
+                    summary["issue"] = issue_receipt(issue)
                 if handled(issue, data):
                     summary["unchanged"] += 1
                     continue
@@ -568,6 +600,7 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False):
                 if not apply:
                     continue
                 if fresh(gh, scope, repo, number) != data:
+                    summary.pop("issue", None)
                     continue
                 latest = cli("issue", "get", issue["id"])
                 latest_runs = idle_runs(cli, latest, agent)
@@ -576,6 +609,7 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False):
                         or latest.get("status") != issue.get("status")
                         or latest.get("status") == "cancelled"
                         or latest_runs != runs):
+                    summary.pop("issue", None)
                     summary["deferred"] += 1
                     continue
                 new_text = MARKER.sub(lambda _: block(data), latest["description"], count=1)
@@ -614,6 +648,8 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False):
                     raise ValueError("uncertain native rerun")
                 intent_path.unlink()
                 summary["updated"] += 1
+                if target and issue_receipt(final):
+                    summary["issue"] = issue_receipt(final)
             elif apply:
                 if fresh(gh, scope, repo, number) != data:
                     continue
@@ -635,6 +671,8 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False):
                 intent_path.unlink()
                 issues.append(saved)
                 summary["created"] += 1
+                if target and issue_receipt(saved):
+                    summary["issue"] = issue_receipt(saved)
         return summary
 
 
@@ -643,6 +681,7 @@ def main():
     for name in ("cli", "profile", "workspace", "runtime", "config", "state-dir"):
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--pr")
     args = parser.parse_args()
 
     def run(argv, stdin=None):
@@ -665,7 +704,7 @@ def main():
     try:
         scope = load_scope(args.config)
         print(json.dumps(scan(scope, args.workspace, args.runtime, args.state_dir,
-                              gh, cli, apply=args.apply)))
+                              gh, cli, apply=args.apply, pr=args.pr)))
     except Exception:
         print("Review intake stopped; inspect native state before retrying.", file=sys.stderr)
         return 1

@@ -461,8 +461,9 @@ def description(data):
             "text.\n\n" + common.STARTUP_BRIEF + "\n\n" + COMPLETION_BRIEF)
 
 
-def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False):
+def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False, pr=None):
     validate_config(scope)
+    target = common.parse_pr(pr) if pr is not None else None
     with common.state_guard(state_dir) as intent_path:
         agent = common.context(scope, workspace, runtime, gh, cli,
                                agent_name="PR Maintainer", validator=validate_config)
@@ -470,7 +471,7 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False):
         if (author.get("login", "").lower() != scope["author_login"].lower()
                 or type(author.get("id")) is not int or author["id"] != scope["author_id"]):
             raise ValueError("author identity mismatch")
-        found = candidates(gh, scope)
+        found = [target] if target else candidates(gh, scope)
         issues = common.native_issues(cli)
         if intent_path.is_symlink():
             raise ValueError("invalid intent")
@@ -482,6 +483,10 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False):
             intent = json.loads(intent_path.read_text())
             if intent.get("flow", "review") != "maintenance":
                 raise ValueError("foreign flow intent")
+            if target:
+                repo, number = common.parse_pr(intent.get("data", {}).get("url"))
+                if (repo.lower(), number) != (target[0].lower(), target[1]):
+                    raise ValueError("foreign pull request intent")
             issue = common.canonical(cli, issues, intent["data"])
             if (not issue or not common.owned(issue, workspace, agent)
                     or managed(issue.get("description") or "") != intent["data"]):
@@ -504,8 +509,11 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False):
                 common.resume_prepared(cli, issue, workspace, agent, intent, intent_path, found,
                                        lambda repo, number: snapshot(gh, scope, repo, number),
                                        managed, raw, COMPLETION_BRIEF, apply)
-                return {"candidates": len(found), "created": 0, "updated": int(apply),
-                        "deferred": 0, "unchanged": 0}
+                result = {"candidates": len(found), "created": 0, "updated": int(apply),
+                          "deferred": 0, "unchanged": 0}
+                if target and common.issue_receipt(issue):
+                    result["issue"] = common.issue_receipt(issue)
+                return result
             elif intent["kind"] == "update" and intent["phase"] == "dispatching":
                 runs = cli("issue", "runs", issue["id"])
                 newer = [r for r in runs if r.get("id") not in intent["prior_runs"]
@@ -537,6 +545,9 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False):
                 continue
             if previous and previous["source"] != data["source"]:
                 raise ValueError("conflicting maintenance source")
+            if (target and previous and previous["url"].lower() == data["url"].lower()
+                    and common.issue_receipt(issue)):
+                summary["issue"] = common.issue_receipt(issue)
             admitted = set(previous["admitted"]) if previous else set()
             if not tokens - admitted:
                 summary["unchanged"] += 1
@@ -554,6 +565,7 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False):
                 if not apply:
                     continue
                 if snapshot(gh, scope, repo, number) != current:
+                    summary.pop("issue", None)
                     continue
                 latest = cli("issue", "get", issue["id"])
                 if (not common.owned(latest, workspace, agent)
@@ -562,6 +574,7 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False):
                         or latest.get("status") != issue.get("status")
                         or latest.get("status") == "cancelled"
                         or common.idle_runs(cli, latest, agent) != runs):
+                    summary.pop("issue", None)
                     summary["deferred"] += 1
                     continue
                 text = MARKER.sub(lambda _: block(data), latest["description"], count=1)
@@ -600,6 +613,8 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False):
                     raise ValueError("uncertain rerun")
                 intent_path.unlink()
                 summary["updated"] += 1
+                if target and common.issue_receipt(final):
+                    summary["issue"] = common.issue_receipt(final)
             elif apply:
                 if snapshot(gh, scope, repo, number) != current:
                     continue
@@ -622,6 +637,8 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False):
                 intent_path.unlink()
                 issues.append(saved)
                 summary["created"] += 1
+                if target and common.issue_receipt(saved):
+                    summary["issue"] = common.issue_receipt(saved)
         return summary
 
 
@@ -630,6 +647,7 @@ def main():
     for name in ("cli", "profile", "workspace", "runtime", "config", "state-dir"):
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--pr")
     args = parser.parse_args()
 
     def run(argv, stdin=None):
@@ -659,7 +677,7 @@ def main():
 
     try:
         print(json.dumps(scan(load_config(args.config), args.workspace, args.runtime,
-                              args.state_dir, gh, cli, apply=args.apply)))
+                              args.state_dir, gh, cli, apply=args.apply, pr=args.pr)))
     except Exception:
         print("Maintenance intake stopped; inspect native state before retrying.", file=sys.stderr)
         return 1

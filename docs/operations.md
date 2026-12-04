@@ -74,6 +74,29 @@ The issue's complete metadata map is limited to 8 KB. Keep checkpoints bounded,
 retain completed evidence in native issue/run records, and stop rather than
 discard uncertain work or reset state.
 
+## Local MCP submissions
+
+The MCP bridge verifies the configured owner ID against the signed-in CLI
+profile. Do not switch that profile's sign-in while it is serving requests:
+identity verification and dispatch are separate native calls. The tool
+allowlist is not a sandbox for other programs running as that user. Use a
+trusted checkout, approved workspace profile, and owner-only state directory
+outside Git. Do not install it inside a Multica-managed agent run. Never put
+credentials or private content in the client config or
+send them in a tool request. Check the destination and spend authority before
+allowing submissions.
+
+Reuse the original request UUID for a retry. If the bridge reports an
+unconfirmed write, search the configured workspace for the request UUID in the
+issue title and use that native issue if it exists. An empty search alone is
+not proof that the write failed. Do not delete the receipt database or change
+the UUID to force a retry. Stop new submissions by removing `--enable-writes`
+or disabling the client connection; already accepted work remains in Multica.
+Single-PR intake uses the existing shared PR state and deduplicates by provider
+evidence, not by a submission UUID. If it stops unexpectedly, reconcile the
+native issue and shared intake intent before retrying. A target call must not
+process or clear a pending intent for another PR.
+
 ## Recover saved work
 
 Persist the wait and its owner before yielding. Verify the native wakeup and its
