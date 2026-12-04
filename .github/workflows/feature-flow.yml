@@ -13,14 +13,20 @@ jobs:
     name: feature-fixture
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'test/feature-flow'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
+          fetch-depth: 0
       - name: Run the offline repository tests
         run: python3 -m unittest discover -s evals -p 'test_*.py'
       - name: Exercise the actual source summary CLI
         run: python3 bootstrap/asset_summary.py
       - name: Check patch whitespace
-        run: git diff --check
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git diff --check "$BASE_SHA"...HEAD
