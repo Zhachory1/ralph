@@ -62,6 +62,19 @@ An uncertain write stops further admissions until native evidence reconciles it.
 This is not a multi-host exactly-once guarantee or a token permission boundary.
 Do not run the old Autopilot and host poller together.
 
+These standalone PR issues track finite jobs, not the lifetime of the PR.
+A review job is Done after its authorized review/report and handled receipt
+are delivered and verified. A maintenance job is Done after the requested work
+is published and verified, or a verified no-action assessment, with no remaining
+repair or CI wait. Neither waits for owner acceptance, code approval or PR merge.
+Required independent review of a changed PR head remains separate from closing
+the repair job. The agent writes Done and reads it back before claiming completion.
+Unchanged evidence remains a no-op. New evidence can start another run on the
+same idle Done issue without an operator reopening it. Intake does not change
+the issue status or dispatch cancelled issues. Before dispatching an eligible
+existing issue, intake adds the current completion instructions if missing and
+preserves other prose. Feature workflow approval and merge gates are unchanged.
+
 ## Chat and email
 
 Google Chat triage uses the native Chat Triage Agent with GPT-5.4 mini before

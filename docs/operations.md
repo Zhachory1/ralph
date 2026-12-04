@@ -34,7 +34,10 @@ without consuming it.
 Keep the shared lock and uncertain-write intent outside Git. After an unknown
 write, wait for in-flight requests to settle and reconcile native identity,
 fingerprint and run evidence. An empty read is not permission to resend.
-Do not delete an unresolved intent to force another admission.
+An update saved before dispatch can resume only if its native marker, owner,
+run history, and fresh provider evidence still match and there is no active
+run or saved wait. Once dispatch may have started, reconcile the run rather
+than resending. Do not delete an unresolved intent to force another admission.
 
 Unloading host discovery stops new admissions, not review workers already
 queued or running. Use native issue run/cancel controls for those workers.
@@ -43,6 +46,18 @@ the completed manual pilot's allowance does not authorize unlimited recurrence.
 Maintenance publication needs separate task or standing authority. `publish=false`
 forbids pushes, GitHub replies and thread resolution as task policy; it does not
 replace credential permissions. PR merging remains a human action.
+
+Dedicated PR Review and PR Maintain jobs close after verified delivery or
+completed maintenance, without another owner-acceptance or PR-merge gate.
+Report-only and `publish=false` restrictions still apply: an unperformed required
+write, ambiguous outcome, unresolved repair or pending/unknown CI is not Done.
+Save the evidence, update the native job to Done, and verify the persisted status.
+Status read-back and dispatch are not one atomic operation; a concurrent UI
+change after the read remains possible. Do not claim a server-side status lock.
+Do not confuse that job status with approval or merging of the underlying PR.
+Neither poller writes status when dispatching new evidence to an idle Done
+issue. The worker checks current assignment and cancellation before acting.
+Cancelled issues do not dispatch; receipt replay must not create work.
 
 The Chat Triage `run_only` Autopilot is paused and has zero
 triggers; this does not mean automatic DM intake or live Chat replies. Native
