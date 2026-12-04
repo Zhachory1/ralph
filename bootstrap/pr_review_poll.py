@@ -41,6 +41,25 @@ def issue_receipt(issue):
     return None
 
 
+def verify_target_identity(gh, target, data):
+    repo, number = target
+    pull = gh(f"repos/{repo}/pulls/{number}")
+    if not isinstance(pull, dict) or not isinstance(pull.get("base"), dict):
+        raise ValueError("invalid targeted pull request identity")
+    base_repo = pull["base"].get("repo")
+    if not isinstance(base_repo, dict):
+        raise ValueError("invalid targeted pull request identity")
+    rid = base_repo.get("id")
+    name = base_repo.get("full_name")
+    url_repo, url_number = parse_pr(pull.get("html_url"))
+    if (type(pull.get("number")) is not int or pull["number"] != number
+            or not isinstance(name, str) or name.lower() != repo.lower()
+            or url_repo.lower() != repo.lower() or url_number != number
+            or type(rid) is not int or rid <= 0
+            or not isinstance(data, dict) or data.get("source") != f"github:repo:{rid}:pr:{number}"):
+        raise ValueError("invalid targeted pull request identity")
+
+
 def validate_scope(scope):
     keys = {"review_target", "publisher_login", "publisher_id", "authors", "all_authors",
             "repositories", "all_repositories", "delivery"}
@@ -495,17 +514,23 @@ def resume_prepared(cli, issue, workspace, agent, intent, intent_path, found, ev
 
 
 @contextmanager
-def state_guard(state_dir):
+def state_guard(state_dir, *, require_existing=False):
     directory = Path(state_dir)
     resolved = directory.resolve()
     if any((p / ".git").exists() for p in (resolved, *resolved.parents)):
         raise ValueError("state directory must be outside Git")
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not require_existing:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     if (directory.is_symlink() or not directory.is_dir()
             or directory.stat().st_uid != os.geteuid()
             or stat.S_IMODE(directory.stat().st_mode) & 0o077):
         raise ValueError("state directory must be private and outside Git")
-    fd = os.open(directory / "lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    flags = os.O_RDWR | os.O_NOFOLLOW
+    if require_existing:
+        flags |= os.O_NONBLOCK
+    else:
+        flags |= os.O_CREAT
+    fd = os.open(directory / "lock", flags, 0o600)
     with os.fdopen(fd, "r+") as lock:
         info = os.fstat(lock.fileno())
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
@@ -518,7 +543,7 @@ def state_guard(state_dir):
 def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False, pr=None):
     validate_scope(scope)
     target = parse_pr(pr) if pr is not None else None
-    with state_guard(state_dir) as intent_path:
+    with state_guard(state_dir, require_existing=target is not None) as intent_path:
         agent = context(scope, workspace, runtime, gh, cli)
         found = [target] if target else candidates(gh, scope)
         issues = native_issues(cli)
@@ -536,6 +561,7 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False, pr=None):
                 repo, number = parse_pr(intent.get("data", {}).get("url"))
                 if (repo.lower(), number) != (target[0].lower(), target[1]):
                     raise ValueError("foreign pull request intent requires reconciliation")
+                verify_target_identity(gh, target, intent["data"])
             issue = canonical(cli, issues, intent["data"])
             if (not issue or not owned(issue, workspace, agent)
                     or managed(issue.get("description") or "") != intent["data"]):
@@ -580,7 +606,7 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False, pr=None):
                     summary["deferred"] += 1
                     continue
                 marker = managed(issue.get("description") or "")
-                if (target and marker and marker["url"].lower() == data["url"].lower()
+                if (target and marker and marker["source"] == data["source"]
                         and issue_receipt(issue)):
                     summary["issue"] = issue_receipt(issue)
                 if handled(issue, data):

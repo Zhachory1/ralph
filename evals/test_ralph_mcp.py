@@ -64,6 +64,7 @@ class AdapterTests(unittest.TestCase):
                                    self.tmp.name, True, cli=self.native)
 
     def test_pr_tools_use_fixed_targeted_intake_and_scope_the_receipt(self):
+        (Path(self.tmp.name) / "lock").touch(mode=0o600)
         self.adapter.pr_options = {
             "runtime": OTHER, "state_dir": self.tmp.name,
             "review": "/private/review.json", "maintenance": "/private/maintenance.json",
@@ -111,6 +112,7 @@ class AdapterTests(unittest.TestCase):
             run.assert_not_called()
 
     def test_uncertain_pr_intake_reports_reconciliation_and_does_not_retry(self):
+        (Path(self.tmp.name) / "lock").touch(mode=0o600)
         self.adapter.pr_options = {"runtime": OTHER, "state_dir": self.tmp.name,
                                    "maintenance": "/private/maintenance.json"}
         url = "https://github.com/example/fixture/pull/11"
@@ -119,6 +121,19 @@ class AdapterTests(unittest.TestCase):
                 self.adapter.maintain_pr(url)
             run.assert_called_once()
             self.assertNotIn("sensitive", str(error.exception))
+
+    def test_pr_tools_refuse_uninitialized_shared_state(self):
+        state = Path(self.tmp.name) / "uninitialized"
+        self.adapter.pr_options = {"runtime": OTHER, "review": "/private/review.json",
+                                   "state_dir": str(state)}
+        with patch.object(self.adapter, "run_json") as run:
+            for exists in (False, True):
+                if exists:
+                    state.mkdir(mode=0o700)
+                with self.assertRaisesRegex(ValueError, "initialized shared PR state"):
+                    self.adapter.request_review("https://github.com/example/fixture/pull/11")
+            run.assert_not_called()
+        self.assertFalse((state / "lock").exists())
 
     def test_routes_and_idempotent_replay(self):
         result = self.adapter.ask_cto(REQUEST.upper(), "literal\nquestion")

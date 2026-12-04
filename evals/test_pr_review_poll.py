@@ -162,6 +162,8 @@ class PollTest(unittest.TestCase):
                 poll.parse_pr(url)
 
     def test_targeted_create_replay_scope_and_ownership(self):
+        with poll.state_guard(self.temp.name):
+            pass
         result = self.scan(pr=URL)
         self.assertEqual(result["issue"], {"id": "i1", "identifier": "RAL-1"})
         self.assertEqual(result["created"], 1)
@@ -204,12 +206,93 @@ class PollTest(unittest.TestCase):
             self.scan(pr=URL.replace("/7", "/8"))
         self.assertEqual(intent.read_bytes(), before)
         self.assertEqual(len(self.native.writes), writes)
+        self.gh.pull["base"]["repo"]["id"] = 456
+        with self.assertRaises(ValueError):
+            self.scan(pr=URL)
+        self.assertEqual(intent.read_bytes(), before)
+        self.assertEqual(len(self.native.writes), writes)
+        self.gh.pull["base"]["repo"]["id"] = 123
         self.assertEqual(self.scan(False, pr=URL)["issue"], {"id": "i1", "identifier": "RAL-1"})
         self.assertEqual(intent.read_bytes(), before)
         result = self.scan(pr=URL)
         self.assertEqual(result["issue"], {"id": "i1", "identifier": "RAL-1"})
         self.assertEqual(result["updated"], 1)
         self.assertEqual(self.scan(pr=URL)["unchanged"], 1)
+
+    def test_targeted_recovery_requires_stable_provider_identity(self):
+        self.native.commit_then_fail_create = True
+        with self.assertRaises(RuntimeError):
+            self.scan()
+        self.native.commit_then_fail_create = False
+        intent = Path(self.temp.name, "intent.json")
+        before, writes = intent.read_bytes(), len(self.native.writes)
+        for changes in ({"id": 456}, {"id": True}, {"full_name": "owner/other"}):
+            with self.subTest(changes=changes):
+                self.gh.pull["base"]["repo"].update(changes)
+                calls = len(self.native.calls)
+                with self.assertRaises(ValueError):
+                    self.scan(pr=URL)
+                self.assertEqual(intent.read_bytes(), before)
+                self.assertEqual(len(self.native.writes), writes)
+                self.assertFalse(any(args[:2] == ("issue", "pull-requests")
+                                     for args, _ in self.native.calls[calls:]))
+                self.gh.pull["base"]["repo"] = {"id": 123, "full_name": "owner/repo"}
+        self.gh.pull["state"] = "closed"
+        self.scan(pr=URL)
+        self.assertFalse(intent.exists())
+        self.assertEqual(len(self.native.writes), writes)
+
+    def test_targeted_receipt_survives_repository_rename(self):
+        self.scan()
+        self.gh.pull["base"]["repo"]["full_name"] = "owner/renamed"
+        self.gh.pull["html_url"] = URL.replace("/repo/", "/renamed/")
+        scope = {**SCOPE, "repositories": ["owner/renamed"]}
+        gh = self.gh
+
+        def renamed(endpoint, **kwargs):
+            return gh(endpoint.replace("repos/owner/renamed/", "repos/owner/repo/"), **kwargs)
+
+        result = poll.scan(scope, "ws", "rt", self.temp.name, renamed, self.native,
+                           apply=True, pr=self.gh.pull["html_url"])
+        self.assertEqual(result["issue"], {"id": "i1", "identifier": "RAL-1"})
+        self.assertEqual(result["unchanged"], 1)
+        self.assertEqual(len(self.native.writes), 1)
+
+    def test_targeted_dispatched_recovery_requires_identity_not_eligibility(self):
+        self.scan()
+        self.native.runs = [deepcopy(ASSIGNMENT)]
+        self.gh.pull["head"]["sha"] = "newhead"
+        self.native.commit_then_fail_rerun = True
+        with self.assertRaises(RuntimeError):
+            self.scan()
+        intent = Path(self.temp.name, "intent.json")
+        self.assertEqual(json.loads(intent.read_text())["phase"], "dispatching")
+        before, writes = intent.read_bytes(), len(self.native.writes)
+        self.gh.pull["base"]["repo"]["id"] = 456
+        with self.assertRaises(ValueError):
+            self.scan(pr=URL)
+        self.assertEqual(intent.read_bytes(), before)
+        self.assertEqual(len(self.native.writes), writes)
+        self.gh.pull["base"]["repo"]["id"] = 123
+        self.gh.pull["state"] = "closed"
+        self.scan(pr=URL)
+        self.assertFalse(intent.exists())
+        self.assertEqual(len(self.native.writes), writes)
+
+    def test_targeted_state_must_already_exist(self):
+        missing = Path(self.temp.name, "missing")
+        with self.assertRaises((ValueError, OSError)):
+            self.scan(False, state_dir=missing, pr=URL)
+        self.assertFalse(missing.exists())
+        with self.assertRaises((ValueError, OSError)):
+            self.scan(False, pr=URL)
+        lock = Path(self.temp.name, "lock")
+        self.assertFalse(lock.exists())
+        lock.write_text("")
+        lock.chmod(0o644)
+        with self.assertRaises(ValueError):
+            self.scan(False, pr=URL)
+        self.assertFalse(self.native.writes)
 
     def test_scope_matches_importer(self):
         poll.validate_scope(SCOPE)

@@ -181,6 +181,16 @@ class Adapter:
                 or pr_url.split("/")[4] in (".", "..")):
             raise ValueError("Expected an exact GitHub pull request URL.")
         self.check_owner()
+        state_dir = Path(self.pr_options["state_dir"])
+        error = "PR tools require the initialized shared PR state directory and lock."
+        try:
+            directory = state_dir.lstat()
+            lock = (state_dir / "lock").lstat()
+        except OSError:
+            raise ValueError(error) from None
+        if (not stat.S_ISDIR(directory.st_mode) or not stat.S_ISREG(lock.st_mode)
+                or any(s.st_uid != os.geteuid() or s.st_mode & 0o077 for s in (directory, lock))):
+            raise ValueError(error)
         script = Path(__file__).resolve().with_name(f"pr_{flow}_poll.py")
         command = [
             sys.executable, str(script), "--cli", self.cli_path, "--profile", self.profile,

@@ -123,6 +123,8 @@ directory as both PR pollers**, not the MCP receipt directory. Add
 `--review-config /absolute/path/to/assigned-review.json` for `request_review`
 and/or `--maintenance-config /absolute/path/to/pr-maintenance.json` for
 `maintain_pr`. Use the private configuration files described below.
+The shared directory and lock must already exist. On a fresh setup, initialize
+them with a normal poller preview (omit `--apply`) before using these tools.
 
 Both tools take `pr_url`, for example
 `{"pr_url":"https://github.com/example/project/pull/42"}`. They check only that PR.

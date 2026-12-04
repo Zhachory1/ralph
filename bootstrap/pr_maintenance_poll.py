@@ -464,7 +464,7 @@ def description(data):
 def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False, pr=None):
     validate_config(scope)
     target = common.parse_pr(pr) if pr is not None else None
-    with common.state_guard(state_dir) as intent_path:
+    with common.state_guard(state_dir, require_existing=target is not None) as intent_path:
         agent = common.context(scope, workspace, runtime, gh, cli,
                                agent_name="PR Maintainer", validator=validate_config)
         author = gh("users/" + scope["author_login"])
@@ -487,6 +487,7 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False, pr=None):
                 repo, number = common.parse_pr(intent.get("data", {}).get("url"))
                 if (repo.lower(), number) != (target[0].lower(), target[1]):
                     raise ValueError("foreign pull request intent")
+                common.verify_target_identity(gh, target, intent["data"])
             issue = common.canonical(cli, issues, intent["data"])
             if (not issue or not common.owned(issue, workspace, agent)
                     or managed(issue.get("description") or "") != intent["data"]):
@@ -545,7 +546,7 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False, pr=None):
                 continue
             if previous and previous["source"] != data["source"]:
                 raise ValueError("conflicting maintenance source")
-            if (target and previous and previous["url"].lower() == data["url"].lower()
+            if (target and previous and previous["source"] == data["source"]
                     and common.issue_receipt(issue)):
                 summary["issue"] = common.issue_receipt(issue)
             admitted = set(previous["admitted"]) if previous else set()
