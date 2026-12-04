@@ -64,7 +64,19 @@ Do not run the old Autopilot and host poller together.
 
 ## Chat and email
 
-Add only selected chat channels. Gmail remains integration work: keep the
+Google Chat triage uses the native Chat Triage Agent with GPT-5.4 mini before
+the existing Correspondence Agent. Start Correspondence only for `respond` or
+`needs_owner`; `ignore` ends at triage. Incoming human one-to-one
+`DIRECT_MESSAGE` messages need no mention. Selected group spaces require an
+actual owner mention annotation; exclude self-authored messages, bots and `@all`.
+Do not backfill pre-activation messages. Newly discovered DMs use the account
+activation cutoff so their first request is not lost. Confirm native response
+dispatch or existing work/delivery before checkpointing an admitted source.
+Keep threaded replies in the original thread and unthreaded DM replies in the
+original DM space. The importer does not register this extra
+role or update the privately configured correspondence roles.
+
+Gmail remains integration work: keep the
 existing Desktop OAuth client, private runtime preferences, and same-day timing
 from `reply soon` label application in `America/New_York`.
 Draft validation precedes explicitly enabled autonomous sending; the final
