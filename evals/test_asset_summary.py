@@ -96,6 +96,15 @@ class AssetSummaryTest(unittest.TestCase):
                 self.assert_input_error(result, b"roster.json")
                 self.assertNotIn(b"synthetic-unknown-kind", result.stderr)
 
+    def test_non_json_numeric_literals_fail_in_ignored_fields(self):
+        for literal in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(literal=literal):
+                self.roster.write_text(
+                    '{"agents":[{"kind":"llm","weight":' + literal + '}]}',
+                    encoding="utf-8",
+                )
+                self.assert_input_error(self.cli("--root", self.root), b"roster.json")
+
     def test_linked_root_and_ancestors_fail(self):
         alias = self.sandbox / "alias"
         alias.symlink_to(self.root, target_is_directory=True)

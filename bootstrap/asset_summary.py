@@ -27,13 +27,17 @@ def source_root(path):
     return current
 
 
+def reject_json_constant(_literal):
+    raise ValueError("non-JSON numeric literal")
+
+
 def count_roles(root):
     agents = root / "agents"
     require_type(agents, stat.S_ISDIR, "a directory")
     roster = agents / "roster.json"
     require_type(roster, stat.S_ISREG, "a regular file")
     try:
-        data = json.loads(roster.read_text(encoding="utf-8"))
+        data = json.loads(roster.read_text(encoding="utf-8"), parse_constant=reject_json_constant)
     except (ValueError, RecursionError):
         raise ValueError(f"{roster}: expected UTF-8 JSON") from None
     if not isinstance(data, dict) or not isinstance(data.get("agents"), list):

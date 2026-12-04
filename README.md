@@ -63,6 +63,9 @@ It counts `llm` roster entries (excluding retired process entries) and regular
 files named `SKILL.md` under `skills/`. These are source counts, not installed or
 live workspace assets. The command runs offline and writes no files.
 
+If source inputs are invalid or unreadable, the command exits nonzero, reports
+the error on stderr, and leaves stdout empty.
+
 ```sh
 python3 -m unittest discover -s evals -p 'test_*.py'
 git diff --check
