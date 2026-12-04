@@ -278,7 +278,11 @@ def description(data):
             "review read-only without executing candidate code or CI, editing the repository, "
             "or merging. Follow the delivery policy (report-only means no GitHub comments or "
             "reviews), deliver the report and handled head/request receipt as a native issue comment, "
-            "and leave the managed admission JSON unchanged; do not replace the issue description.")
+            "and leave the managed admission JSON unchanged; do not replace the issue description. "
+            "After actual authorized delivery, verify the handled head/request receipt, write native "
+            "issue status Done and read it back before claiming completion. Do not close blocked or "
+            "undelivered work. This job does not wait for owner acceptance, independent PR approval "
+            "or merge; never self-approve or merge the PR.")
 
 
 def canonical(cli, issues, data):
@@ -498,6 +502,7 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False):
                 latest_runs = idle_runs(cli, latest, agent)
                 if (not owned(latest, workspace, agent) or latest.get("description") != issue["description"]
                         or latest.get("description_revision") != issue["description_revision"]
+                        or latest.get("status") != issue.get("status")
                         or latest_runs != runs):
                     summary["deferred"] += 1
                     continue
@@ -508,9 +513,12 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False):
                 save_intent(intent_path, intent)
                 cli("issue", "update", issue["id"], "--description-stdin",
                     "--description-base-revision", str(issue["description_revision"]),
-                    "--no-start", stdin=new_text)
+                    "--no-start", *(["--status", "in_progress"] if latest.get("status") == "done" else []),
+                    stdin=new_text)
                 updated = cli("issue", "get", issue["id"])
                 if (not owned(updated, workspace, agent) or updated.get("description") != new_text
+                        or updated.get("status") != ("in_progress" if latest.get("status") == "done"
+                                                     else latest.get("status"))
                         or idle_runs(cli, updated, agent) != runs
                         or fresh(gh, scope, repo, number) != data):
                     raise ValueError("updated issue requires manual reconciliation")

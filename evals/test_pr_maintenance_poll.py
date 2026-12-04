@@ -295,6 +295,90 @@ class MaintenanceTest(unittest.TestCase):
         self.assertEqual([ref["id"] for ref in edited["feedback_refs"]], [50])
         self.assertEqual(len(edited["delta"]), 1)
 
+    def test_done_maintenance_reopens_only_for_new_delta_before_rerun(self):
+        self.gh.comments = [self.comment()]
+        self.scan()
+        self.native.runs = [deepcopy(ASSIGNMENT)]
+        self.native.issues[0]["status"] = "done"
+        self.assertEqual(self.scan()["unchanged"], 1)
+        self.assertEqual(self.native.issues[0]["status"], "done")
+        self.assertEqual(len(self.native.writes), 1)
+        self.gh.comments.append({**self.comment("New feedback"), "id": 51})
+        native = self.native
+
+        def observed(*args, **kwargs):
+            if args[:2] == ("issue", "rerun-task"):
+                self.assertEqual(native.issues[0]["status"], "in_progress")
+            return native(*args, **kwargs)
+
+        self.native = observed
+        self.assertEqual(self.scan()["updated"], 1)
+        self.assertEqual(len(native.issues), 1)
+        update, rerun = native.writes[-2:]
+        self.assertIn("--no-start", update[0])
+        self.assertEqual(update[0][update[0].index("--status") + 1], "in_progress")
+        self.assertIn("--fresh", rerun[0])
+
+    def test_done_maintenance_status_must_persist_before_dispatch(self):
+        self.gh.comments = [self.comment()]
+        self.scan()
+        self.native.runs = [deepcopy(ASSIGNMENT)]
+        self.native.issues[0]["status"] = "done"
+        self.native.ignore_status = True
+        self.gh.comments.append({**self.comment("New feedback"), "id": 51})
+        with self.assertRaisesRegex(ValueError, "reconciliation"):
+            self.scan()
+        self.assertEqual([args[:2] for args, _ in self.native.writes],
+                         [("issue", "create"), ("issue", "update")])
+        with self.assertRaises(ValueError):
+            self.scan()
+
+    def test_maintenance_status_change_before_update_defers(self):
+        self.gh.comments = [self.comment()]
+        self.scan()
+        self.native.runs = [deepcopy(ASSIGNMENT)]
+        self.native.issues[0]["status"] = "done"
+        self.gh.comments.append({**self.comment("New feedback"), "id": 51})
+        native = self.native
+        reads = 0
+
+        def changed(*args, **kwargs):
+            nonlocal reads
+            if args[:2] == ("issue", "get"):
+                reads += 1
+                if reads == 2:
+                    native.issues[0]["status"] = "in_progress"
+            return native(*args, **kwargs)
+
+        self.native = changed
+        self.assertEqual(self.scan()["deferred"], 1)
+        self.assertEqual(len(native.writes), 1)
+
+    def test_maintenance_status_change_during_update_requires_reconciliation(self):
+        self.gh.comments = [self.comment()]
+        self.scan()
+        self.native.runs = [deepcopy(ASSIGNMENT)]
+        self.native.issues[0]["status"] = "in_review"
+        self.gh.comments.append({**self.comment("New feedback"), "id": 51})
+        native = self.native
+
+        def changed(*args, **kwargs):
+            if args[:2] == ("issue", "update"):
+                native.issues[0]["status"] = "done"
+            return native(*args, **kwargs)
+
+        self.native = changed
+        with self.assertRaisesRegex(ValueError, "reconciliation"):
+            self.scan()
+        self.assertEqual([args[:2] for args, _ in native.writes],
+                         [("issue", "create"), ("issue", "update")])
+        intent = Path(self.temp.name, "intent.json")
+        self.assertEqual(json.loads(intent.read_text())["phase"], "prepared")
+        with self.assertRaises(ValueError):
+            self.scan()
+        self.assertTrue(intent.exists())
+        self.assertEqual(len(native.writes), 2)
+
     def test_managed_rejects_inconsistent_delta_references(self):
         self.gh.comments = [self.comment()]
         self.scan()
@@ -355,7 +439,9 @@ class MaintenanceTest(unittest.TestCase):
                        "required checks", "disposition optional failures",
                        "pending or unknown checks", "unbounded recurring schedules",
                        "other PR jobs", "publish=false", "do not push", "Never merge",
-                       "never rebase or force-push", "restart Paperclip", "delete data"):
+                       "never rebase or force-push", "restart Paperclip", "delete data",
+                       "write native issue status Done", "read it back",
+                       "no-action", "unresolved repair", "independent PR review"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, brief)
         self.assertNotIn("wakeups, helpers", brief)

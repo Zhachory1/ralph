@@ -62,6 +62,16 @@ An uncertain write stops further admissions until native evidence reconciles it.
 This is not a multi-host exactly-once guarantee or a token permission boundary.
 Do not run the old Autopilot and host poller together.
 
+These standalone PR issues track finite jobs, not the lifetime of the PR.
+A review job is Done after its authorized review/report and handled receipt
+are delivered and verified. A maintenance job is Done after the requested work
+is published and verified, or a verified no-action assessment, with no remaining
+repair or CI wait. Neither waits for owner acceptance, code approval or PR merge.
+Required independent review of a changed PR head remains separate from closing
+the repair job. The agent writes Done and reads it back before claiming completion.
+New verified evidence reactivates the same completed job; unchanged evidence is
+still a no-op. The feature workflow's approval and merge gates above are unchanged.
+
 ## Chat and email
 
 Add only selected chat channels. Gmail remains integration work: keep the

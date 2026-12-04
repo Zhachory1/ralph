@@ -44,6 +44,17 @@ Maintenance publication needs separate task or standing authority. `publish=fals
 forbids pushes, GitHub replies and thread resolution as task policy; it does not
 replace credential permissions. PR merging remains a human action.
 
+Dedicated PR Review and PR Maintain jobs close after verified delivery or
+completed maintenance, without another owner-acceptance or PR-merge gate.
+Report-only and `publish=false` restrictions still apply: an unperformed required
+write, ambiguous outcome, unresolved repair or pending/unknown CI is not Done.
+Save the evidence, update the native job to Done, and verify the persisted status.
+Status read-back and dispatch are not one atomic operation; a concurrent UI
+change after the read remains possible. Do not claim a server-side status lock.
+Do not confuse that job status with approval or merging of the underlying PR.
+Genuinely new evidence may reactivate the same canonical job; receipt replay must
+not create work. Keep the separate feature workflow's real human gates intact.
+
 ## Recover saved work
 
 Persist the wait and its owner before yielding. Verify the native wakeup and its

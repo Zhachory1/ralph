@@ -447,8 +447,13 @@ def description(data):
             "wakeup; preserve unrelated saved waits. Do not create unbounded recurring schedules, helpers, "
             "or other PR jobs. Report actual outcomes, handled tokens, post-repair "
             "remote head and check evidence in a native issue comment; preserve managed JSON and foreign "
-            "text. A changed head requires fresh independent review; do not claim Done or approval from "
-            "process success.")
+            "text. Once authorized requested repair publication and current-head checks are verified, "
+            "with receipts, or a no-action result is recorded, and no unresolved repair or own CI wait "
+            "remains, write native issue status Done and read it back before claiming completion. "
+            "Unknown writes, missing publication authority, pending or unknown CI, and unresolved repairs "
+            "cannot be Done. A changed head requires fresh independent PR review separately; this job "
+            "does not wait for owner acceptance, independent PR review or merge. Never self-approve; "
+            "do not claim approval or Done from process success.")
 
 
 def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False):
@@ -532,6 +537,7 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False):
                 if (not common.owned(latest, workspace, agent)
                         or latest.get("description") != issue["description"]
                         or latest.get("description_revision") != issue["description_revision"]
+                        or latest.get("status") != issue.get("status")
                         or common.idle_runs(cli, latest, agent) != runs):
                     summary["deferred"] += 1
                     continue
@@ -540,9 +546,12 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False):
                           "source_run": source["id"], "prior_runs": [r["id"] for r in runs]}
                 common.save_intent(intent_path, intent)
                 cli("issue", "update", issue["id"], "--description-stdin", "--description-base-revision",
-                    str(issue["description_revision"]), "--no-start", stdin=text)
+                    str(issue["description_revision"]), "--no-start",
+                    *(["--status", "in_progress"] if latest.get("status") == "done" else []), stdin=text)
                 updated = cli("issue", "get", issue["id"])
                 if (not common.owned(updated, workspace, agent) or updated.get("description") != text
+                        or updated.get("status") != ("in_progress" if latest.get("status") == "done"
+                                                     else latest.get("status"))
                         or common.idle_runs(cli, updated, agent) != runs
                         or snapshot(gh, scope, repo, number) != current):
                     raise ValueError("updated issue requires reconciliation")
