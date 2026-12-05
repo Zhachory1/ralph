@@ -37,10 +37,14 @@ def validate_common(config):
 def native_context(cli, config, channel):
     owner = cli("user", "profile", "get")
     workspaces = cli("workspace", "list")
+    members = cli("workspace", "member", "list", config["workspace_id"])
     agent = cli("agent", "get", config["worker_agent_id"])
     if (not isinstance(owner, dict) or owner.get("id") != config["owner_user_id"]
             or not isinstance(workspaces, list)
             or sum(isinstance(w, dict) and w.get("id") == config["workspace_id"] for w in workspaces) != 1
+            or not isinstance(members, list) or len(members) != 1
+            or not isinstance(members[0], dict) or members[0].get("user_id") != config["owner_user_id"]
+            or members[0].get("role") != "owner" or members[0].get("workspace_id") != config["workspace_id"]
             or not isinstance(agent, dict) or agent.get("id") != config["worker_agent_id"]
             or agent.get("workspace_id") != config["workspace_id"] or agent.get("archived_at")
             or agent.get("name") != ROLES[channel]):
