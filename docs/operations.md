@@ -106,9 +106,11 @@ state outside Git and share it across invocations of that channel. An expired
 Gmail cursor or ambiguous native write is a blocker; do not delete state,
 backfill older mail, or assume an empty lookup proves nothing was created.
 
-Verify one authorized native draft and its thread before leaving new schedules
-unattended. The poller does not send mail. Stop its scheduler to stop new
-admissions; that does not cancel already assigned work.
+Verify one authorized native draft or Chat handoff and its original thread
+before leaving new schedules unattended. The pollers do not send. A missing
+configured group, incomplete provider response, or uncertain native dispatch
+does not advance the Chat checkpoint. Stop the scheduler to stop new
+admissions; that does not cancel assigned work.
 
 ## Recover saved work
 
