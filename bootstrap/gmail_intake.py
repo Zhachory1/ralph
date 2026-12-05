@@ -6,7 +6,7 @@ import re
 import sys
 from zoneinfo import ZoneInfo
 
-from bootstrap.correspondence_intake import digest, main as intake_main, validate_common
+from bootstrap.correspondence_intake import ProviderNotFound, digest, main as intake_main, validate_common
 
 
 def validate_config(config):
@@ -95,8 +95,11 @@ def discover(google, config, cursor):
 
     sources = []
     for message_id in sorted(ids):
-        message = google("gmail", "users", "messages", "get",
-                         params={"userId": "me", "id": message_id, "format": "minimal"})
+        try:
+            message = google("gmail", "users", "messages", "get",
+                             params={"userId": "me", "id": message_id, "format": "minimal"})
+        except ProviderNotFound:
+            continue
         if (not isinstance(message, dict) or message.get("id") != message_id
                 or not isinstance(message.get("threadId"), str)
                 or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", message["threadId"])
@@ -106,9 +109,12 @@ def discover(google, config, cursor):
         current = message["labelIds"]
         if config["label_id"] not in current or "SENT" in current or "DRAFT" in current:
             continue
-        metadata = google("gmail", "users", "messages", "get",
-                          params={"userId": "me", "id": message_id, "format": "metadata",
-                                  "metadataHeaders": ["From"]})
+        try:
+            metadata = google("gmail", "users", "messages", "get",
+                              params={"userId": "me", "id": message_id, "format": "metadata",
+                                      "metadataHeaders": ["From"]})
+        except ProviderNotFound:
+            continue
         if (not isinstance(metadata, dict) or metadata.get("id") != message_id
                 or not isinstance(metadata.get("payload"), dict)
                 or not isinstance(metadata["payload"].get("headers"), list)):

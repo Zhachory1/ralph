@@ -15,6 +15,10 @@ from bootstrap.pr_review_poll import assignment_source, load_scope, native_issue
 ROLES = {"gmail": "Correspondence Agent", "chat": "Chat Message Triage Agent"}
 
 
+class ProviderNotFound(Exception):
+    pass
+
+
 def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
@@ -198,7 +202,18 @@ def main(channel, validate_config, discover):
             command = ["gws", *parts]
             if params is not None:
                 command += ["--params", json.dumps(params)]
-            return run(command, env=env, cwd="/")
+            try:
+                return run(command, env=env, cwd="/")
+            except subprocess.CalledProcessError as exc:
+                try:
+                    response = json.loads(exc.stdout)
+                except (TypeError, ValueError):
+                    response = None
+                error = response.get("error") if isinstance(response, dict) else None
+                if (isinstance(error, dict) and type(error.get("code")) is int
+                        and error["code"] == 404):
+                    raise ProviderNotFound("Google resource not found") from None
+                raise
 
         def cli(*parts, stdin=None):
             if "MULTICA_TASK_CONFIG_ROOT" in os.environ or "MULTICA_TOKEN" in os.environ:

@@ -3,11 +3,13 @@ import unittest
 import io
 import json
 import os
+import subprocess
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from bootstrap import correspondence_intake
 from bootstrap.correspondence_intake import main, run_intake
 
 
@@ -239,6 +241,37 @@ class IntakeTests(unittest.TestCase):
                 redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             self.assertEqual(main("chat", lambda c: None, self.discover), 1)
             run.assert_not_called()
+
+    def test_google_wrapper_normalizes_only_structured_integer_404(self):
+        argv = ["test", "--config", "/config", "--state-dir", self.state,
+                "--cli", "/multica", "--profile", "test"]
+        cases = [('{"error":{"code":404,"message":"private response"}}', True),
+                 ('{"error":{"code":403,"message":"private response"}}', False),
+                 ('{"error":{"code":"404"}}', False), ('{"error":{"code":404.0}}', False),
+                 ('{"code":404}', False), ('404', False), ('not json', False)]
+        for output, not_found in cases:
+            error = subprocess.CalledProcessError(1, ["gws"], output=output, stderr="private response")
+            seen = []
+            def invoke(channel, config, state_dir, google, cli, discover, **kwargs):
+                try:
+                    google("gmail", "users", "messages", "get", params={"id": "m1"})
+                except Exception as exc:
+                    seen.append(exc)
+                return {}
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with self.subTest(output=output), patch.dict(os.environ, {}, clear=True), \
+                    patch("sys.argv", argv), patch("bootstrap.correspondence_intake.load_scope", return_value=CONFIG), \
+                    patch("bootstrap.correspondence_intake.run_intake", side_effect=invoke), \
+                    patch("subprocess.run", side_effect=error), \
+                    redirect_stdout(stdout), redirect_stderr(stderr):
+                self.assertEqual(main("gmail", lambda c: None, self.discover), 0)
+                self.assertEqual(len(seen), 1)
+                if not_found:
+                    self.assertIsInstance(seen[0], correspondence_intake.ProviderNotFound)
+                    self.assertNotIn("private response", str(seen[0]))
+                else:
+                    self.assertIs(seen[0], error)
+                self.assertNotIn("private response", stdout.getvalue() + stderr.getvalue())
 
 
 if __name__ == "__main__":

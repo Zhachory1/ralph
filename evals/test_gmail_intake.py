@@ -1,7 +1,12 @@
 import hashlib
+import json
+import tempfile
 import unittest
+from pathlib import Path
 
+from bootstrap import correspondence_intake
 from bootstrap.gmail_intake import discover
+from evals.test_correspondence_intake import CONFIG, Native
 
 
 class GmailTests(unittest.TestCase):
@@ -89,6 +94,66 @@ class GmailTests(unittest.TestCase):
         self.assertIn("m1", description)
         self.assertIn("t1", description)
         self.assertIn("L1", description)
+
+    def test_deleted_message_does_not_block_later_message_or_cursor(self):
+        self.history = {"history": [
+            {"id": "11", "labelsAdded": [{"message": {"id": "m1"}, "labelIds": ["L1"]}]},
+            {"id": "12", "labelsAdded": [{"message": {"id": "m2"}, "labelIds": ["L1"]}]},
+        ]}
+        config = dict(CONFIG, label_id="L1")
+        for deleted_format in ("minimal", "metadata"):
+            with self.subTest(deleted_format=deleted_format), tempfile.TemporaryDirectory() as directory:
+                native = Native()
+                upper = ["10"]
+                def google(*parts, params=None):
+                    if parts == ("auth", "status"):
+                        return {"user": config["owner_email"], "token_valid": True}
+                    if parts == ("gmail", "users", "getProfile"):
+                        return {"emailAddress": config["owner_email"], "historyId": upper[0]}
+                    if (parts == ("gmail", "users", "messages", "get")
+                            and params["id"] == "m1" and params["format"] == deleted_format):
+                        raise correspondence_intake.ProviderNotFound("not found")
+                    return self.google(*parts, params=params)
+                state = str(Path(directory) / "state")
+                correspondence_intake.run_intake("gmail", config, state, google, native, discover, seed=True)
+                upper[0] = "20"
+                result = correspondence_intake.run_intake("gmail", config, state, google, native,
+                                                          discover, apply=True)
+                self.assertEqual(result["admitted"], 1)
+                self.assertIn("`m2`", native.issues[0]["description"])
+                self.assertEqual(json.loads((Path(state) / "intent.json").read_text())["cursor"]["history_id"], "20")
+
+    def test_non_message_404_stops_discovery(self):
+        for failed in (("gmail", "users", "history", "list"), ("gmail", "users", "getProfile"),
+                       ("gmail", "users", "labels", "list")):
+            def google(*parts, params=None):
+                if parts == failed:
+                    raise correspondence_intake.ProviderNotFound("not found")
+                return self.google(*parts, params=params)
+            with self.subTest(failed=failed), self.assertRaises(correspondence_intake.ProviderNotFound):
+                discover(google, self.config,
+                         {"history_id": "10", "observed_at": "2026-12-01T12:00:00+00:00"})
+
+    def test_non_404_message_error_keeps_cursor(self):
+        with tempfile.TemporaryDirectory() as directory:
+            native = Native()
+            upper = ["10"]
+            config = dict(CONFIG, label_id="L1")
+            def google(*parts, params=None):
+                if parts == ("auth", "status"):
+                    return {"user": config["owner_email"], "token_valid": True}
+                if parts == ("gmail", "users", "getProfile"):
+                    return {"emailAddress": config["owner_email"], "historyId": upper[0]}
+                if parts == ("gmail", "users", "messages", "get"):
+                    raise RuntimeError("transient")
+                return self.google(*parts, params=params)
+            state = str(Path(directory) / "state")
+            correspondence_intake.run_intake("gmail", config, state, google, native, discover, seed=True)
+            upper[0] = "20"
+            with self.assertRaises(RuntimeError):
+                correspondence_intake.run_intake("gmail", config, state, google, native, discover, apply=True)
+            self.assertEqual(json.loads((Path(state) / "intent.json").read_text())["cursor"]["history_id"], "10")
+            self.assertEqual(native.calls, [])
 
 
 if __name__ == "__main__":
