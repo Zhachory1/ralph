@@ -32,12 +32,13 @@ class Google:
         ]
         self.messages = messages or {}
         self.calls = []
+        self.membership = {"name": "spaces/identity/members/123", "state": "JOINED",
+                           "member": {"name": "users/123", "type": "HUMAN"}}
 
     def __call__(self, *parts, params=None):
         self.calls.append((parts, params))
         if parts == ("chat", "spaces", "members", "get"):
-            return {"name": "spaces/identity/members/123", "state": "JOINED",
-                    "member": {"name": "users/123", "type": "HUMAN"}}
+            return self.membership
         if parts == ("chat", "spaces", "list"):
             return {"spaces": self.spaces}
         if parts == ("chat", "spaces", "messages", "list"):
@@ -119,11 +120,15 @@ class ChatDiscoveryTests(unittest.TestCase):
             self.scan(Google(spaces=[{"name": "spaces/group", "spaceType": "DIRECT_MESSAGE"}]))
 
         def repeated(*parts, params=None):
+            if parts == ("chat", "spaces", "members", "get"):
+                return Google().membership
             return {"spaces": [], "nextPageToken": "same"}
         with self.assertRaises(ValueError):
             self.scan(repeated)
 
         def repeated_messages(*parts, params=None):
+            if parts == ("chat", "spaces", "members", "get"):
+                return Google().membership
             if parts == ("chat", "spaces", "list"):
                 return {"spaces": [{"name": "spaces/group", "spaceType": "SPACE"}]}
             return {"messages": [], "nextPageToken": "same"}
@@ -144,6 +149,8 @@ class ChatDiscoveryTests(unittest.TestCase):
 
         def google(*parts, params=None):
             calls.append((parts, params))
+            if parts == ("chat", "spaces", "members", "get"):
+                return Google().membership
             if parts == ("chat", "spaces", "list"):
                 if params.get("pageToken"):
                     return {"spaces": [{"name": "spaces/group", "spaceType": "GROUP_CHAT"}]}
@@ -212,6 +219,63 @@ class ChatDiscoveryTests(unittest.TestCase):
             self.assertEqual(
                 run_intake("chat", config, state, google, native, chat_intake.discover, apply=True)["admitted"], 0)
             self.assertFalse(native.calls)
+
+    def test_page_envelopes_fail_closed_and_accept_documented_empty_pages(self):
+        def pages(responses):
+            responses = iter(responses)
+            return chat_intake.pages(lambda *a, **k: next(responses), ("chat",), "messages", {})
+
+        self.assertEqual(pages([{}]), [])
+        self.assertEqual(pages([{"nextPageToken": "next"}, {"messages": [{"name": "m"}]}]),
+                         [{"name": "m"}])
+        for page in ({"error": {}}, {"messages": [], "unexpected": 1},
+                     {"nextPageToken": None}, {"nextPageToken": 1}, {"messages": {}}):
+            with self.subTest(page=page), self.assertRaises(ValueError):
+                pages([page])
+
+    def test_changed_identity_or_malformed_page_keeps_persisted_state(self):
+        from bootstrap.correspondence_intake import run_intake
+        from evals.test_correspondence_intake import CONFIG as NATIVE_CONFIG, Native
+
+        config = {**CONFIG, **NATIVE_CONFIG}
+        fixture = Google(messages={"spaces/dm": [message("spaces/dm", "request")]})
+        native = Native()
+        native.agent_name = "Chat Message Triage Agent"
+        malformed = False
+
+        def google(*parts, params=None):
+            if parts == ("auth", "status"):
+                return {"user": config["owner_email"], "token_valid": True}
+            if malformed and parts == ("chat", "spaces", "messages", "list") and params["parent"] == "spaces/group":
+                fixture.calls.append((parts, params))
+                return {"error": {"message": "bad response"}}
+            return fixture(*parts, params=params)
+
+        for case in ("identity", "envelope"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as home:
+                state = Path(home) / "chat"
+                fixture.membership = Google().membership
+                malformed = False
+                with patch.object(chat_intake, "now", return_value=datetime(2026, 1, 1, tzinfo=timezone.utc)):
+                    run_intake("chat", config, state, google, native, chat_intake.discover, seed=True)
+                before = (state / "intent.json").read_bytes()
+                native.calls.clear()
+                native.issues.clear()
+                fixture.calls.clear()
+                fixture.membership = ({"name": "spaces/identity/members/999", "state": "JOINED",
+                                       "member": {"name": "users/999", "type": "HUMAN"}}
+                                      if case == "identity" else Google().membership)
+                malformed = case == "envelope"
+                with self.assertRaises(ValueError):
+                    run_intake("chat", config, state, google, native, chat_intake.discover, apply=True)
+                self.assertEqual((state / "intent.json").read_bytes(), before)
+                if case == "identity":
+                    self.assertEqual([parts for parts, _ in fixture.calls],
+                                     [("chat", "spaces", "members", "get")])
+                else:
+                    self.assertEqual([p["parent"] for parts, p in fixture.calls if "messages" in parts],
+                                     ["spaces/dm", "spaces/group"])
+                self.assertFalse(native.calls)
 
 
 if __name__ == "__main__":

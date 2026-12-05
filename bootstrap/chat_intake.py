@@ -54,15 +54,17 @@ def pages(google, parts, key, params):
     result, tokens = [], set()
     for _ in range(MAX_PAGES):
         page = google(*parts, params=params)
-        if not isinstance(page, dict) or not isinstance(page.get(key, []), list):
+        if (not isinstance(page, dict) or set(page) - {key, "nextPageToken"}
+                or not isinstance(page.get(key, []), list)
+                or not isinstance(page.get("nextPageToken", ""), str)):
             raise ValueError("invalid Chat page")
         result.extend(page.get(key, []))
         if len(result) > MAX_ITEMS:
             raise ValueError("Chat page limit exceeded")
-        token = page.get("nextPageToken")
-        if token is None or token == "":
+        token = page.get("nextPageToken", "")
+        if token == "":
             return result
-        if not isinstance(token, str) or len(token) > 4096 or token in tokens:
+        if len(token) > 4096 or token in tokens:
             raise ValueError("invalid Chat page token")
         tokens.add(token)
         params = {**params, "pageToken": token}
@@ -100,16 +102,16 @@ def acknowledgement(message):
 
 def discover(google, config, cursor):
     validate_config(config)
+    membership = google("chat", "spaces", "members", "get", params={
+        "name": config["identity_space"] + "/members/" + config["owner_email"]})
+    if (not isinstance(membership, dict)
+            or membership.get("name") != config["identity_space"] + "/members/" + config["owner_chat_user"].split("/")[1]
+            or membership.get("state") != "JOINED"
+            or not isinstance(membership.get("member"), dict)
+            or membership["member"].get("name") != config["owner_chat_user"]
+            or membership["member"].get("type") != "HUMAN"):
+        raise ValueError("Chat owner identity mismatch")
     if cursor is None:
-        membership = google("chat", "spaces", "members", "get", params={
-            "name": config["identity_space"] + "/members/" + config["owner_email"]})
-        if (not isinstance(membership, dict)
-                or membership.get("name") != config["identity_space"] + "/members/" + config["owner_chat_user"].split("/")[1]
-                or membership.get("state") != "JOINED"
-                or not isinstance(membership.get("member"), dict)
-                or membership["member"].get("name") != config["owner_chat_user"]
-                or membership["member"].get("type") != "HUMAN"):
-            raise ValueError("Chat owner identity mismatch")
         return {"activation_at": stamp(now())}, []
 
     if (not isinstance(cursor, dict) or set(cursor) not in ({"activation_at"}, {"activation_at", "spaces"})

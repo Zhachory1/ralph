@@ -25,6 +25,7 @@ class Native:
         self.issues = []
         self.fail_create = False
         self.agent_name = "Correspondence Agent"
+        self.members = [{"user_id": "o", "role": "owner", "workspace_id": "w"}]
 
     def __call__(self, *args, stdin=None):
         self.calls.append(args)
@@ -32,6 +33,8 @@ class Native:
             return {"id": "o"}
         if args == ("workspace", "list"):
             return [{"id": "w"}]
+        if args == ("workspace", "member", "list", "w"):
+            return self.members
         if args == ("agent", "get", "a"):
             return {"id": "a", "workspace_id": "w", "name": self.agent_name}
         if args[:2] == ("issue", "list"):
@@ -75,6 +78,39 @@ class IntakeTests(unittest.TestCase):
         result = run_intake("gmail", CONFIG, self.state, self.google, self.cli, self.discover, apply=True)
         self.assertEqual(result["admitted"], 0)
         self.assertEqual(self.cli.calls, [])
+
+    def test_unapproved_workspace_members_prevent_creation_and_cursor_advance(self):
+        self.sources = [("message", "draft message")]
+        state_file = Path(self.state) / "intent.json"
+        before = state_file.read_bytes()
+        for members in (
+            [{"user_id": "o", "role": "owner", "workspace_id": "w"},
+             {"user_id": "other", "role": "member", "workspace_id": "w"}],
+            [], [{"user_id": "other", "role": "owner", "workspace_id": "w"}],
+            [{"user_id": "o", "role": "member", "workspace_id": "w"}],
+            [{"user_id": "o", "role": "owner", "workspace_id": "other"}],
+            {"members": [{"user_id": "o", "role": "owner", "workspace_id": "w"}]},
+        ):
+            with self.subTest(members=members):
+                self.cli.members = members
+                with self.assertRaises(ValueError):
+                    run_intake("gmail", CONFIG, self.state, self.google, self.cli, self.discover, apply=True)
+                self.assertEqual(state_file.read_bytes(), before)
+                self.assertFalse(any(c[:2] == ("issue", "create") for c in self.cli.calls))
+
+    def test_unapproved_workspace_members_prevent_pending_reconciliation(self):
+        self.sources = [("message", "draft message")]
+        self.cli.fail_create = True
+        with self.assertRaises(ValueError):
+            run_intake("gmail", CONFIG, self.state, self.google, self.cli, self.discover, apply=True)
+        state_file = Path(self.state) / "intent.json"
+        before = state_file.read_bytes()
+        self.cli.calls.clear()
+        self.cli.members.append({"user_id": "other", "role": "member", "workspace_id": "w"})
+        with self.assertRaises(ValueError):
+            run_intake("gmail", CONFIG, self.state, self.google, self.cli, self.discover, apply=True)
+        self.assertEqual(state_file.read_bytes(), before)
+        self.assertFalse(any(c[:2] in (("issue", "create"), ("issue", "list")) for c in self.cli.calls))
 
     def test_preview_does_not_advance_or_dispatch(self):
         self.sources = [("message", "draft message")]

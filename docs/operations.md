@@ -105,6 +105,9 @@ enable both paths for the same account. Keep the private cursor and receipt
 state outside Git and share it across invocations of that channel. An expired
 Gmail cursor or ambiguous native write is a blocker; do not delete state,
 backfill older mail, or assume an empty lookup proves nothing was created.
+Correspondence admissions require a workspace whose only member is the
+configured owner. Keep it restricted after admission as well: a private agent
+does not make the issue private, and membership can change between checks.
 
 Verify one authorized native draft or Chat handoff and its original thread
 before leaving new schedules unattended. The pollers do not send. A missing
