@@ -248,6 +248,50 @@ remain unloaded, disabled, and set to 900 seconds. Do not activate either path
 without its actual scope, paid-work allowance and publication authority.
 Never merge a PR automatically or restart the shut-down Paperclip runtime.
 
+## Code-only Gmail intake
+
+This host command uses the existing Gmail OAuth profile. It starts native work
+only for newly observed `reply soon` label additions. The worker prepares a
+threaded draft; Ralph has no send authority on this path. Keep the existing
+[Gmail draft worker brief](../agents/stages/gmail-draft.md) on the configured
+Correspondence Agent. Set its private `RALPH_GMAIL_CONFIG_DIR` and
+`RALPH_GMAIL_OWNER_EMAIL` to match this intake. The provider profile must be
+able to read messages and create drafts. Google's compose scope can also authorize sends; the
+draft-only rule is task policy, not a provider permission boundary.
+
+Keep the configuration in an owner-only absolute file outside Git:
+
+```json
+{
+  "workspace_id": "WORKSPACE_UUID",
+  "owner_user_id": "OWNER_USER_UUID",
+  "worker_agent_id": "DRAFT_WORKER_UUID",
+  "owner_email": "owner@example.invalid",
+  "google_config_dir": "/absolute/private/path/gws-gmail",
+  "label_id": "Label_EXAMPLE"
+}
+```
+
+Use an independent private state directory for this account and channel. Before
+cutover, pause the old Gmail intake and reconcile any outstanding jobs. Seed
+from the current mailbox cursor without scanning old mail, then preview:
+
+```sh
+python3 -m bootstrap.gmail_intake --cli "$MULTICA" --profile ralph \
+  --config /absolute/private/path/gmail-intake.json \
+  --state-dir "$HOME/.local/share/ralph-multica/gmail-intake-state" --seed
+
+python3 -m bootstrap.gmail_intake --cli "$MULTICA" --profile ralph \
+  --config /absolute/private/path/gmail-intake.json \
+  --state-dir "$HOME/.local/share/ralph-multica/gmail-intake-state"
+```
+
+Only an authorized run with `--apply` can advance state and start paid draft
+work. A preview does neither. After verifying the path, schedule that
+explicit command on the host at the intended cadence. Do not run it alongside
+the old model-driven Gmail intake. See [intake recovery](../docs/operations.md#code-only-correspondence-intake)
+before retrying an uncertain result.
+
 ## Normal checks and stopping
 
 ```sh
