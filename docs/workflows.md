@@ -101,11 +101,12 @@ even if the source includes `thread.name`; omit `thread` and `messageReplyOption
 The importer does not register this extra role or update the privately configured
 correspondence roles.
 
-Gmail remains integration work: keep the
-existing Desktop OAuth client, private runtime preferences, and same-day timing
-from `reply soon` label application in `America/New_York`.
-Draft validation precedes explicitly enabled autonomous sending; the final
-behavior must not require per-email approval.
+[Code-only Gmail intake](../compose/MULTICA.md#code-only-gmail-intake) reads
+new `reply soon` label additions from Gmail History and rechecks that the
+label still applies. An empty scan uses no model. Eligible messages have one
+native draft job per source; the owner sends the resulting threaded draft.
+Do not infer when a label was applied from the original message date or claim
+same-day timing from a history cursor alone.
 
 The [report](paperclip-to-multica-migration.md) defines the full acceptance cases.
 Original [feature prompt sources](../agents/reference/feature-delivery/) and

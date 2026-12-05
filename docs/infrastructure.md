@@ -27,6 +27,10 @@ status when updating an existing job, including when new evidence dispatches
 work on an idle Done issue.
 Owner login and a registered OpenCode runtime remain required.
 
+The code-only Gmail scan runs on the host using `gws` and a private cursor
+and admission ledger. It does not add a container or start recurring jobs.
+Only eligible new label events can create native draft work.
+
 The optional [local MCP bridge](../compose/MULTICA.md#connect-local-agents-to-ralph-over-mcp)
 is a stdio process started by the client. It uses the existing Multica CLI and
 can run one-PR intake with the same state directory as both pollers. It has no
