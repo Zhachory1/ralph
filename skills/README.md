@@ -1,5 +1,11 @@
 # Skills
 
+> **Migration source archive:** skill bodies and support files restored on this
+> branch are reference assets, not installed Multica skills. Review tool/API,
+> credential, and publication assumptions before explicit registration.
+> Third-party packages remain pinned references, not vendored installs.
+> The historical selection rules below describe their source organization.
+
 Skills the agents load, in lanes. A profile mounts whole lanes, read-only, so the
 unit of selection is a directory and a skill two profiles need has to sit in a
 lane they both mount.

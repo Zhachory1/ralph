@@ -1,153 +1,224 @@
-# Operations and onboarding
+# Local operations
 
-How to stand Ralph up, change it safely, and recover it. Components are described in [infrastructure.md](infrastructure.md) and flows in [workflows.md](workflows.md).
+Use the [setup guide](../compose/MULTICA.md) for the pinned local stack, native
+owner login, and workspace import. Startup uses normal Compose/HTTP health checks.
+The user waived the separate runtime-qualification and 48-hour observation program.
 
-## A new instance from zero
+## Retired Paperclip installation
 
-1. `cd compose && cp .env.example .env.<name>`. Set `RALPH_INSTANCE`, ports, `RALPH_WORKSPACES`, an absolute `RALPH_SANDBOX_ROOT`, the GitHub tokens and logins, and the model provider.
-2. `../bootstrap/secrets --env .env.<name>` fills generated secrets into that file.
-3. `RALPH_ENV_FILE=.env.<name> docker compose --env-file .env.<name> up -d`. This runs `init` (profiles, boards, configs), then the services.
-4. Sign in to the model provider if it uses a browser flow, from the repository root: `RALPH_ENV_FILE=.env.<name> ./bootstrap/login`.
-5. Allowlist repositories (`RALPH_REVIEW_ALLOW`, `RALPH_MAINTAIN_ALLOW`) and the docs repo (`RALPH_DOCS_REPO`). Keep `COMPOSE_PROFILES=knowledge` for local search; the first `init` downloads ~1 GB of models and indexes the docs repo.
-6. Check, from `compose/`: `RALPH_ENV_FILE=.env.<name> docker compose --env-file .env.<name> ps`, then a dispatched card that runs `gh api user` from the terminal, then `../bootstrap/knowledge-status <instance>`.
+The user requested shutdown: the server and database are stopped, and the
+dedicated HTTPS route is disabled. Source branches, credentials, and the database
+volume remain intact. Do not restart or delete them without a new request.
+The Multica stack has independent volumes and credentials.
 
-## Changing things safely
+When enabling unattended work, preserve stopping controls for workflow
+handoffs, Autopilots, Issue Wakeups, and webhook-triggered work.
+Inspect active-run and in-flight provider behavior. Pausing an Autopilot alone
+does not establish a workspace-wide stop.
 
-- **Profile or install change:** merge, then re-run `init` for every instance. Verify a SOUL or config hash against `main` ([infrastructure.md](infrastructure.md#is-what-is-live-what-is-on-main)). Setting `container_persistent: false` affects new sessions; containers started under the old persistent setting remain until separately removed when idle. Workspace files remain in the host-mounted `/workspace`; files and caches under `/root` do not survive session cleanup.
-- **Pinned third-party skills:** `init` alone mounts `skills/` writable to install the commits in `skills/third-party.yaml` into gitignored checkout paths. Hermes and Chat keep read-only mounts. A fetch failure warns but does not stop `init`; run `bootstrap/install-third-party-skills --check` from the repository root, then re-run `init` when the upstream is reachable.
-- **New profile:** only for a new permission, resource or lifecycle boundary. Add `profiles/<name>/{SOUL.md,config.yaml}`; decide its toolsets and whether it may use the boards; add it to the README table.
-- **New credential:** put it in the instance `.env`, write it into only the profiles that need it in `bootstrap/install`, and forward it by name. Never pass it on a command line. Record a decision under `docs/decisions/` if it widens access.
-- **New scheduled job:** a private job goes in the overlay with a `job.env`; a one-off can be created from the WebUI Crons panel.
+## Standard setup and activation
 
-## Pause, stop, resume
+Use [standard setup](../compose/MULTICA.md#standard-setup) after signing in to
+the host CLIs. All integrations are part of setup; lack of OAuth or a valid
+scope file is a setup blocker, not a choice to skip an integration.
 
-| Situation | Command |
-|---|---|
-| Halt new work, keep in-flight | `docker exec <instance>-hermes-1 hermes pause --reason "..."` (stops Kanban and cron dispatch) |
-| Resume | `docker exec <instance>-hermes-1 hermes resume` |
-| An agent is doing damage | `./bootstrap/stop` (pause, kill workers, revoke credentials, draft open agent PRs). Rehearse with `--drill`. |
+Before activating recurring work, verify the operator identity, provider
+permissions, approved scope and stop controls. Setup prepares four unloaded
+host jobs and does not create Gmail or Chat intake Autopilots. For Gmail and
+Chat, run the pilot from the generated plist, not the development examples
+in the setup guide. These checks must use the same pinned code, interpreter,
+provider environment, and state as the scheduled job. Pause any legacy intake
+for that scope before seeding.
 
-## Recovering stuck cards
+Before a pilot that will send a Chat reply, obtain owner authorization and set
+`"chat_replies": true` in the `google` section of the owner-only setup JSON
+before preparing the agents. On an existing install, reconcile them as below.
+Verify both the Chat Message Triage Agent and Correspondence Agent have
+`RALPH_CHAT_REPLIES=true` in their native custom environment and that their
+account and spaces match the consent. This conveys policy; it does not
+restrict the OAuth credential. With replies disabled, pilot triage only.
 
-List what is stuck and why. Use the card's actual board: `ralph` for feature work, `intake` for Chat, email and the librarian, `queues` for older cards, `lenses` for new reviews, or `maintain` for new maintenance:
+Set `SETUP_HOME` to the actual `--home` used for setup (the example shows the
+default). Run once with `MODE=seed`, then repeat with `MODE=preview` and the
+appropriate `CHANNEL` (`gmail` or `chat`). Use `MODE=apply` only when authorized
+as described below.
 
-```bash
-docker exec -u hermes <instance>-hermes-1 hermes kanban boards list
-docker exec -u hermes <instance>-hermes-1 hermes kanban --board <board> list --status blocked --json
-docker exec -u hermes <instance>-hermes-1 hermes kanban --board <board> show <id> --json   # read the last blocked / gave_up event
+```sh
+SETUP_HOME="$HOME/.local/share/ralph-multica" CHANNEL=gmail MODE=seed python3 - <<'PY'
+import os, plistlib, subprocess
+from pathlib import Path
+
+channel, mode = os.environ["CHANNEL"], os.environ["MODE"]
+assert channel in ("gmail", "chat") and mode in ("seed", "preview", "apply")
+path = Path(os.environ["SETUP_HOME"]) / "correspondence-config" / f"{channel}.plist"
+job = plistlib.loads(path.read_bytes())
+args = job["ProgramArguments"]
+assert job["Label"] == f"ai.ralph.{channel}-code-intake" and args[-1] == "--apply"
+extra = {"seed": ["--seed"], "preview": [], "apply": ["--apply"]}[mode]
+subprocess.run(args[:-1] + extra, cwd=job["WorkingDirectory"],
+               env=job["EnvironmentVariables"], check=True)
+PY
 ```
 
-| Reason | Action |
-|---|---|
-| `stale_lock` / `gave_up` after a restart | `unblock <id>`, then `assign <id> <profile>` |
-| A human decision is needed (policy, approval) | Decide, comment the decision on the card, then unblock it or archive it |
-| Card in `triage` | The notifier releases parked doc gates. For others, release with care (see Hermes `specify_triage_task`); do not use `kanban specify`, which rewrites the card with a model. |
-| `respawn_guarded: active_pr` | `assign <id> none`, then `assign <id> <owner>` |
-| The PR moved on or merged | `archive <id>`; the next pass rebuilds from the current head |
-| Blocked with a `tracker-record` reason | See [Tracker sync](#tracker-sync-chat-requests-and-the-work-tracker) below |
+For a one-item check, use an approved test inbox or Chat account whose
+eligible traffic you control. Seed after pausing the old intake, then label
+one test email or send one test DM. Preview and confirm exactly one candidate
+before running `--apply`. Prevent other eligible arrivals while testing:
+preview does not reserve the batch, and an ordinary apply can admit up to
+20 items. Verify the threaded Gmail draft or, with replies enabled, the
+same-conversation Chat reply. With replies disabled, verify triage flagged
+the actionable message without dispatching reply work or sending anything.
+Use a new test message for a later reply-enabled pilot.
 
-## Reading logs
+Before loading recurring jobs, get standing owner authorization for the
+scope, paid runs, and actual provider writes. A one-item test does not
+authorize unattended work. Gmail may create drafts, not send; Chat replies
+need consent for the configured account and spaces.
 
-| What | Where |
-|---|---|
-| Review discovery, publish, maintenance, cleanup | `docker logs <instance>-review-loop-1` |
-| Approvals, gate alerts, digest | `docker logs <instance>-notifier-1` |
-| Chat sidecar (producer + reply loop) | `docker logs <instance>-chat-sender-1` (before the cutover below: `~/Library/Logs/ralph-chat-reply-<instance>.{log,err.log}`) |
-| A card's run | `docker exec -u hermes <instance>-hermes-1 hermes kanban --board <board> show <id> --json` |
-| Disk | `colima ssh -- df -h /` and `du -sh compose/workspaces*/sandboxes` |
-| Knowledge index | `bootstrap/knowledge-status <instance>` (the `RALPH_INSTANCE`, e.g. `ralph-personal`): collections, counts, models, last refresh (`status.json`) |
+To change or revoke consent on an existing install, stop the Chat timer and
+reconcile already assigned runs before editing either native agent. Update
+both agents' instructions and `RALPH_CHAT_REPLIES` to match the intended setup
+and rerun setup to verify. Setup rejects differences rather than silently
+changing native agents. Keep the credentials and intake checkpoints; changing
+the reply setting does not require replay or reauthorization with Google.
 
-## Notifier board state
+On macOS, load each verified job deliberately in the logged-in user's
+launchd domain. Use the matching label and plist path:
 
-`run-notifier` enumerates active boards on every pass, including `default` and any test board that is not archived. It caches the last valid board list at `/var/lib/ralph/notifier-boards.json`. A failed read uses that cache; with no valid list, it skips the whole pass and retries later. Alerts use `notifier-state-<board>.json`; digests use `digest-sent-<board>`, both in the notifier-state volume.
+| Job | Label | Plist relative to the setup home |
+| --- | --- | --- |
+| Review | `ai.ralph.pr-review-discovery` | `pr-review-discovery.plist` |
+| Maintenance | `ai.ralph.pr-maintenance-discovery` | `pr-maintenance-discovery.plist` |
+| Gmail | `ai.ralph.gmail-code-intake` | `correspondence-config/gmail.plist` |
+| Chat | `ai.ralph.chat-code-intake` | `correspondence-config/chat.plist` |
 
-On the first cutover run, the notifier preserves older sent-once history: the old `queues` state and digest are misleadingly suffixed `-ralph`, while `ralph` uses bare filenames. It stages the old `queues` files first, then moves the bare files to their per-board names under a lock. The `.notifier-board-migration/ready.json` and `done` markers let a restart finish an interrupted migration. If a target already exists, a marker is invalid, or an old bare file reappears after completion, the notifier logs `board state unavailable` and skips approvals, alerts and digests. Stop the notifier and inspect its state volume before attempting recovery; do not delete or overwrite the files to make the error disappear.
+```sh
+launchctl enable "gui/$(id -u)/$LABEL"
+launchctl bootstrap "gui/$(id -u)" "$PLIST_PATH"
+launchctl print "gui/$(id -u)/$LABEL"
+```
 
-## Builder Chat space listing
+Stop admission with `launchctl bootout "gui/$(id -u)/$LABEL"`. Verify readback
+before retrying an uncertain operation. These files are outside the login
+auto-load directories; loading them does not install login items. If setup
+reports that an existing role, launcher or plist differs, inspect that record
+instead of replacing it or resetting any intake state.
 
-After the `chat-sender` sidecar is running with its token, re-run `init` to grant builder card workers the read-only `list_spaces` MCP tool. It returns bounded space IDs, display names and types; neither Chat credentials nor message content reach the worker. If the sidecar is stopped or has no token, the tool reports an error. The private digest job has its own credential path and does not enable this tool by itself.
+## Code-only discovery controls
 
-## Chat sidecar cutover (owner-only)
+The [assigned-review](../compose/MULTICA.md#code-only-assigned-review-discovery)
+and [maintenance](../compose/MULTICA.md#code-only-pr-maintenance-discovery) setups
+prepare private code copies and unloaded launchd jobs. They never load or enable
+a schedule. Keep the historical review Autopilot paused/disabled.
+Only one host/installation may admit work for this scope.
+The host must be online: launchd interval ticks missed during sleep do not queue
+catch-up scans. Each subsequent scan reconciles current eligible state.
 
-Not this card's job -- not any build card's job. None of these is a pull request, and nothing schedules them; do them by hand, in order, once chat PR 8 has merged.
+Both jobs use the same `pr-review-state` directory: its legacy name now covers
+both PR intake flows. Do not split their lock/intent across independent state
+directories. A pending write belongs to its recorded flow; the other flow stops
+without consuming it.
 
-1. **Start the sidecar first (`docker compose --profile chat up -d chat-sender`).** The token copy in step 3 `docker exec`s into this container, so it has to be running. With no token it is idle: it reads nothing, sends nothing and alerts nothing, and says so once in `docker logs <instance>-chat-sender-1`.
-2. **Stop the private overlay's `chat_inbox.py` intake cron job.** The sidecar's producer replaces it; two producers would stage the same messages twice. Intake is paused from here until step 3 lands.
-3. **Copy today's Chat token into the sidecar's volume (D8).** Not a browser step, not a second OAuth grant: `bootstrap/chat-creds-copy --instance-env .env.<name>` re-encrypts the token you already have (`~/.config/gws-cli/chat_token.json.enc`) for the `chat-sender` container's own pinned identity and writes it into that container's `chat-creds` volume over `docker exec`/`docker cp`. Your host token is untouched; a second copy now exists that can post as you until you revoke the grant in your Google account. Within one interval the sidecar starts.
-4. **Check that the sidecar sends, then retire the LaunchAgent.** Send yourself a message in a pilot space, confirm `docker logs <instance>-chat-sender-1` shows the scan picking it up and a reply posted in that thread, and only then unload the host `chat-reply` LaunchAgent. Until then both run; the markers live in the shared `chat-inbox` directory and every part is sent with a fixed id, so the Chat API drops a repeat. **Rollback:** the reverse, in reverse order.
-5. **Bring skipped threads back, when you want them (no deadline).** `bootstrap/chat-producer`'s cutover guard prints `guarded <op> <thread>` and stages nothing for a thread Ralph already answered under the overlay's own operation ids; `--allow-unseen-history` lifts it at the cost of at most one duplicate acknowledgement per thread.
-6. **Set the send switch.** `CHAT_SEND` (`compose/.env.example`) defaults **on**, so replies keep going out after the cutover. Set it to `0`/`off` as a stop button and recreate the sidecar to apply it (`docker compose --profile chat up -d chat-sender`): the container reads it when it is created, so editing `.env` alone changes nothing in a running one. The host LaunchAgent, by contrast, re-reads its instance file every scan. See `docs/workflows.md`'s Chat loop.
-7. **Run one threaded reply in a space of your own before the first real send.** The code asks the Chat API for `REPLY_MESSAGE_OR_FAIL`, not for proof that a thread id captured minutes earlier is still the right one; the token holds no delete scope.
-8. **Pick the pilot spaces (`CHAT_ROUTE_SPACES`) knowing Ralph reads every human message in them.** Every one is an operation, an intake card and one model run.
+Keep the shared lock and uncertain-write intent outside Git. After an unknown
+write, wait for in-flight requests to settle and reconcile native identity,
+fingerprint and run evidence. An empty read is not permission to resend.
+An update saved before dispatch can resume only if its native marker, owner,
+run history, and fresh provider evidence still match and there is no active
+run or saved wait. Once dispatch may have started, reconcile the run rather
+than resending. Do not delete an unresolved intent to force another admission.
 
-## Knowledge index
+Unloading host discovery stops new admissions, not review workers already
+queued or running. Use native issue run/cancel controls for those workers.
+Confirm an unattended paid-review/repair allowance before automatic admission;
+the completed manual pilot's allowance does not authorize unlimited recurrence.
+Maintenance publication needs separate task or standing authority. `publish=false`
+forbids pushes, GitHub replies and thread resolution as task policy; it does not
+replace credential permissions. PR merging remains a human action.
 
-| Situation | Action |
-|---|---|
-| `status.json` says `ok: false` | Read `error`. The previous index still answers. A fetch failure is usually the token or the network; the next hourly refresh retries. Force one: `docker exec -e GH_TOKEN <instance>-knowledge-1 /ralph/bootstrap/refresh-knowledge`. |
-| New text is found by keywords but not by meaning | Embedding failed or is pending: `docker exec <instance>-knowledge-1 qmd embed`. |
-| Index corrupt or models changed | Rebuild from the checkout: `docker exec <instance>-knowledge-1 sh -c 'rm -f "$INDEX_PATH"'`, then re-run `init`. |
-| Container restarting | `docker inspect <instance>-knowledge-1 -f '{{.State.OOMKilled}}'`; a re-ranked query needs more than 2 GB. |
-| A memory write is rejected (409) | The docs repo's default branch requires pull requests; memories are written directly by design. Allow the write or turn the rule off. |
-| Turn it off | Remove `knowledge` from `COMPOSE_PROFILES`, stop the container, re-run `init`: the MCP block and index step go away. |
+Dedicated PR Review and PR Maintain jobs close after verified delivery or
+completed maintenance, without another owner-acceptance or PR-merge gate.
+Report-only and `publish=false` restrictions still apply: an unperformed required
+write, ambiguous outcome, unresolved repair or pending/unknown CI is not Done.
+Save the evidence, update the native job to Done, and verify the persisted status.
+Status read-back and dispatch are not one atomic operation; a concurrent UI
+change after the read remains possible. Do not claim a server-side status lock.
+Do not confuse that job status with approval or merging of the underlying PR.
+Neither poller writes status when dispatching new evidence to an idle Done
+issue. The worker checks current assignment and cancellation before acting.
+Cancelled issues do not dispatch; receipt replay must not create work.
 
-## Librarian
+## Local MCP submissions
 
-| Situation | Action |
-|---|---|
-| Force a run now | Clear the stamp inside the review-loop container, then poll once: `docker exec <instance>-review-loop-1 rm -f /workspaces/review-work/.librarian-stamp`, then `docker exec <instance>-review-loop-1 /ralph/bootstrap/run-review-loop --once`. `/workspaces/review-work` is the container path; on the host the same folder is under `RALPH_WORKSPACES` (`compose/workspaces/review-work` by default), so removing the file there also works. `--once` alone does nothing while the stamp is under seven days old. Needs `RALPH_DOCS_REPO` set, no open pull request with a `librarian/` head, and no `ralph-librarian` card in any state other than done or archived (that includes ready, running, blocked, triage and review). Each card carries a per-ISO-week idempotency key, so if a librarian card already exists this week, even a finished one, the poll normally returns it and starts nothing. To run again in the same week, archive that card first, but only if it is done. Never archive a ready, running, blocked, triage or review card: the guard stops waiting on an archived card, so a second run could start while the first is still working. Let an active card finish first. Then: `docker exec <instance>-hermes-1 hermes kanban --board intake archive <card-id>` (`--board queues` for a card made before the move to `intake`). |
-| A librarian pull request or card is open | Blocks the next weekly card. `run-review-loop` skips creation while a `librarian/*` head is open (it reads every open pull request) or a `ralph-librarian` card is neither done nor archived, and the run checks the pull request again for itself. If either check cannot be read, it skips that poll and retries on the next. Each card carries a per-week idempotency key, which stops a repeat poll creating a second card. It is not an atomic lock: Hermes checks the key and then creates the card as two steps, so two loops polling in the same instant can in rare cases both create one. If you see two librarian cards, archive the one that is not running and let the other finish. Every blocker has to clear: merge or close the open librarian pull request, and let any librarian card that is neither done nor archived finish (archive only a done card; archiving an active one lifts the guard and can start a second run). One cleared with the other still open does not let the next card through. |
-| After the profile and `install` changes merge | Re-run `init` on every instance once the image is pulled, so `ralph-librarian` exists there. No build pull request or card does this; it is an owner-only step. |
+The MCP bridge verifies the configured owner ID against the signed-in CLI
+profile. Do not switch that profile's sign-in while it is serving requests:
+identity verification and dispatch are separate native calls. The tool
+allowlist is not a sandbox for other programs running as that user. Use a
+trusted checkout, approved workspace profile, and owner-only state directory
+outside Git. Do not install it inside a Multica-managed agent run. Never put
+credentials or private content in the client config or
+send them in a tool request. Check the destination and spend authority before
+allowing submissions.
 
-## Tracker sync (chat requests and the work tracker)
+Reuse the original request UUID for a retry. If the bridge reports an
+unconfirmed write, search the configured workspace for the request UUID in the
+issue title and use that native issue if it exists. An empty search alone is
+not proof that the write failed. Do not delete the receipt database or change
+the UUID to force a retry. Stop new submissions by removing `--enable-writes`
+or disabling the client connection; already accepted work remains in Multica.
+Single-PR intake uses the existing shared PR state and deduplicates by provider
+evidence, not by a submission UUID. If it stops unexpectedly, reconcile the
+native issue and shared intake intent before retrying. A target call must not
+process or clear a pending intent for another PR.
+PR ownership requires a managed admission marker, a native `source-key`, or
+a linked PR. A URL in an advice request is not ownership. Before resuming
+intake, confirm older intended owners have an explicit link or ownership record.
 
-`bootstrap/tracker-sync` (called by `chat-reply`, never scheduled on its own) records
-a chat request in the work tracker before its acknowledgement goes out, and settles
-pending and closed items once per scan, after every reply for that scan is already
-sent. With no key file it prints "tracker not configured" and exits 0: the
-requester-facing path runs unchanged, and nothing below applies.
+## Code-only correspondence intake
 
-- **Key file:** `RALPH_TRACKER_CREDS`, in the `tracker-creds` volume, mode `0600` --
-  the base URL, the account's per-user API key, the project identifier, and the
-  thread-key custom field id.
-- **The `tracker-sync` container:** the `chat-sender` sidecar calls it with
-  `docker exec` into `<instance>-tracker-sync-1`, which exists only when
-  `COMPOSE_PROFILES` includes `tracker`. Until you start it, a failed `docker exec`
-  ("no such container", "is not running") is treated as the tracker not being
-  configured: `--record` and `--settle` are skipped and the acknowledgement goes out
-  as it does today. `docker logs <instance>-chat-sender-1` says so on each skipped
-  `--record`. After you create the key file, start the container
-  (`docker compose --profile tracker up -d tracker-sync`) or nothing is recorded.
-- **One-time setup, by hand, on the tracker instance (not an API call):** create
-  Ralph's own account with access to the project, generate its per-user API key,
-  create the thread-key custom field, and create (or map onto stock statuses)
-  `Waiting on requester` and `Duplicate`.
-- **`.alerted-tracker-record`** (in `<chat-inbox>/<operation>/`): a `--record`
-  failure repeated five scans in a row and blocked that operation's intake card.
-  The acknowledgement never went out.
-- **`.alerted-tracker-settle`** (in `<chat-inbox>/<operation>/`): a `--settle` pass
-  failed for that operation. No card is blocked -- by the time `--settle` runs, the
-  reply it is settling is already sent -- so this is alert-only, and
-  `notifier/poller.py` is the backstop if the alert itself is missed.
-- **Clearing a card blocked with a `tracker-record` reason:** fix the tracker, or
-  rename the `RALPH_TRACKER_CREDS` key file to make `tracker-sync` inert again;
-  delete `.alerted-tracker-record` and `.tracker-record-failures` from
-  `<chat-inbox>/<operation>/`; then unblock the intake card. Nothing here is urgent:
-  the request is already an orchestrator card, so what is missing is the
-  acknowledgement, not the work.
+Switch one channel at a time. Pause its old model-driven intake, verify no
+outstanding writes or competing workers, and capture a fresh checkpoint. Do not
+enable both paths for the same account. Keep the private cursor and receipt
+state outside Git and share it across invocations of that channel. An expired
+Gmail cursor or ambiguous native write is a blocker; do not delete state,
+backfill older mail, or assume an empty lookup proves nothing was created.
+Correspondence admissions require a workspace whose only member is the
+configured owner. Keep it restricted after admission as well: a private agent
+does not make the issue private, and membership can change between checks.
 
-## Glossary
+Verify one authorized native draft or Chat handoff and its original thread
+before leaving new schedules unattended. The pollers do not send. A missing
+configured group, incomplete provider response, or uncertain native dispatch
+does not advance the Chat checkpoint. Stop the scheduler to stop new
+admissions; that does not cancel assigned work.
 
-| Term | Meaning |
-|---|---|
-| **Card** | A Kanban task assigned to one profile, with a completion condition. |
-| **Board** | `ralph` for feature work; `intake` for Chat/email intake and the librarian; `queues` for older cards (legacy, no new cards); `lenses` for new review graphs; `maintain` for new PR maintenance rounds. Existing cards are never moved. |
-| **Gate** | A blocked card waiting on the owner. A doc gate opens on merge or `dd-changes`; an `Approve PRD:` / `Approve design:` / `Approve plan:` card opens only on merge. |
-| **Lens** | One review perspective (generalist, reliability, MVP, security); review-synthesis combines them. |
-| **Round** | One maintenance pass on a PR's current feedback. |
-| **operation_id** | The stable id tying a review, maintenance round or chat request to its cards. |
-| **Overlay** | The private checkout holding work-specific skills and jobs. |
-| **Sandbox** | The per-profile Docker container every agent command runs in. |
-| **Knowledge** | The per-instance QMD index over the docs repo and Ralph's `docs/`, searched through MCP. |
-| **Memory** | A note an agent wrote under `memory/` in the docs repo: a decision, root cause, convention, rejected approach or report. |
-| **Repo cache** | Full clones under `/workspaces/repo-cache`, refreshed by review discovery and borrowed by checkouts. |
+## Recover saved work
+
+Persist the wait and its owner before yielding. Verify the native wakeup and its
+expiry, then resume the same issue from saved evidence. Reconcile uncertain
+external writes before retrying; do not blindly resend, duplicate the writer,
+reset attempt bounds, or treat manual recovery as an end-to-end pass.
+
+## Money and private material
+
+Preserve the existing email project's $50 lifetime hard stop and previously
+incurred spend. Set a separate explicit pilot allowance before paid execution.
+A provider alert or shared key does not prove equivalent project enforcement.
+Keep credentials, private configuration, preference values, and live state out
+of this public repository and its agent asset snapshots.
+
+## Checks and rollback
+
+Record versions, artifact/commit references, actual checks, and outcome gaps.
+Do not substitute uptime or an offline importer test for a completed feature,
+PR repair, or email send. Those workflow outcomes remain separate from building
+and starting the system; they are not prerequisites for local setup.
+
+On a failed criterion, pause the affected target work and preserve evidence.
+Reconcile external effects before a rollback. Obtain an explicit request before
+resuming Paperclip, changing shared credentials, or deleting stored data.
+Before an authorized Paperclip resume, restore its configured source checkout
+to the preserved source branch/revision; this migration branch no longer
+supplies its helpers. Do not switch a checkout with uncommitted work.
+Original Hermes how-to material remains in the
+[historical operations guide](history/hermes-operations.md); its runtime commands
+are not supported by this branch.
