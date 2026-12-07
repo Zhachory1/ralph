@@ -28,9 +28,12 @@ work on an idle Done issue.
 Owner login and a registered OpenCode runtime remain required.
 
 The [standard setup](../compose/MULTICA.md#standard-setup) keeps dedicated PR
-and correspondence roles separate from the feature workflow. It prepares
-unloaded PR jobs and paused, triggerless Gmail and Chat Autopilots; it does not
-create another queue or claim a provider spending limit.
+and correspondence roles separate from the feature workflow.
+
+The code-only Gmail and Chat scans run on the host using `gws` with independent
+private cursor and receipt state. They add no containers and do not start
+recurring jobs by themselves. Only eligible new sources create native draft
+or message-triage work.
 
 The [local MCP bridge](../compose/MULTICA.md#connect-local-agents-to-ralph-over-mcp)
 is a stdio process started by the client. It uses the existing Multica CLI and
@@ -38,14 +41,10 @@ can run one-PR intake with the same state directory as both pollers. It has no
 listener, scheduler, or task queue; its private SQLite file holds submission
 receipts, not task bodies.
 
-The native Chat Triage Agent uses GPT-5.4 mini; it triages selected Google Chat
-sources before the Correspondence Agent. Standard setup provisions these roles
-without changing the core importer or overwriting existing role configuration.
-The `run_only` Autopilot is paused with zero
-triggers. Existing Google credential scopes do not change. Checkpoint metadata
-belongs on an existing native control/verification issue, not in public Git.
-Read-only probes leave that checkpoint unchanged under the
-[triage task policy](../agents/autopilots/chat-triage.md#admission-and-checkpoints).
+The lightweight Chat Message Triage Agent runs only for an admitted message.
+Standard setup provisions it and the Correspondence Agent without overwriting
+existing role configuration. It prepares four unloaded host jobs and does not
+create or activate model-driven intake Autopilots.
 
 - Startup and login: [Multica setup](../compose/MULTICA.md).
 - Native handoffs: [workflows](workflows.md).

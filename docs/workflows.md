@@ -87,23 +87,25 @@ preserves other prose. Feature workflow approval and merge gates are unchanged.
 
 ## Chat and email
 
-Google Chat triage uses the native Chat Triage Agent with GPT-5.4 mini before
-the existing Correspondence Agent. Start Correspondence only for `respond` or
-`needs_owner`; `ignore` ends at triage. Incoming human one-to-one
-`DIRECT_MESSAGE` messages need no mention. Selected group spaces require an
-actual owner mention annotation; exclude self-authored messages, bots and `@all`.
-Do not backfill pre-activation messages. Newly discovered DMs use the account
-activation cutoff so their first request is not lost. Confirm native response
-dispatch or existing work/delivery before checkpointing an admitted source.
+[Code-only Chat intake](../compose/MULTICA.md#code-only-chat-intake) finds new
+human DMs and actual owner mentions in selected group spaces. It excludes
+self-authored messages, bots, `@all`, and plain acknowledgements without reply
+context. An empty scan starts no model. Other eligible messages go to the
+lightweight Chat Message Triage Agent. It starts Correspondence work only when
+the message needs a response or escalation. New DMs use the account activation
+cutoff to preserve their first eligible message without replaying history.
 In spaces or sessions that support thread replies, keep threaded replies in the
 original thread. For an ordinary human DM, reply with plain text in the same DM
 even if the source includes `thread.name`; omit `thread` and `messageReplyOption`.
-Standard setup prepares these native roles and a paused Gmail intake too.
-Gmail selects the exact `reply soon` label and routes eligible new label events
-to the Correspondence Agent for a threaded reply. Preserve the existing Desktop
-OAuth client and the `America/New_York` timing policy. Do not infer when a label
-was applied from the original email date. Setup does not verify a same-day
-guarantee, establish a provider budget cap, or enable autonomous sending.
+Standard setup provisions the per-message triage role. Pause the old model-driven
+Chat intake before switching to the code-only route on an existing installation.
+
+[Code-only Gmail intake](../compose/MULTICA.md#code-only-gmail-intake) reads
+new `reply soon` label additions from Gmail History and rechecks that the
+label still applies. An empty scan uses no model. Eligible messages have one
+native draft job per source; the owner sends the resulting threaded draft.
+Do not infer when a label was applied from the original message date or claim
+same-day timing from a history cursor alone.
 
 The [report](paperclip-to-multica-migration.md) defines the full acceptance cases.
 Original [feature prompt sources](../agents/reference/feature-delivery/) and

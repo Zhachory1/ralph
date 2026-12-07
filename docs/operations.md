@@ -131,6 +131,24 @@ evidence, not by a submission UUID. If it stops unexpectedly, reconcile the
 native issue and shared intake intent before retrying. A target call must not
 process or clear a pending intent for another PR.
 
+## Code-only correspondence intake
+
+Switch one channel at a time. Pause its old model-driven intake, verify no
+outstanding writes or competing workers, and capture a fresh checkpoint. Do not
+enable both paths for the same account. Keep the private cursor and receipt
+state outside Git and share it across invocations of that channel. An expired
+Gmail cursor or ambiguous native write is a blocker; do not delete state,
+backfill older mail, or assume an empty lookup proves nothing was created.
+Correspondence admissions require a workspace whose only member is the
+configured owner. Keep it restricted after admission as well: a private agent
+does not make the issue private, and membership can change between checks.
+
+Verify one authorized native draft or Chat handoff and its original thread
+before leaving new schedules unattended. The pollers do not send. A missing
+configured group, incomplete provider response, or uncertain native dispatch
+does not advance the Chat checkpoint. Stop the scheduler to stop new
+admissions; that does not cancel assigned work.
+
 ## Recover saved work
 
 Persist the wait and its owner before yielding. Verify the native wakeup and its
