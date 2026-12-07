@@ -1,0 +1,14 @@
+{
+  "cli": "/absolute/path/to/multica",
+  "profile": "ralph",
+  "workspace_slug": "ralph",
+  "review_config": "/absolute/private/path/assigned-review.json",
+  "maintenance_config": "/absolute/private/path/pr-maintenance.json",
+  "google": {
+    "email": "owner@example.invalid",
+    "chat_user": "users/123456789",
+    "gmail_dir": "/absolute/private/path/gws-gmail",
+    "chat_dir": "/absolute/private/path/gws-chat",
+    "chat_spaces": []
+  }
+}

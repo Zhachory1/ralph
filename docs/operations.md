@@ -16,6 +16,76 @@ handoffs, Autopilots, Issue Wakeups, and webhook-triggered work.
 Inspect active-run and in-flight provider behavior. Pausing an Autopilot alone
 does not establish a workspace-wide stop.
 
+## Standard setup and activation
+
+Use [standard setup](../compose/MULTICA.md#standard-setup) after signing in to
+the host CLIs. All integrations are part of setup; lack of OAuth or a valid
+scope file is a setup blocker, not a choice to skip an integration.
+
+Before activating recurring work, verify the operator identity, provider
+permissions, approved scope and stop controls. Setup prepares four unloaded
+host jobs and does not create Gmail or Chat intake Autopilots. For Gmail and
+Chat, run the pilot from the generated plist, not the development examples
+in the setup guide. These checks must use the same pinned code, interpreter,
+provider environment, and state as the scheduled job. Pause any legacy intake
+for that scope before seeding.
+
+Set `SETUP_HOME` to the actual `--home` used for setup (the example shows the
+default). Run once with `MODE=seed`, then repeat with `MODE=preview` and the
+appropriate `CHANNEL` (`gmail` or `chat`). Use `MODE=apply` only when authorized
+as described below.
+
+```sh
+SETUP_HOME="$HOME/.local/share/ralph-multica" CHANNEL=gmail MODE=seed python3 - <<'PY'
+import os, plistlib, subprocess
+from pathlib import Path
+
+channel, mode = os.environ["CHANNEL"], os.environ["MODE"]
+assert channel in ("gmail", "chat") and mode in ("seed", "preview", "apply")
+path = Path(os.environ["SETUP_HOME"]) / "correspondence-config" / f"{channel}.plist"
+job = plistlib.loads(path.read_bytes())
+args = job["ProgramArguments"]
+assert job["Label"] == f"ai.ralph.{channel}-code-intake" and args[-1] == "--apply"
+extra = {"seed": ["--seed"], "preview": [], "apply": ["--apply"]}[mode]
+subprocess.run(args[:-1] + extra, cwd=job["WorkingDirectory"],
+               env=job["EnvironmentVariables"], check=True)
+PY
+```
+
+For a one-item check, use an approved test inbox or Chat account whose
+eligible traffic you control. Seed after pausing the old intake, then label
+one test email or send one test DM. Preview and confirm exactly one candidate
+before running `--apply`. Prevent other eligible arrivals while testing:
+preview does not reserve the batch, and an ordinary apply can admit up to
+20 items. Verify the threaded draft or same-conversation Chat reply.
+
+Before loading recurring jobs, get standing owner authorization for the
+scope, paid runs, and actual provider writes. A one-item test does not
+authorize unattended work. Gmail may create drafts, not send; Chat reply
+authority applies only to the configured eligible sources.
+
+On macOS, load each verified job deliberately in the logged-in user's
+launchd domain. Use the matching label and plist path:
+
+| Job | Label | Plist relative to the setup home |
+| --- | --- | --- |
+| Review | `ai.ralph.pr-review-discovery` | `pr-review-discovery.plist` |
+| Maintenance | `ai.ralph.pr-maintenance-discovery` | `pr-maintenance-discovery.plist` |
+| Gmail | `ai.ralph.gmail-code-intake` | `correspondence-config/gmail.plist` |
+| Chat | `ai.ralph.chat-code-intake` | `correspondence-config/chat.plist` |
+
+```sh
+launchctl enable "gui/$(id -u)/$LABEL"
+launchctl bootstrap "gui/$(id -u)" "$PLIST_PATH"
+launchctl print "gui/$(id -u)/$LABEL"
+```
+
+Stop admission with `launchctl bootout "gui/$(id -u)/$LABEL"`. Verify readback
+before retrying an uncertain operation. These files are outside the login
+auto-load directories; loading them does not install login items. If setup
+reports that an existing role, launcher or plist differs, inspect that record
+instead of replacing it or resetting any intake state.
+
 ## Code-only discovery controls
 
 The [assigned-review](../compose/MULTICA.md#code-only-assigned-review-discovery)
@@ -58,21 +128,6 @@ Do not confuse that job status with approval or merging of the underlying PR.
 Neither poller writes status when dispatching new evidence to an idle Done
 issue. The worker checks current assignment and cancellation before acting.
 Cancelled issues do not dispatch; receipt replay must not create work.
-
-The Chat Triage `run_only` Autopilot is paused and has zero
-triggers; this does not mean automatic DM intake or live Chat replies. Native
-settings enforce GPT-5.4 mini and one concurrent triage run, but no-send behavior
-is task policy, not a read-only OAuth boundary. Do not infer a hard cost limit or
-exactly-once processing. Synthetic classifier checks do not establish real DM
-intake or provider outcomes. Keep existing email requirements, test allowances,
-and the $50 lifetime hard stop unchanged.
-Chat checkpoints use JSON text in a string-valued issue metadata key. Decode the
-bare string returned by `metadata get`; there is no `value` response wrapper.
-Read-only and empty-batch-only probes leave the whole checkpoint unchanged and
-dispatch no response work, even when the scan finds nothing actionable.
-The issue's complete metadata map is limited to 8 KB. Keep checkpoints bounded,
-retain completed evidence in native issue/run records, and stop rather than
-discard uncertain work or reset state.
 
 ## Local MCP submissions
 

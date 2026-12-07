@@ -5,6 +5,71 @@ all pinned by digest. It has separate volumes and a separate Compose project
 from the retired Paperclip installation. No source build or custom dispatcher
 is required.
 
+## Standard setup
+
+The standard macOS install includes all five components: local MCP, PR review,
+PR maintenance, Gmail, and Google Chat. Multica's three containers stay in
+Compose; Multica's daemon and OpenCode run on the host. No GitHub App is needed.
+
+1. Install the host prerequisites in [Start](#start) and
+   [Connect the native CLI and OpenCode](#connect-the-native-cli-and-opencode).
+   The full preset also needs `gh`, `gws` v0.22.5, `uv`, and a Python 3.10+
+   runtime for the MCP bridge. Configure your approved model connection in
+   OpenCode before starting agent work.
+   Start the stack there or pass `--start-stack` below. Finish the native
+   owner sign-in, select/create the workspace, and start the host daemon.
+2. Copy [the setup example](ralph-setup.example.json) to an owner-only file
+   outside Git. Use absolute paths to the two private scope files described
+   under PR review and maintenance below. Sign in to `gh` as the configured
+   publisher. Keep review `report-only` and maintenance `publish=false` unless
+   you authorize publication.
+3. Authenticate the installed `gws` separately for the approved Gmail and Chat
+   profiles, using the existing Desktop OAuth client where applicable. Set
+   their config directories and the verified owner email and Chat user resource
+   in the setup file. In Gmail, create `reply soon` if it is missing. List only
+   the Chat spaces you want checked for owner mentions; an empty list means
+   incoming one-to-one DMs only. Chat needs an existing joined space or
+   accepted DM to verify the account's Chat user ID. Setup reads membership
+   metadata, not messages.
+4. Run the setup command from the source checkout:
+
+   ```sh
+   python3 -m bootstrap.ralph_setup --config /absolute/private/path/setup.json
+   ```
+
+   Rerun after resolving a reported blocker. Setup resolves the configured
+   workspace and its online OpenCode runtime, imports native project assets,
+   prepares both PR schedules and their shared lock, prepares code-only Gmail
+   and Chat jobs plus their native workers, and installs a private MCP launcher.
+   Change into the specific local coding project where you want Ralph before
+   running the printed `opencode mcp add` command. Do not pass `--global`.
+   If that project already has a `ralph` MCP entry, compare it instead of
+   overwriting it. The launcher reads status by default. After
+   authorizing paid submissions, pass `--enable-writes` to that launcher in
+   the client config. An ambiguous runtime needs `runtime_name`
+   in the private setup file; setup does not guess.
+
+This prepares every component. It loads no timers and starts no paid work.
+Gmail is draft-only. Follow
+[activation and recovery](../docs/operations.md#standard-setup-and-activation)
+before enabling anything. Fresh-install preparation and live replies are
+different checks. Other platforms need scheduling support before they can run
+the complete preset.
+
+For first-time Google sign-in, keep the Desktop OAuth client files in their
+private credential locations. With `gws` v0.22.5, select each configured
+directory and request only the scopes for that channel:
+
+```sh
+GOOGLE_WORKSPACE_CLI_CONFIG_DIR=/absolute/private/gws-gmail \
+  gws auth login --scopes https://www.googleapis.com/auth/gmail.readonly,https://www.googleapis.com/auth/gmail.compose
+GOOGLE_WORKSPACE_CLI_CONFIG_DIR=/absolute/private/gws-chat \
+  gws auth login --scopes https://www.googleapis.com/auth/chat.spaces.readonly,https://www.googleapis.com/auth/chat.memberships.readonly,https://www.googleapis.com/auth/chat.messages.readonly,https://www.googleapis.com/auth/chat.messages.create
+```
+
+Use an account and scopes your workplace allows. Google's compose scope also
+permits sending; Ralph's Gmail worker uses it only to create drafts.
+
 ## Start
 
 Prerequisites: Docker Compose, Python 3, and the native Multica v0.14.0 CLI.
@@ -42,6 +107,9 @@ This setup installed the official, checksum-verified macOS ARM64 CLI at
 [v0.14.0 release archive and checksums](https://github.com/multica-ai/multica/releases/tag/v0.14.0).
 No installer script is downloaded or executed by this repository.
 
+For a **new** local profile only, choose an unused profile name. The commands
+below use `ralph`; substitute the same name in the setup configuration:
+
 ```sh
 export PATH="$HOME/.local/share/ralph-multica/bin:$PATH"
 MULTICA="$HOME/.local/share/ralph-multica/bin/multica"
@@ -53,7 +121,20 @@ MULTICA="$HOME/.local/share/ralph-multica/bin/multica"
 "$MULTICA" --profile ralph daemon start
 ```
 
-Finish the browser sign-in as the workspace owner. The daemon detects OpenCode
+For an **existing** profile, inspect it without changing it:
+
+```sh
+MULTICA="$HOME/.local/share/ralph-multica/bin/multica"
+"$MULTICA" --profile ralph config show
+"$MULTICA" --profile ralph auth status
+"$MULTICA" --profile ralph daemon status --output json
+```
+
+Keep configuration output private. If its server, workspace owner, or runtime
+differs from the intended setup, stop and resolve it or choose a new profile.
+Do not run the new-profile configuration commands over an existing profile.
+
+Finish any new browser sign-in as the workspace owner. The daemon detects OpenCode
 from the host's `PATH`; keep the Multica CLI on that path for child-agent tools.
 The daemon does not need a separate runtime certification step.
 Create/select the workspace, then list the native workspace and OpenCode runtime:
@@ -78,7 +159,7 @@ must exist before enabling that work.
 
 ## Connect local agents to Ralph over MCP
 
-The optional stdio bridge uses the existing signed-in Multica CLI. It does not
+The stdio bridge uses the existing signed-in Multica CLI. It does not
 need a GitHub App or expose a server port. Install `uv` and use Python 3.10 or
 newer for this bridge; the normal Ralph offline suite does not require the MCP
 SDK.

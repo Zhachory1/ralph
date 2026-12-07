@@ -68,7 +68,7 @@ Native records retain source identity and admitted evidence; replay is a no-op.
 An uncertain write stops further admissions until native evidence reconciles it.
 This is not a multi-host exactly-once guarantee or a token permission boundary.
 Do not run the old Autopilot and host poller together.
-Optional MCP calls `request_review` and `maintain_pr` use this same intake for
+MCP calls `request_review` and `maintain_pr` use this same intake for
 one explicit PR. They do not create GitHub review requests, change permission
 scope or publishing policy, or take ownership from another flow.
 
@@ -97,8 +97,8 @@ cutoff to preserve their first eligible message without replaying history.
 In spaces or sessions that support thread replies, keep threaded replies in the
 original thread. For an ordinary human DM, reply with plain text in the same DM
 even if the source includes `thread.name`; omit `thread` and `messageReplyOption`.
-The importer does not register the per-message triage role. Pause the old
-model-driven Chat intake before switching to the code-only route.
+Standard setup provisions the per-message triage role. Pause the old model-driven
+Chat intake before switching to the code-only route on an existing installation.
 
 [Code-only Gmail intake](../compose/MULTICA.md#code-only-gmail-intake) reads
 new `reply soon` label additions from Gmail History and rechecks that the
