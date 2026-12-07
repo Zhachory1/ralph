@@ -2,6 +2,8 @@
 
 import argparse
 from contextlib import redirect_stdout
+from functools import partial
+import hashlib
 import io
 import json
 import os
@@ -102,13 +104,24 @@ def github_user(home):
     return run_json([str(gh), "api", "user"], env=env, cwd=home)
 
 
-def google_cli(directory, *command):
+def google_environment(binary):
+    account = pwd.getpwuid(os.getuid())
+    return {"PATH": str(Path(binary).parent) + os.pathsep + os.defpath,
+            "HOME": account.pw_dir, "USER": account.pw_name, "LOGNAME": account.pw_name}
+
+
+def google_binary():
+    path = Path(shutil.which("gws"))
+    return str(path.parent.resolve() / path.name)
+
+
+def google_cli(directory, *command, binary=None, environment=None):
     if os.path.lexists("/.env"):
         raise Blocker("Root dotenv prevents isolated Google authentication.")
-    env = {k: v for k, v in os.environ.items()
-           if not k.startswith("GOOGLE_WORKSPACE_CLI_") and k != "GOOGLE_APPLICATION_CREDENTIALS"}
+    binary = binary or google_binary()
+    env = dict(environment if environment is not None else google_environment(binary))
     env["GOOGLE_WORKSPACE_CLI_CONFIG_DIR"] = directory
-    return run_json([shutil.which("gws"), *command], env=env, cwd="/")
+    return run_json([binary, *command], env=env, cwd="/")
 
 
 def identifier(value):
@@ -167,7 +180,7 @@ def launcher(home, args):
     return path
 
 
-def prepare_correspondence(home, config, workspace, owner, integrated):
+def prepare_correspondence(home, config, workspace, owner, integrated, environment):
     if (not isinstance(integrated, dict)
             or set(integrated) != {"status", "roles", "label_id", "identity_space"}
             or integrated["status"] != "prepared"
@@ -189,21 +202,30 @@ def prepare_correspondence(home, config, workspace, owner, integrated):
     validate_chat(chat)
     directory = home / "correspondence-config"
     private_directory(directory)
-    account = pwd.getpwuid(os.getuid())
-    files = {}
+    names = ("chat_intake.py", "correspondence_intake.py", "gmail_intake.py", "pr_review_poll.py")
+    sources = {name: (ROOT / "bootstrap" / name).read_bytes() for name in names}
+    digest = hashlib.sha256()
+    for name, content in sources.items():
+        digest.update(name.encode() + b"\0" + len(content).to_bytes(8, "big") + content)
+    releases = home / "releases"
+    release = releases / digest.hexdigest()
+    for path in (releases, release, release / "bootstrap"):
+        private_directory(path)
+    if (set(p.name for p in release.iterdir()) != {"bootstrap"}
+            or set(p.name for p in (release / "bootstrap").iterdir()) - set(names)):
+        raise ValueError("unexpected correspondence release files")
+    files = {release / "bootstrap" / name: content for name, content in sources.items()}
     for channel, channel_config in (("gmail", gmail), ("chat", chat)):
         config_path = directory / f"{channel}.json"
         job = {
             "Label": f"ai.ralph.{channel}-code-intake",
-            "ProgramArguments": [sys.executable, "-B", "-m", f"bootstrap.{channel}_intake",
+            # Exclude site-packages so another bootstrap package cannot shadow this release.
+            "ProgramArguments": [sys.executable, "-B", "-S", "-m", f"bootstrap.{channel}_intake",
                                  "--cli", config["cli"], "--profile", config["profile"],
                                  "--config", str(config_path),
                                  "--state-dir", str(home / f"{channel}-intake-state"), "--apply"],
-            "WorkingDirectory": str(ROOT),
-            "EnvironmentVariables": {
-                "PATH": str(Path(shutil.which("gws")).absolute().parent) + os.pathsep + os.defpath,
-                "HOME": account.pw_dir, "USER": account.pw_name, "LOGNAME": account.pw_name,
-            },
+            "WorkingDirectory": str(release),
+            "EnvironmentVariables": environment,
             "StartInterval": 900, "RunAtLoad": False, "Disabled": True, "Umask": 0o077,
         }
         files[config_path] = (json.dumps(channel_config, sort_keys=True, indent=2) + "\n").encode()
@@ -227,7 +249,7 @@ def prepare_correspondence(home, config, workspace, owner, integrated):
     for path, content in files.items():
         if matches(path, content):
             continue
-        fd, temporary = tempfile.mkstemp(prefix=".correspondence-", dir=directory)
+        fd, temporary = tempfile.mkstemp(prefix=".correspondence-", dir=path.parent)
         try:
             with os.fdopen(fd, "wb") as output:
                 os.fchmod(output.fileno(), 0o600)
@@ -328,9 +350,12 @@ def setup(config_path, home=DEFAULT_HOME, start_stack=False):
         raise Blocker("Ralph project or CTO agent unavailable after import.")
     project_id, cto_id = identifier(project.get("id")), identifier(cto.get("id"))
     try:
+        gws = google_binary()
+        environment = google_environment(gws)
         with redirect_stdout(io.StringIO()):
-            integrated = prepare_integrations(cli, google_cli, workspace, runtime, config["google"])
-        prepare_correspondence(home, config, workspace, owner, integrated)
+            integrated = prepare_integrations(cli, partial(google_cli, binary=gws, environment=environment),
+                                              workspace, runtime, config["google"])
+        prepare_correspondence(home, config, workspace, owner, integrated, environment)
     except (ValueError, KeyError, OSError, TypeError, ImportError):
         raise Blocker("Google integration unavailable or differs; verify both profiles, scopes, "
                       "spaces, Gmail label and existing native records.") from None

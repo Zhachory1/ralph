@@ -28,8 +28,19 @@ host jobs and does not create Gmail or Chat intake Autopilots. For Gmail and
 Chat, use the prepared files in `correspondence-config/` with the linked
 [Gmail](../compose/MULTICA.md#code-only-gmail-intake) and
 [Chat](../compose/MULTICA.md#code-only-chat-intake) seed and preview commands.
-Pause any legacy intake for that scope before seeding. Verify one authorized
-draft and one Chat reply before leaving the schedules unattended.
+Pause any legacy intake for that scope before seeding.
+
+For a one-item check, use an approved test inbox or Chat account whose
+eligible traffic you control. Seed after pausing the old intake, then label
+one test email or send one test DM. Preview and confirm exactly one candidate
+before running `--apply`. Prevent other eligible arrivals while testing:
+preview does not reserve the batch, and an ordinary apply can admit up to
+20 items. Verify the threaded draft or same-conversation Chat reply.
+
+Before loading recurring jobs, get standing owner authorization for the
+scope, paid runs, and actual provider writes. A one-item test does not
+authorize unattended work. Gmail may create drafts, not send; Chat reply
+authority applies only to the configured eligible sources.
 
 On macOS, load each verified job deliberately in the logged-in user's
 launchd domain. Use the matching label and plist path:

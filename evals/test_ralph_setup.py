@@ -1,5 +1,6 @@
 """Offline checks for the default setup facade."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,17 @@ import unittest
 from unittest.mock import patch
 
 from bootstrap import ralph_setup
+
+
+MODULES = ("chat_intake.py", "correspondence_intake.py", "gmail_intake.py", "pr_review_poll.py")
+
+
+def release_for(home, root):
+    digest = hashlib.sha256()
+    for name in MODULES:
+        content = (root / "bootstrap" / name).read_bytes()
+        digest.update(name.encode() + b"\0" + len(content).to_bytes(8, "big") + content)
+    return home / "releases" / digest.hexdigest()
 
 
 class SetupTest(unittest.TestCase):
@@ -107,6 +119,12 @@ class SetupTest(unittest.TestCase):
         self.assertTrue((self.home / "pr-review-discovery.plist").exists())
         self.assertTrue((self.home / "pr-maintenance-discovery.plist").exists())
         directory = self.home / "correspondence-config"
+        release = release_for(self.home, ralph_setup.ROOT)
+        self.assertNotEqual(release, ralph_setup.ROOT)
+        for name in MODULES:
+            path = release / "bootstrap" / name
+            self.assertEqual(path.read_bytes(), (ralph_setup.ROOT / "bootstrap" / name).read_bytes())
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         account = pwd.getpwuid(os.getuid())
         contents = {}
         for channel, role in (("gmail", "correspondence"), ("chat", "chat_triage")):
@@ -124,12 +142,12 @@ class SetupTest(unittest.TestCase):
             job = plistlib.loads(plist_path.read_bytes())
             self.assertEqual(job, {
                 "Label": f"ai.ralph.{channel}-code-intake",
-                "ProgramArguments": [ralph_setup.sys.executable, "-B", "-m",
+                "ProgramArguments": [ralph_setup.sys.executable, "-B", "-S", "-m",
                                      f"bootstrap.{channel}_intake", "--cli", str(self.cli_path),
                                      "--profile", "ralph", "--config", str(config_path),
                                      "--state-dir", str(self.home / f"{channel}-intake-state"), "--apply"],
-                "WorkingDirectory": str(ralph_setup.ROOT),
-                "EnvironmentVariables": {"PATH": "/bin" + os.pathsep + os.defpath,
+                "WorkingDirectory": str(release),
+                "EnvironmentVariables": {"PATH": str(Path("/bin/gws").resolve().parent) + os.pathsep + os.defpath,
                                          "HOME": account.pw_dir, "USER": account.pw_name,
                                          "LOGNAME": account.pw_name},
                 "StartInterval": 900, "RunAtLoad": False, "Disabled": True, "Umask": 0o077,
@@ -166,7 +184,8 @@ class SetupTest(unittest.TestCase):
         with patch.object(ralph_setup, "native_cli", return_value=cli), \
              patch.object(ralph_setup, "github_user", return_value={"login": "publisher", "id": 42}), \
              patch.object(ralph_setup, "import_workspace"), \
-             patch.object(ralph_setup, "google_cli", provider), \
+             patch.object(ralph_setup, "google_cli",
+                          side_effect=lambda directory, *args, **kwargs: provider(directory, *args)), \
              patch.object(ralph_setup.shutil, "which", side_effect=lambda name: "/bin/" + name), \
              patch.object(ralph_setup.sys, "platform", "darwin"):
             prepared = ralph_setup.setup(self.config_path, self.home)
@@ -276,7 +295,11 @@ class SetupTest(unittest.TestCase):
         response = subprocess.CompletedProcess([], 0, stdout='{"ok":true}', stderr="secret")
         with patch.object(ralph_setup.subprocess, "run", return_value=response) as run, \
              patch.object(ralph_setup.shutil, "which", return_value="/bin/gws"), \
-             patch.dict(os.environ, {"GOOGLE_WORKSPACE_CLI_CLIENT_ID": "unrelated"}):
+             patch.dict(os.environ, {"HOME": "/terminal", "USER": "terminal",
+                                     "LOGNAME": "terminal", "PATH": "/terminal/bin",
+                                     "GOOGLE_WORKSPACE_CLI_CLIENT_ID": "unrelated",
+                                     "GOOGLE_WORKSPACE_CLI_TOKEN": "terminal-token",
+                                     "GOOGLE_APPLICATION_CREDENTIALS": "/terminal/credentials"}):
             cli = ralph_setup.native_cli(str(self.cli_path), "ralph", self.workspace)
             cli("agent", "create", "--custom-env-stdin", stdin='{"secret":"value"}')
             self.assertEqual(run.call_args.kwargs["input"], '{"secret":"value"}')
@@ -285,8 +308,139 @@ class SetupTest(unittest.TestCase):
             self.assertEqual(run.call_args.kwargs["env"]["GOOGLE_WORKSPACE_CLI_CONFIG_DIR"],
                              "/private/gmail")
             self.assertNotIn("GOOGLE_WORKSPACE_CLI_CLIENT_ID", run.call_args.kwargs["env"])
+            account = pwd.getpwuid(os.getuid())
+            self.assertEqual(run.call_args.kwargs["env"], {
+                "PATH": str(Path("/bin/gws").resolve().parent) + os.pathsep + os.defpath,
+                "HOME": account.pw_dir, "USER": account.pw_name, "LOGNAME": account.pw_name,
+                "GOOGLE_WORKSPACE_CLI_CONFIG_DIR": "/private/gmail",
+            })
             self.assertEqual(run.call_args.kwargs["cwd"], "/")
             self.assertNotIn("/private/gmail", run.call_args.args[0])
+
+    def test_google_preflight_uses_the_job_environment_not_terminal_credentials(self):
+        account = pwd.getpwuid(os.getuid())
+        terminal = {"HOME": "/terminal", "USER": "terminal", "LOGNAME": "terminal",
+                    "PATH": "/terminal/bin", "GOOGLE_WORKSPACE_CLI_CLIENT_ID": "terminal-only",
+                    "SOME_TOKEN": "terminal-token"}
+        def terminal_only(argv, **kwargs):
+            if kwargs["env"].get("HOME") == "/terminal":
+                return subprocess.CompletedProcess(argv, 0, '{"ok":true}', "")
+            raise subprocess.CalledProcessError(1, argv)
+
+        with patch.dict(os.environ, terminal), \
+             patch.object(ralph_setup, "native_cli", return_value=self.cli), \
+             patch.object(ralph_setup, "github_user", return_value={"login": "publisher", "id": 42}), \
+             patch.object(ralph_setup, "import_workspace"), \
+             patch.object(ralph_setup, "prepare_integrations",
+                          side_effect=lambda cli, gws, workspace, runtime, google:
+                              (gws(google["gmail_dir"], "auth", "status"), self.integrated)[1]), \
+             patch.object(ralph_setup.shutil, "which", return_value="/bin/gws"), \
+             patch.object(ralph_setup.sys, "platform", "darwin"), \
+             patch.object(ralph_setup.subprocess, "run", side_effect=terminal_only) as run:
+            with self.assertRaises(ralph_setup.Blocker):
+                ralph_setup.setup(self.config_path, self.home)
+            preflight_env = run.call_args.kwargs["env"].copy()
+            self.assertFalse((self.home / "correspondence-config/gmail.plist").exists())
+        self.run_setup()
+        job = plistlib.loads((self.home / "correspondence-config/gmail.plist").read_bytes())
+        self.assertEqual(preflight_env.pop("GOOGLE_WORKSPACE_CLI_CONFIG_DIR"), "/private/gmail")
+        self.assertEqual(preflight_env, job["EnvironmentVariables"])
+        self.assertEqual(preflight_env["HOME"], account.pw_dir)
+
+    def test_google_auth_overrides_remain_blocked_by_setup(self):
+        for key in ("GOOGLE_WORKSPACE_CLI_TOKEN", "GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE",
+                    "GOOGLE_APPLICATION_CREDENTIALS"):
+            with self.subTest(key=key), patch.dict(os.environ, {key: "terminal-only"}), \
+                 patch.object(ralph_setup, "native_cli") as native:
+                with self.assertRaises(ralph_setup.Blocker):
+                    ralph_setup.setup(self.config_path, self.home)
+                native.assert_not_called()
+
+    def test_root_dotenv_blocks_google_preflight(self):
+        with patch.object(ralph_setup.os.path, "lexists", return_value=True), \
+             patch.object(ralph_setup, "run_json") as run:
+            with self.assertRaises(ralph_setup.Blocker):
+                ralph_setup.google_cli("/private/gmail", "auth", "status")
+            run.assert_not_called()
+
+    def test_release_is_stable_after_checkout_changes_and_conflicts_fail_closed(self):
+        root = self.base / "checkout"
+        (root / "bootstrap").mkdir(parents=True)
+        for name in MODULES:
+            (root / "bootstrap" / name).write_bytes((ralph_setup.ROOT / "bootstrap" / name).read_bytes())
+        with patch.object(ralph_setup, "ROOT", root):
+            self.run_setup()
+            release = release_for(self.home, root)
+            installed = {name: (release / "bootstrap" / name).read_bytes() for name in MODULES}
+            job_path = self.home / "correspondence-config/gmail.plist"
+            job = job_path.read_bytes()
+            self.assertEqual(plistlib.loads(job)["WorkingDirectory"], str(release))
+            (root / "bootstrap/gmail_intake.py").write_text("changed checkout")
+            self.assertEqual({name: (release / "bootstrap" / name).read_bytes() for name in MODULES}, installed)
+            self.assertEqual(job_path.read_bytes(), job)
+            with self.assertRaises(ralph_setup.Blocker):
+                self.run_setup()
+            self.assertEqual(job_path.read_bytes(), job)
+            self.assertFalse((self.home / "gmail-intake-state").exists())
+            self.assertFalse((self.home / "chat-intake-state").exists())
+
+    def test_installed_source_conflict_is_rejected(self):
+        self.run_setup()
+        release = release_for(self.home, ralph_setup.ROOT)
+        path = release / "bootstrap/gmail_intake.py"
+        path.write_text("unexpected")
+        with self.assertRaises(ralph_setup.Blocker):
+            self.run_setup()
+        self.assertEqual(path.read_text(), "unexpected")
+
+    def test_changed_setup_profile_does_not_retarget_existing_jobs(self):
+        self.run_setup()
+        path = self.home / "correspondence-config/gmail.plist"
+        job = path.read_bytes()
+        self.config["profile"] = "another"
+        self.config_path.write_text(json.dumps(self.config))
+        with self.assertRaises(ralph_setup.Blocker):
+            self.run_setup()
+        self.assertEqual(path.read_bytes(), job)
+
+    def test_installed_source_symlink_and_unsafe_mode_are_rejected(self):
+        self.run_setup()
+        path = release_for(self.home, ralph_setup.ROOT) / "bootstrap/gmail_intake.py"
+        path.chmod(0o644)
+        with self.assertRaises(ralph_setup.Blocker):
+            self.run_setup()
+        path.unlink()
+        path.symlink_to(ralph_setup.ROOT / "bootstrap/gmail_intake.py")
+        with self.assertRaises(ralph_setup.Blocker):
+            self.run_setup()
+        self.assertTrue(path.is_symlink())
+
+    def test_unexpected_release_file_is_rejected(self):
+        self.run_setup()
+        release = release_for(self.home, ralph_setup.ROOT)
+        extra = release / "bootstrap.py"
+        extra.write_text("unexpected")
+        with self.assertRaises(ralph_setup.Blocker):
+            self.run_setup()
+        self.assertEqual(extra.read_text(), "unexpected")
+
+    def test_release_directory_symlink_is_rejected(self):
+        self.home.mkdir(mode=0o700)
+        target = self.base / "elsewhere"
+        target.mkdir(mode=0o700)
+        (self.home / "releases").symlink_to(target)
+        with self.assertRaises(ralph_setup.Blocker):
+            self.run_setup()
+        self.assertFalse(list(target.iterdir()))
+
+    def test_installed_modules_load_from_the_release(self):
+        self.run_setup()
+        for channel in ("gmail", "chat"):
+            job = plistlib.loads((self.home / f"correspondence-config/{channel}.plist").read_bytes())
+            command = job["ProgramArguments"][:5] + ["--help"]
+            result = subprocess.run(command, cwd=job["WorkingDirectory"],
+                                    env=job["EnvironmentVariables"], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_google_failure_is_redacted(self):
         with patch.object(ralph_setup, "native_cli", return_value=self.cli), \
