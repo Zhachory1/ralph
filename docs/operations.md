@@ -30,6 +30,14 @@ in the setup guide. These checks must use the same pinned code, interpreter,
 provider environment, and state as the scheduled job. Pause any legacy intake
 for that scope before seeding.
 
+Before a pilot that will send a Chat reply, obtain owner authorization and set
+`"chat_replies": true` in the `google` section of the owner-only setup JSON
+before preparing the agents. On an existing install, reconcile them as below.
+Verify both the Chat Message Triage Agent and Correspondence Agent have
+`RALPH_CHAT_REPLIES=true` in their native custom environment and that their
+account and spaces match the consent. This conveys policy; it does not
+restrict the OAuth credential. With replies disabled, pilot triage only.
+
 Set `SETUP_HOME` to the actual `--home` used for setup (the example shows the
 default). Run once with `MODE=seed`, then repeat with `MODE=preview` and the
 appropriate `CHANNEL` (`gmail` or `chat`). Use `MODE=apply` only when authorized
@@ -57,16 +65,15 @@ eligible traffic you control. Seed after pausing the old intake, then label
 one test email or send one test DM. Preview and confirm exactly one candidate
 before running `--apply`. Prevent other eligible arrivals while testing:
 preview does not reserve the batch, and an ordinary apply can admit up to
-20 items. Verify the threaded draft or same-conversation Chat reply.
+20 items. Verify the threaded Gmail draft or, with replies enabled, the
+same-conversation Chat reply. With replies disabled, verify triage flagged
+the actionable message without dispatching reply work or sending anything.
+Use a new test message for a later reply-enabled pilot.
 
 Before loading recurring jobs, get standing owner authorization for the
 scope, paid runs, and actual provider writes. A one-item test does not
-authorize unattended work. Gmail may create drafts, not send. For Chat replies,
-set `"chat_replies": true` in the `google` section of the owner-only setup JSON.
-Verify both the Chat Message Triage Agent and Correspondence Agent have
-`RALPH_CHAT_REPLIES=true` in their native custom environment and that their
-configured account and spaces match the consent. This conveys policy; it
-does not restrict the OAuth credential.
+authorize unattended work. Gmail may create drafts, not send; Chat replies
+need consent for the configured account and spaces.
 
 To change or revoke consent on an existing install, stop the Chat timer and
 reconcile already assigned runs before editing either native agent. Update

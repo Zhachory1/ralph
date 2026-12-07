@@ -303,13 +303,10 @@ def setup(config_path, home=DEFAULT_HOME, start_stack=False):
                 or type(actor.get("id")) is not int or actor["id"] != scope["publisher_id"]):
             raise Blocker("GitHub publisher does not match both private configurations.")
     if start_stack:
-        env_path = home / "stack.env"
-        if env_path.exists() or env_path.is_symlink():
-            info = os.lstat(env_path)
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-                    or stat.S_IMODE(info.st_mode) & 0o077):
-                raise Blocker("Existing stack environment must be an owner-only regular file.")
-        envfile = initialize(home)
+        try:
+            envfile = initialize(home)
+        except ValueError as error:
+            raise Blocker(str(error)) from None
         try:
             subprocess.run(["docker", "compose", "--env-file", str(envfile), "-f",
                             str(ROOT / "compose/multica.yaml"), "up", "-d", "--wait",

@@ -39,8 +39,43 @@ class PrivateConfigurationTest(unittest.TestCase):
             home = Path(temp)
             file = home / "stack.env"
             file.write_text("EXISTING_CONFIGURATION=keep\n")
+            file.chmod(0o600)
             self.assertEqual(self.load_setup().initialize(home), file)
             self.assertEqual(file.read_text(), "EXISTING_CONFIGURATION=keep\n")
+
+    def test_rejects_home_in_a_git_worktree_before_writing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / ".git").write_text("gitdir: /example/worktree\n")
+            home = root / "private"
+            with self.assertRaisesRegex(ValueError, "outside Git"):
+                self.load_setup().initialize(home)
+            self.assertFalse(home.exists())
+
+    def test_rejects_nonprivate_stack_environment_without_replacing_it(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            path = home / "stack.env"
+            path.write_text("keep\n")
+            path.chmod(0o644)
+            setup = self.load_setup()
+            with self.assertRaisesRegex(ValueError, "owner-only"):
+                setup.initialize(home)
+            self.assertEqual(path.read_text(), "keep\n")
+            path.unlink()
+            path.symlink_to(home / "missing")
+            with self.assertRaisesRegex(ValueError, "owner-only"):
+                setup.initialize(home)
+            self.assertTrue(path.is_symlink())
+            self.assertFalse(path.exists())
+
+    def test_rejects_nonprivate_setup_directory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp) / "shared"
+            home.mkdir(mode=0o755)
+            with self.assertRaisesRegex(ValueError, "owner-only"):
+                self.load_setup().initialize(home)
+            self.assertFalse((home / "stack.env").exists())
 
     def test_interrupted_initialization_does_not_publish_a_partial_file(self):
         setup = self.load_setup()

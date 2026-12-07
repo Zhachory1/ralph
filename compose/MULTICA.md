@@ -86,8 +86,9 @@ Open **http://localhost:3001**. The API listens on **http://localhost:8081**.
 Both bind to loopback; PostgreSQL has no host port. The default ports avoid
 services already using 3000/8080 on the setup host.
 
-The initializer creates `stack.env` with random secrets and mode `0600` outside
-the repository. It leaves an existing file unchanged. Edit its port values before
+The initializer creates `stack.env` with random secrets and mode `0600` in an
+owner-only directory outside Git. It reuses only an owner-only regular file
+and never follows a `stack.env` symlink. Edit its port values before
 startup if needed; do not change the database password for an existing volume
 without following PostgreSQL's password-change procedure.
 
