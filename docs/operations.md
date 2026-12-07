@@ -25,10 +25,32 @@ scope file is a setup blocker, not a choice to skip an integration.
 Before activating recurring work, verify the operator identity, provider
 permissions, approved scope and stop controls. Setup prepares four unloaded
 host jobs and does not create Gmail or Chat intake Autopilots. For Gmail and
-Chat, use the prepared files in `correspondence-config/` with the linked
-[Gmail](../compose/MULTICA.md#code-only-gmail-intake) and
-[Chat](../compose/MULTICA.md#code-only-chat-intake) seed and preview commands.
-Pause any legacy intake for that scope before seeding.
+Chat, run the pilot from the generated plist, not the development examples
+in the setup guide. These checks must use the same pinned code, interpreter,
+provider environment, and state as the scheduled job. Pause any legacy intake
+for that scope before seeding.
+
+Set `SETUP_HOME` to the actual `--home` used for setup (the example shows the
+default). Run once with `MODE=seed`, then repeat with `MODE=preview` and the
+appropriate `CHANNEL` (`gmail` or `chat`). Use `MODE=apply` only when authorized
+as described below.
+
+```sh
+SETUP_HOME="$HOME/.local/share/ralph-multica" CHANNEL=gmail MODE=seed python3 - <<'PY'
+import os, plistlib, subprocess
+from pathlib import Path
+
+channel, mode = os.environ["CHANNEL"], os.environ["MODE"]
+assert channel in ("gmail", "chat") and mode in ("seed", "preview", "apply")
+path = Path(os.environ["SETUP_HOME"]) / "correspondence-config" / f"{channel}.plist"
+job = plistlib.loads(path.read_bytes())
+args = job["ProgramArguments"]
+assert job["Label"] == f"ai.ralph.{channel}-code-intake" and args[-1] == "--apply"
+extra = {"seed": ["--seed"], "preview": [], "apply": ["--apply"]}[mode]
+subprocess.run(args[:-1] + extra, cwd=job["WorkingDirectory"],
+               env=job["EnvironmentVariables"], check=True)
+PY
+```
 
 For a one-item check, use an approved test inbox or Chat account whose
 eligible traffic you control. Seed after pausing the old intake, then label

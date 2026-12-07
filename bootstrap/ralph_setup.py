@@ -219,8 +219,8 @@ def prepare_correspondence(home, config, workspace, owner, integrated, environme
         config_path = directory / f"{channel}.json"
         job = {
             "Label": f"ai.ralph.{channel}-code-intake",
-            # Exclude site-packages so another bootstrap package cannot shadow this release.
-            "ProgramArguments": [sys.executable, "-B", "-S", "-m", f"bootstrap.{channel}_intake",
+            # Prevent inherited Python paths or site-packages from shadowing this release.
+            "ProgramArguments": [sys.executable, "-B", "-E", "-S", "-m", f"bootstrap.{channel}_intake",
                                  "--cli", config["cli"], "--profile", config["profile"],
                                  "--config", str(config_path),
                                  "--state-dir", str(home / f"{channel}-intake-state"), "--apply"],

@@ -142,7 +142,7 @@ class SetupTest(unittest.TestCase):
             job = plistlib.loads(plist_path.read_bytes())
             self.assertEqual(job, {
                 "Label": f"ai.ralph.{channel}-code-intake",
-                "ProgramArguments": [ralph_setup.sys.executable, "-B", "-S", "-m",
+                "ProgramArguments": [ralph_setup.sys.executable, "-B", "-E", "-S", "-m",
                                      f"bootstrap.{channel}_intake", "--cli", str(self.cli_path),
                                      "--profile", "ralph", "--config", str(config_path),
                                      "--state-dir", str(self.home / f"{channel}-intake-state"), "--apply"],
@@ -435,11 +435,16 @@ class SetupTest(unittest.TestCase):
 
     def test_installed_modules_load_from_the_release(self):
         self.run_setup()
+        alternate = self.base / "alternate" / "bootstrap"
+        alternate.mkdir(parents=True)
+        (alternate / "__init__.py").write_text("raise RuntimeError('unexpected bootstrap package')\n")
         for channel in ("gmail", "chat"):
             job = plistlib.loads((self.home / f"correspondence-config/{channel}.plist").read_bytes())
-            command = job["ProgramArguments"][:5] + ["--help"]
+            argv = job["ProgramArguments"]
+            command = argv[:argv.index("-m") + 2] + ["--help"]
             result = subprocess.run(command, cwd=job["WorkingDirectory"],
-                                    env=job["EnvironmentVariables"], capture_output=True, text=True)
+                                    env={**job["EnvironmentVariables"], "PYTHONPATH": str(alternate.parent)},
+                                    capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_google_failure_is_redacted(self):
