@@ -61,8 +61,19 @@ preview does not reserve the batch, and an ordinary apply can admit up to
 
 Before loading recurring jobs, get standing owner authorization for the
 scope, paid runs, and actual provider writes. A one-item test does not
-authorize unattended work. Gmail may create drafts, not send; Chat reply
-authority applies only to the configured eligible sources.
+authorize unattended work. Gmail may create drafts, not send. For Chat replies,
+set `"chat_replies": true` in the `google` section of the owner-only setup JSON.
+Verify both the Chat Message Triage Agent and Correspondence Agent have
+`RALPH_CHAT_REPLIES=true` in their native custom environment and that their
+configured account and spaces match the consent. This conveys policy; it
+does not restrict the OAuth credential.
+
+To change or revoke consent on an existing install, stop the Chat timer and
+reconcile already assigned runs before editing either native agent. Update
+both agents' instructions and `RALPH_CHAT_REPLIES` to match the intended setup
+and rerun setup to verify. Setup rejects differences rather than silently
+changing native agents. Keep the credentials and intake checkpoints; changing
+the reply setting does not require replay or reauthorization with Google.
 
 On macOS, load each verified job deliberately in the logged-in user's
 launchd domain. Use the matching label and plist path:
@@ -151,6 +162,9 @@ Single-PR intake uses the existing shared PR state and deduplicates by provider
 evidence, not by a submission UUID. If it stops unexpectedly, reconcile the
 native issue and shared intake intent before retrying. A target call must not
 process or clear a pending intent for another PR.
+PR ownership requires a managed admission marker, a native `source-key`, or
+a linked PR. A URL in an advice request is not ownership. Before resuming
+intake, confirm older intended owners have an explicit link or ownership record.
 
 ## Code-only correspondence intake
 

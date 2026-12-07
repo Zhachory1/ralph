@@ -257,6 +257,18 @@ class SetupTest(unittest.TestCase):
         _, _, integrations = self.run_setup()
         self.assertEqual(integrations.call_args.args[4]["chat_spaces"], [])
 
+    def test_chat_replies_requires_an_explicit_boolean(self):
+        for value in (True, False, "true", 1, None):
+            with self.subTest(value=value):
+                self.config["google"]["chat_replies"] = value
+                self.config_path.write_text(json.dumps(self.config))
+                if type(value) is bool:
+                    config = ralph_setup.checked_config(self.config_path)
+                    self.assertIs(config["google"]["chat_replies"], value)
+                else:
+                    with self.assertRaisesRegex(ValueError, "Chat"):
+                        ralph_setup.checked_config(self.config_path)
+
     def test_publisher_mismatch_stops_before_import(self):
         self.maintenance.write_text(self.maintenance.read_text().replace('"publisher_id": 42', '"publisher_id": 43'))
         with self.assertRaisesRegex(ValueError, "publisher"):

@@ -44,7 +44,9 @@ receipts, not task bodies.
 The lightweight Chat Message Triage Agent runs only for an admitted message.
 Standard setup provisions it and the Correspondence Agent without overwriting
 existing role configuration. It prepares four unloaded host jobs and does not
-create or activate model-driven intake Autopilots.
+create or activate model-driven intake Autopilots. The native Chat agents get
+the reply policy from the owner-only setup config; the setting does not change
+Google OAuth permissions.
 
 - Startup and login: [Multica setup](../compose/MULTICA.md).
 - Native handoffs: [workflows](workflows.md).

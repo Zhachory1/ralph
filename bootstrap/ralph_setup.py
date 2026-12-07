@@ -65,12 +65,15 @@ def checked_config(path):
         if key in config and (not isinstance(config[key], str) or not config[key].strip()):
             raise Blocker("Provide a nonempty workspace slug and runtime name.")
     google = config["google"]
-    if (not isinstance(google, dict) or set(google) != {"email", "chat_user", "gmail_dir", "chat_dir", "chat_spaces"}
+    google_required = {"email", "chat_user", "gmail_dir", "chat_dir", "chat_spaces"}
+    if (not isinstance(google, dict) or not google_required <= google.keys()
+            or google.keys() - google_required - {"chat_replies"}
+            or type(google.get("chat_replies", False)) is not bool
             or any(not isinstance(google[k], str) or not google[k].strip()
                    for k in ("email", "chat_user", "gmail_dir", "chat_dir"))
             or not isinstance(google["chat_spaces"], list)
             or any(not isinstance(x, str) or not x.strip() for x in google["chat_spaces"])):
-        raise Blocker("Provide all Google setup fields, including the Chat space list.")
+        raise Blocker("Provide all Google setup fields, including the Chat space list; chat_replies must be boolean.")
     for key in ("review_config", "maintenance_config"):
         if not isinstance(config[key], str):
             raise Blocker("Provide absolute private PR configuration files.")

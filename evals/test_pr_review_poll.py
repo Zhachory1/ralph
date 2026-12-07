@@ -188,8 +188,10 @@ class PollTest(unittest.TestCase):
             '<!-- ralph-maintenance-admission:' + json.dumps({"source": KEY, "url": URL}) + ' -->')
         self.assertNotIn("issue", self.scan(pr=URL))
         self.native.issues[0]["description"] = URL
+        self.native.issues[0]["metadata"] = {"source-key": KEY}
         self.assertNotIn("issue", self.scan(pr=URL))
         self.native.issues[0]["description"] = original
+        self.native.issues[0]["metadata"] = {}
         self.assertEqual(len(self.native.writes), 1)
 
     def test_targeted_other_pending_intent_is_never_consumed(self):
@@ -718,6 +720,29 @@ class PollTest(unittest.TestCase):
         self.native.links["i1"] = [{"url": URL}]
         self.scan()
         self.assertFalse(self.native.writes)
+
+    def test_advice_mention_does_not_own_pull_request(self):
+        for owner_exists in (False, True):
+            with self.subTest(owner_exists=owner_exists):
+                self.native, self.gh = Native(), GitHub()
+                if owner_exists:
+                    self.assertEqual(self.scan()["created"], 1)
+                self.native.issues.append({"id": "advice", "description": "CTO advice about " + URL,
+                                           "metadata": {}, "assignee_id": "cto"})
+                result = self.scan()
+                self.assertEqual(result["unchanged" if owner_exists else "created"], 1)
+                self.assertEqual(len(self.native.writes), 1)
+
+    def test_structured_ownership_conflicts_remain_errors(self):
+        issue = {"id": "i1", "description": "", "metadata": {"source-key": KEY}}
+        other = {"id": "i2", "description": "", "metadata": {"source-key": KEY}}
+        data = {"source": KEY, "url": URL}
+        with self.assertRaisesRegex(ValueError, "ambiguous canonical issue"):
+            poll.canonical(self.native, [issue, other], data)
+        issue["metadata"]["source-key"] = "github:repo:999:pr:7"
+        self.native.links["i1"] = [{"url": URL}]
+        with self.assertRaisesRegex(ValueError, "conflicting pull request identity"):
+            poll.canonical(self.native, [issue], data)
 
     def test_renamed_maintenance_issue_is_canonical_and_foreign_owner_deferred(self):
         marker = {"source": KEY, "url": "https://github.com/old-owner/old-repo/pull/7",

@@ -99,6 +99,9 @@ original thread. For an ordinary human DM, reply with plain text in the same DM
 even if the source includes `thread.name`; omit `thread` and `messageReplyOption`.
 Standard setup provisions the per-message triage role. Pause the old model-driven
 Chat intake before switching to the code-only route on an existing installation.
+Both triage and correspondence check the native reply setting. Without explicit
+owner opt-in, triage can flag eligible messages for the owner but does not
+dispatch replies.
 
 [Code-only Gmail intake](../compose/MULTICA.md#code-only-gmail-intake) reads
 new `reply soon` label additions from Gmail History and rechecks that the

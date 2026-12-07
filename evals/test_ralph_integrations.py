@@ -201,6 +201,31 @@ class IntegrationsTest(unittest.TestCase):
             prepare_integrations(native, provider, WORKSPACE, RUNTIME, GOOGLE)
         self.assertEqual(native.writes, [])
 
+    def test_chat_reply_authority_is_bound_to_the_configured_roles(self):
+        for setting, expected in (({}, "false"), ({"chat_replies": False}, "false"),
+                                  ({"chat_replies": True}, "true")):
+            with self.subTest(setting=setting):
+                native = Native()
+                provider = Provider()
+
+                def selected(directory, *args):
+                    if args[:3] == ("chat", "spaces", "get"):
+                        return {"name": "spaces/abc", "spaceType": "SPACE"}
+                    return provider(directory, *args)
+
+                google = {**GOOGLE, "chat_spaces": ["spaces/abc"], **setting}
+                result = prepare_integrations(native, selected, WORKSPACE, RUNTIME, google)
+                for role in ("correspondence", "chat_triage"):
+                    agent = result["roles"][role]
+                    self.assertEqual(native.env[agent]["RALPH_CHAT_REPLIES"], expected)
+                    self.assertEqual(native.env[agent]["RALPH_CHAT_SPACE_IDS"], '["spaces/abc"]')
+                    self.assertIn("RALPH_CHAT_REPLIES", native.agents[agent]["instructions"])
+                native.writes.clear()
+                with self.assertRaisesRegex(ValueError, "environment differs"):
+                    prepare_integrations(native, selected, WORKSPACE, RUNTIME,
+                                         {**google, "chat_replies": expected == "false"})
+                self.assertEqual(native.writes, [])
+
     def test_incomplete_or_invalid_autopilot_listing_stops(self):
         for listing in ({"autopilots": [], "total": 1},
                         {"autopilots": [{"title": "Ralph Chat intake"}]},

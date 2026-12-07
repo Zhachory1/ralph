@@ -9,6 +9,7 @@
     "chat_user": "users/123456789",
     "gmail_dir": "/absolute/private/path/gws-gmail",
     "chat_dir": "/absolute/private/path/gws-chat",
-    "chat_spaces": []
+    "chat_spaces": [],
+    "chat_replies": false
   }
 }

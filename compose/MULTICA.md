@@ -30,7 +30,9 @@ Compose; Multica's daemon and OpenCode run on the host. No GitHub App is needed.
    the Chat spaces you want checked for owner mentions; an empty list means
    incoming one-to-one DMs only. Chat needs an existing joined space or
    accepted DM to verify the account's Chat user ID. Setup reads membership
-   metadata, not messages.
+   metadata, not messages. Set `google.chat_replies` to `true` only if you
+   authorize replies to eligible messages for this account and space scope.
+   Omitted or `false` means triage can flag messages but cannot authorize a reply.
 4. Run the setup command from the source checkout:
 
    ```sh
@@ -383,7 +385,10 @@ member is the configured owner. Configure a private **Chat Message Triage
 Agent** on a lightweight model with the
 [single-message brief](../agents/stages/chat-message-triage.md). Give it the
 same private Chat account and space scope as the intake. It only routes
-messages that warrant a reply to the existing Correspondence Agent.
+messages that warrant a reply to the existing Correspondence Agent when the
+owner has set `RALPH_CHAT_REPLIES=true` in both agents' native environments.
+Use the [activation guide](../docs/operations.md#standard-setup-and-activation)
+to verify that setting before enabling replies.
 
 Keep the configuration in an owner-only absolute file outside Git:
 

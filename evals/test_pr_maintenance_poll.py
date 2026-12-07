@@ -81,6 +81,20 @@ class MaintenanceTest(unittest.TestCase):
         return poll.scan(deepcopy(CONFIG), "ws", "rt", state_dir or self.temp.name,
                          self.gh, self.native, apply=apply, pr=pr)
 
+    def test_advice_mention_does_not_own_pull_request(self):
+        url = "https://github.com/owner/repo/pull/7"
+        for owner_exists in (False, True):
+            with self.subTest(owner_exists=owner_exists):
+                self.native, self.gh = Native(), GitHub()
+                self.gh.checks = [self.check()]
+                if owner_exists:
+                    self.assertEqual(self.scan()["created"], 1)
+                self.native.issues.append({"id": "advice", "description": "CTO advice about " + url,
+                                           "metadata": {}, "assignee_id": "cto"})
+                result = self.scan()
+                self.assertEqual(result["unchanged" if owner_exists else "created"], 1)
+                self.assertEqual(len(self.native.writes), 1)
+
     def test_targeted_create_replay_scope_and_ownership(self):
         url = "https://github.com/owner/repo/pull/7"
         with poll.common.state_guard(self.temp.name):
@@ -109,6 +123,7 @@ class MaintenanceTest(unittest.TestCase):
             "generation": 55, "scope": SCOPE})
         self.assertNotIn("issue", self.scan(pr=url))
         self.native.issues[0]["description"] = url
+        self.native.issues[0]["metadata"] = {"source-key": KEY}
         self.assertNotIn("issue", self.scan(pr=url))
         self.assertEqual(len(self.native.writes), 1)
 

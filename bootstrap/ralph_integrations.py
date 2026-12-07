@@ -139,7 +139,8 @@ def expected_env(role, google, label):
     if role in ("correspondence", "chat_triage"):
         env.update({"RALPH_CHAT_CONFIG_DIR": google["chat_dir"],
                     "RALPH_CORRESPONDENCE_CHAT_USER": google["chat_user"],
-                    "RALPH_CHAT_SPACE_IDS": json.dumps(google["chat_spaces"], separators=(",", ":"))})
+                    "RALPH_CHAT_SPACE_IDS": json.dumps(google["chat_spaces"], separators=(",", ":")),
+                    "RALPH_CHAT_REPLIES": "true" if google.get("chat_replies") is True else "false"})
     return env
 
 

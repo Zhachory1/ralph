@@ -381,9 +381,9 @@ def canonical(cli, issues, data):
             if not isinstance(pr, dict) or not isinstance(pr.get("url") or pr.get("html_url"), str):
                 raise ValueError("invalid linked pull request")
             urls.append((pr.get("url") or pr["html_url"]).rstrip("/").lower())
-        contains_url = re.search(re.escape(data["url"]) + r"(?![0-9])", text, re.IGNORECASE)
         if ((marker and marker["source"] == data["source"]) or source == data["source"]
-                or data["url"].rstrip("/").lower() in urls or api_url in urls or contains_url):
+                or (marker and marker["url"].lower() == data["url"].lower())
+                or data["url"].rstrip("/").lower() in urls or api_url in urls):
             if marker and marker["source"] != data["source"]:
                 raise ValueError("conflicting pull request identity")
             if source and source != data["source"]:
