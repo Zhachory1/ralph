@@ -22,33 +22,36 @@ Use [standard setup](../compose/MULTICA.md#standard-setup) after signing in to
 the host CLIs. All integrations are part of setup; lack of OAuth or a valid
 scope file is a setup blocker, not a choice to skip an integration.
 
-Before activating recurring or paid work, verify the actual operator identity,
-provider permissions, repository/space scope, spend limit and stop controls.
-The installation itself loads neither PR job and adds no Autopilot triggers.
-For Gmail and Chat, capture fresh provider checkpoints at activation: the
-Gmail profile's current history cursor and the Chat account's current cutoff.
-Never replay a backlog or move the cursor past ambiguous delivery to make a
-run pass. Verify one bounded native intake and real delivery through the
-intended account before enabling unattended operation. A profile's credentials,
-a paused role and a prepared checkpoint are not delivery evidence.
+Before activating recurring work, verify the operator identity, provider
+permissions, approved scope and stop controls. Setup prepares four unloaded
+host jobs and does not create Gmail or Chat intake Autopilots. For Gmail and
+Chat, use the prepared files in `correspondence-config/` with the linked
+[Gmail](../compose/MULTICA.md#code-only-gmail-intake) and
+[Chat](../compose/MULTICA.md#code-only-chat-intake) seed and preview commands.
+Pause any legacy intake for that scope before seeding. Verify one authorized
+draft and one Chat reply before leaving the schedules unattended.
 
-If setup stops halfway through preparing correspondence, use the native
-workspace to reconcile the exact record before rerunning:
+On macOS, load each verified job deliberately in the logged-in user's
+launchd domain. Use the matching label and plist path:
 
-- For a failed pause, inspect the reported ID with `multica autopilot get
-  <id> --output json`. After confirming it is the newly prepared Ralph pilot,
-  has no triggers, and its checkpoint is still disabled, use
-  `multica autopilot update <id> --status paused`. Verify the readback. Do not
-  pause, reconfigure, or reset an unrelated or intentionally activated pilot.
-- For a checkpoint failure, read the specific reported issue and key with
-  `multica issue metadata get <id> --key <key> --output json`. If the record
-  is the newly created, unassigned Ralph checkpoint and the key is confirmed
-  absent, seed just that key with `issue metadata set <id> --key <key>
-  --type string --value '{"version":1,"status":"DISABLED","initialized":false}'`.
-  Read it back before rerunning. Never replace a value that exists or may
-  already have an activation cursor. If the outcome is uncertain, stop.
+| Job | Label | Plist relative to the setup home |
+| --- | --- | --- |
+| Review | `ai.ralph.pr-review-discovery` | `pr-review-discovery.plist` |
+| Maintenance | `ai.ralph.pr-maintenance-discovery` | `pr-maintenance-discovery.plist` |
+| Gmail | `ai.ralph.gmail-code-intake` | `correspondence-config/gmail.plist` |
+| Chat | `ai.ralph.chat-code-intake` | `correspondence-config/chat.plist` |
 
-Use the same CLI profile and workspace as the setup command for these checks.
+```sh
+launchctl enable "gui/$(id -u)/$LABEL"
+launchctl bootstrap "gui/$(id -u)" "$PLIST_PATH"
+launchctl print "gui/$(id -u)/$LABEL"
+```
+
+Stop admission with `launchctl bootout "gui/$(id -u)/$LABEL"`. Verify readback
+before retrying an uncertain operation. These files are outside the login
+auto-load directories; loading them does not install login items. If setup
+reports that an existing role, launcher or plist differs, inspect that record
+instead of replacing it or resetting any intake state.
 
 ## Code-only discovery controls
 
@@ -92,21 +95,6 @@ Do not confuse that job status with approval or merging of the underlying PR.
 Neither poller writes status when dispatching new evidence to an idle Done
 issue. The worker checks current assignment and cancellation before acting.
 Cancelled issues do not dispatch; receipt replay must not create work.
-
-The Chat Triage `run_only` Autopilot is paused and has zero
-triggers; this does not mean automatic DM intake or live Chat replies. Native
-settings enforce GPT-5.4 mini and one concurrent triage run, but no-send behavior
-is task policy, not a read-only OAuth boundary. Do not infer a hard cost limit or
-exactly-once processing. Synthetic classifier checks do not establish real DM
-intake or provider outcomes. Keep existing email requirements, test allowances,
-and the $50 lifetime hard stop unchanged.
-Chat checkpoints use JSON text in a string-valued issue metadata key. Decode the
-bare string returned by `metadata get`; there is no `value` response wrapper.
-Read-only and empty-batch-only probes leave the whole checkpoint unchanged and
-dispatch no response work, even when the scan finds nothing actionable.
-The issue's complete metadata map is limited to 8 KB. Keep checkpoints bounded,
-retain completed evidence in native issue/run records, and stop rather than
-discard uncertain work or reset state.
 
 ## Local MCP submissions
 

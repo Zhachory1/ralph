@@ -39,8 +39,8 @@ Compose; Multica's daemon and OpenCode run on the host. No GitHub App is needed.
 
    Rerun after resolving a reported blocker. Setup resolves the configured
    workspace and its online OpenCode runtime, imports native project assets,
-   prepares both PR schedules and their shared lock, prepares Gmail and Chat
-   agents and paused Autopilots, and installs a private MCP launcher.
+   prepares both PR schedules and their shared lock, prepares code-only Gmail
+   and Chat jobs plus their native workers, and installs a private MCP launcher.
    Change into the specific local coding project where you want Ralph before
    running the printed `opencode mcp add` command. Do not pass `--global`.
    If that project already has a `ralph` MCP entry, compare it instead of
@@ -49,8 +49,8 @@ Compose; Multica's daemon and OpenCode run on the host. No GitHub App is needed.
    the client config. An ambiguous runtime needs `runtime_name`
    in the private setup file; setup does not guess.
 
-This prepares every component. It does not activate publication, recurring
-work, or intake over historical Gmail/Chat content. Follow
+This prepares every component. It loads no timers and starts no paid work.
+Gmail is draft-only. Follow
 [activation and recovery](../docs/operations.md#standard-setup-and-activation)
 before enabling anything. Fresh-install preparation and live replies are
 different checks. Other platforms need scheduling support before they can run
@@ -62,13 +62,13 @@ directory and request only the scopes for that channel:
 
 ```sh
 GOOGLE_WORKSPACE_CLI_CONFIG_DIR=/absolute/private/gws-gmail \
-  gws auth login --scopes https://www.googleapis.com/auth/gmail.readonly,https://www.googleapis.com/auth/gmail.send
+  gws auth login --scopes https://www.googleapis.com/auth/gmail.readonly,https://www.googleapis.com/auth/gmail.compose
 GOOGLE_WORKSPACE_CLI_CONFIG_DIR=/absolute/private/gws-chat \
   gws auth login --scopes https://www.googleapis.com/auth/chat.spaces.readonly,https://www.googleapis.com/auth/chat.memberships.readonly,https://www.googleapis.com/auth/chat.messages.readonly,https://www.googleapis.com/auth/chat.messages.create
 ```
 
-Use an account and scopes your workplace allows. Granting a send scope to
-Google does not activate Ralph's autonomous sending.
+Use an account and scopes your workplace allows. Google's compose scope also
+permits sending; Ralph's Gmail worker uses it only to create drafts.
 
 ## Start
 

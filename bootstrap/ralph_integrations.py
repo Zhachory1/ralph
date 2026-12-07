@@ -11,40 +11,25 @@ from bootstrap.multica_import import one
 
 ROOT = Path(__file__).resolve().parents[1]
 AUTH = "https://www.googleapis.com/auth/"
-CONTROL = "Ralph correspondence intake checkpoint"
-STATE = json.dumps({"version": 1, "status": "DISABLED", "initialized": False},
-                   separators=(",", ":"))
 ROLES = {
     "pr_review": ("PR Review Agent", "openai/gpt-6.2-sol", "agents/stages/pr-review.md"),
     "pr_maintainer": ("PR Maintainer", "openai/gpt-6.2-sol", "agents/stages/pr-maintainer.md"),
     "correspondence": ("Correspondence Agent", "openai/gpt-6.1-terra", "agents/stages/correspondence.md"),
-    "chat_triage": ("Chat Triage Agent", "openai/gpt-5.4-mini", "agents/autopilots/chat-triage.md"),
-    "gmail_intake": ("Gmail Intake Agent", "openai/gpt-5.4-mini", "agents/autopilots/gmail-intake.md"),
+    "chat_triage": ("Chat Message Triage Agent", "openai/gpt-5.4-mini", "agents/stages/chat-message-triage.md"),
 }
-AUTOPILOTS = {"chat_triage": "Ralph Chat intake", "gmail_intake": "Ralph Gmail intake"}
-ACTIVATION = ("\n\nVerify the signed-in Google email matches RALPH_CORRESPONDENCE_EMAIL. "
-              "Stop without admission when the checkpoint is DISABLED or uninitialized. "
-              "Only separately authorized activation seeds the Chat account cutoff or "
-              "Gmail history cursor; never seed or process backlog during setup.")
+LEGACY_AUTOPILOTS = {"Ralph Chat intake", "Ralph Gmail intake"}
+CHAT_POLICY = """
 
-
-class IntegrationRecovery(ValueError):
-    def __init__(self, kind, identity, item):
-        checked_uuid(identity)
-        if kind == "autopilot" and item in AUTOPILOTS:
-            message = (f"Autopilot {identity} ({item}) requires operator verification: "
-                       "inspect its identity, status and triggers with the native CLI before retrying; "
-                       "do not trigger it.")
-        elif kind == "checkpoint" and item in ("chat_triage_state", "gmail_intake_state"):
-            message = (f"Checkpoint issue {identity}, key {item}, requires operator verification: "
-                       "inspect the exact issue and metadata with the native CLI before retrying; "
-                       "do not reset state.")
-        else:
-            raise ValueError("invalid integration recovery reference")
-        self.kind = kind
-        self.record_id = identity
-        self.item = item
-        super().__init__(message)
+For Chat, use RALPH_CHAT_CONFIG_DIR and verify gws auth status matches
+RALPH_CORRESPONDENCE_EMAIL. For the source space, fetch the membership using
+that email and verify it is JOINED, HUMAN, and matches
+RALPH_CORRESPONDENCE_CHAT_USER. Only human DMs and owner mentions in group spaces
+listed in RALPH_CHAT_SPACE_IDS are in scope; verify the exact assigned source.
+Do not discover or poll other messages or accounts. Before every gws command
+clear GOOGLE_WORKSPACE_CLI_* and GOOGLE_APPLICATION_CREDENTIALS overrides, set
+GOOGLE_WORKSPACE_CLI_CONFIG_DIR to the configured directory, and run from / only
+if /.env does not exist, including a symlink. Stop on any identity or scope mismatch.
+"""
 
 
 def checked_uuid(value):
@@ -64,15 +49,17 @@ def verify_google(gws, google):
     email = google.get("email")
     user = google.get("chat_user")
     spaces = google.get("chat_spaces")
-    if (not isinstance(email, str) or not re.fullmatch(r"[^@\s]+@[^@\s]+", email)
-            or not isinstance(user, str) or not re.fullmatch(r"users/[0-9]+", user)
-            or not isinstance(spaces, list)
-            or any(not isinstance(s, str) or not re.fullmatch(r"spaces/[A-Za-z0-9_-]+", s)
+    if (not isinstance(email, str) or not re.fullmatch(r"[^@\s`]+@[^@\s`]+", email)
+            or any(ord(c) < 32 for c in email)
+            or not isinstance(user, str) or not re.fullmatch(r"users/[0-9]{1,128}", user)
+            or not isinstance(spaces, list) or len(spaces) > 1000
+            or any(not isinstance(s, str) or not re.fullmatch(r"spaces/[A-Za-z0-9_-]{1,128}", s)
                    for s in spaces) or len(spaces) != len(set(spaces))):
         raise ValueError("invalid Google account or space selection")
     for name in ("gmail_dir", "chat_dir"):
         value = google.get(name)
-        if not isinstance(value, str) or not os.path.isabs(value) or "\0" in value:
+        if (not isinstance(value, str) or not os.path.isabs(value)
+                or any(ord(c) < 32 or c == "`" for c in value)):
             raise ValueError("Google profile directories must be absolute")
     statuses = []
     for directory in (google["gmail_dir"], google["chat_dir"]):
@@ -85,7 +72,7 @@ def verify_google(gws, google):
         statuses.append(set(status["scopes"]))
     gmail, chat = statuses
     if (not gmail.intersection({AUTH + "gmail.readonly", AUTH + "gmail.modify", "https://mail.google.com/"})
-            or not gmail.intersection({AUTH + "gmail.send", AUTH + "gmail.compose",
+            or not gmail.intersection({AUTH + "gmail.compose",
                                        AUTH + "gmail.modify", "https://mail.google.com/"})
             or not chat.intersection({AUTH + "chat.spaces", AUTH + "chat.spaces.readonly"})
             or not chat.intersection({AUTH + "chat.messages", AUTH + "chat.messages.readonly"})
@@ -120,7 +107,7 @@ def verify_google(gws, google):
         candidates = sorted(record["name"] for record in listing.get("spaces", [])
                             if isinstance(record, dict)
                             and isinstance(record.get("name"), str)
-                            and re.fullmatch(r"spaces/[A-Za-z0-9_-]+", record["name"])
+                             and re.fullmatch(r"spaces/[A-Za-z0-9_-]{1,128}", record["name"])
                             and record.get("spaceType") in ("SPACE", "GROUP_CHAT", "DIRECT_MESSAGE"))
         if not candidates:
             raise ValueError("Cannot verify Chat membership; sign in and accept or join a test DM or space")
@@ -138,52 +125,34 @@ def verify_google(gws, google):
                 or membership["member"].get("name") != user
                 or membership["member"].get("type") != "HUMAN"):
             raise ValueError("Chat owner membership mismatch; check identity and sign in or join a test DM or space")
-    return label["id"]
+    return {"label_id": label["id"], "identity_space": spaces[0]}
 
 
-def issue_records(cli):
-    result = []
-    offset = 0
-    while True:
-        page = cli("issue", "list", "--limit", "100", "--offset", str(offset))
-        if (not isinstance(page, dict) or not isinstance(page.get("issues"), list)
-                or type(page.get("has_more")) is not bool
-                or (page["has_more"] and not page["issues"])):
-            raise ValueError("invalid native issue listing")
-        result.extend(page["issues"])
-        if not page["has_more"]:
-            return result
-        offset += len(page["issues"])
-
-
-def check_control(issue, workspace):
-    if (issue.get("workspace_id") != workspace or issue.get("title") != CONTROL
-            or issue.get("status") != "backlog" or issue.get("assignee_id") is not None
-            or issue.get("assignee_type") is not None
-            or issue.get("project_id") is not None or issue.get("parent_issue_id") is not None):
-        raise ValueError("checkpoint issue differs; resolve manually")
-    checked_uuid(issue.get("id"))
-
-
-def expected_env(role, google, label, control):
+def expected_env(role, google, label):
     if role in ("pr_review", "pr_maintainer"):
         return {}
     env = {"RALPH_CORRESPONDENCE_EMAIL": google["email"]}
-    if role in ("correspondence", "gmail_intake"):
+    if role == "correspondence":
         env.update({"RALPH_GMAIL_CONFIG_DIR": google["gmail_dir"],
-                     "RALPH_GMAIL_LABEL_ID": label,
-                    "RALPH_GMAIL_INTAKE_CONTROL_ISSUE": control})
+                    "RALPH_GMAIL_OWNER_EMAIL": google["email"],
+                    "RALPH_GMAIL_LABEL_ID": label})
     if role in ("correspondence", "chat_triage"):
         env.update({"RALPH_CHAT_CONFIG_DIR": google["chat_dir"],
                     "RALPH_CORRESPONDENCE_CHAT_USER": google["chat_user"],
-                    "RALPH_CHAT_SPACE_IDS": json.dumps(google["chat_spaces"], separators=(",", ":")),
-                    "RALPH_CHAT_TRIAGE_CONTROL_ISSUE": control})
+                    "RALPH_CHAT_SPACE_IDS": json.dumps(google["chat_spaces"], separators=(",", ":"))})
     return env
 
 
 def instructions(role):
     value = (ROOT / ROLES[role][2]).read_text()
-    return value + ACTIVATION if role in AUTOPILOTS else value
+    if role == "correspondence":
+        value += "\n\n" + (ROOT / "agents/stages/gmail-draft.md").read_text()
+    if role == "chat_triage":
+        value += ("\n\nResolve the unique, unarchived Correspondence Agent in the same native "
+                  "workspace. For new authorized response work, use native issue create with "
+                  "--status todo and --assignee-id for that agent; verify the issue and its "
+                  "assignment run. Do not rerun the triage issue or duplicate uncertain work.\n")
+    return value + CHAT_POLICY if role in ("correspondence", "chat_triage") else value
 
 
 def check_agent(cli, agent, role, workspace, runtime, env):
@@ -201,28 +170,19 @@ def check_agent(cli, agent, role, workspace, runtime, env):
             raise ValueError("existing agent environment differs; resolve manually")
 
 
-def check_autopilot(cli, identity, role, agent_id, workspace):
-    result = cli("autopilot", "get", identity)
-    if not isinstance(result, dict) or not isinstance(result.get("autopilot"), dict):
-        raise ValueError("invalid autopilot")
-    actual = result["autopilot"]
-    expected = {"id": identity, "workspace_id": workspace, "title": AUTOPILOTS[role],
-                "description": instructions(role), "execution_mode": "run_only",
-                "assignee_type": "agent", "assignee_id": agent_id}
-    if any(actual.get(k) != v for k, v in expected.items()) or result.get("triggers") != []:
-        raise ValueError("autopilot differs or has triggers; resolve manually")
-    if actual.get("status") == "active":
-        raise IntegrationRecovery("autopilot", identity, role)
-    if actual.get("status") != "paused":
-        raise ValueError("autopilot differs; resolve manually")
-
-
 def prepare_integrations(cli, gws, workspace, runtime, google):
     checked_uuid(workspace)
     checked_uuid(runtime)
-    label = verify_google(gws, google)
+    verified = verify_google(gws, google)
     if not one(cli("workspace", "list"), "id", workspace, "workspace"):
         raise ValueError("workspace unavailable")
+    owner = cli("user", "profile", "get")
+    members = cli("workspace", "member", "list", workspace)
+    if (not isinstance(owner, dict) or not isinstance(owner.get("id"), str) or not owner["id"]
+            or not isinstance(members, list) or len(members) != 1
+            or not isinstance(members[0], dict) or members[0].get("user_id") != owner["id"]
+            or members[0].get("role") != "owner" or members[0].get("workspace_id") != workspace):
+        raise ValueError("native owner or workspace membership mismatch")
     rt = one(cli("runtime", "list"), "id", runtime, "runtime")
     if not rt or rt.get("workspace_id") != workspace or rt.get("provider") != "opencode":
         raise ValueError("invalid runtime")
@@ -231,26 +191,21 @@ def prepare_integrations(cli, gws, workspace, runtime, google):
     if not isinstance(listing, dict) or not isinstance(listing.get("autopilots"), list):
         raise ValueError("invalid autopilot listing")
     autopilots = listing["autopilots"]
+    if ("total" in listing and (type(listing["total"]) is not int or listing["total"] != len(autopilots))):
+        raise ValueError("incomplete autopilot listing")
+    legacy_agents = [one(agents, "name", name, "agent")
+                     for name in ("Gmail Intake Agent", "Chat Triage Agent")]
+    legacy_ids = {checked_uuid(agent["id"]) for agent in legacy_agents if agent}
+    for pilot in autopilots:
+        if (not isinstance(pilot, dict) or not isinstance(pilot.get("title"), str)
+                or not isinstance(pilot.get("workspace_id"), str)
+                or pilot.get("status") not in ("active", "paused")):
+            raise ValueError("invalid autopilot listing")
+        if (pilot["workspace_id"] == workspace
+                and (pilot["title"] in LEGACY_AUTOPILOTS or pilot.get("assignee_id") in legacy_ids)
+                and pilot["status"] == "active"):
+            raise ValueError("active legacy correspondence autopilot; pause and reconcile manually")
     existing = {role: one(agents, "name", data[0], "agent") for role, data in ROLES.items()}
-    pilots = {role: one(autopilots, "title", title, "autopilot")
-              for role, title in AUTOPILOTS.items()}
-    control = one(issue_records(cli), "title", CONTROL, "checkpoint issue")
-    if control:
-        control_id = checked_uuid(control.get("id"))
-        control = cli("issue", "get", control_id)
-        if control.get("id") != control_id:
-            raise ValueError("checkpoint identity mismatch")
-        check_control(control, workspace)
-        for key in ("chat_triage_state", "gmail_intake_state"):
-            try:
-                value = cli("issue", "metadata", "get", control_id, "--key", key)
-            except Exception:
-                raise IntegrationRecovery("checkpoint", control_id, key) from None
-            if value != STATE:
-                raise IntegrationRecovery("checkpoint", control_id, key)
-    elif any(existing[r] for r in ("correspondence", "chat_triage", "gmail_intake")) or any(pilots.values()):
-        raise ValueError("existing integration records have no checkpoint")
-    control_id = control["id"] if control else None
     for role, record in existing.items():
         if record:
             identity = checked_uuid(record.get("id"))
@@ -258,30 +213,10 @@ def prepare_integrations(cli, gws, workspace, runtime, google):
             if actual.get("id") != identity:
                 raise ValueError("agent identity mismatch")
             check_agent(cli, actual, role, workspace, runtime,
-                        expected_env(role, google, label, control_id))
-    for role, record in pilots.items():
-        if record:
-            if not existing[role]:
-                raise ValueError("autopilot agent unavailable")
-            checked_uuid(record["id"])
-            check_autopilot(cli, record["id"], role, existing[role]["id"], workspace)
-    if not control:
-        control = cli("issue", "create", "--title", CONTROL, "--status", "backlog",
-                      "--description", "Disabled intake checkpoint; not a work item.",
-                      "--pr-auto-complete", "off")
-        check_control(control, workspace)
-        control_id = control["id"]
-        for key in ("chat_triage_state", "gmail_intake_state"):
-            try:
-                cli("issue", "metadata", "set", control_id, "--key", key, "--type", "string", "--value", STATE)
-                value = cli("issue", "metadata", "get", control_id, "--key", key)
-            except Exception:
-                raise IntegrationRecovery("checkpoint", control_id, key) from None
-            if value != STATE:
-                raise IntegrationRecovery("checkpoint", control_id, key)
+                         expected_env(role, google, verified["label_id"]))
     role_ids = {}
     for role, (name, model, _) in ROLES.items():
-        env = expected_env(role, google, label, control_id)
+        env = expected_env(role, google, verified["label_id"])
         if existing[role]:
             role_ids[role] = existing[role]["id"]
             continue
@@ -297,19 +232,4 @@ def prepare_integrations(cli, gws, workspace, runtime, google):
             raise ValueError("agent identity mismatch")
         check_agent(cli, actual, role, workspace, runtime, env)
         role_ids[role] = created["id"]
-    pilot_ids = {}
-    for role, title in AUTOPILOTS.items():
-        if pilots[role]:
-            pilot_ids[role] = pilots[role]["id"]
-            continue
-        created = cli("autopilot", "create", "--title", title, "--description", instructions(role),
-                      "--agent", role_ids[role], "--mode", "run_only")
-        identity = checked_uuid(created.get("id"))
-        try:
-            cli("autopilot", "update", identity, "--status", "paused")
-            check_autopilot(cli, identity, role, role_ids[role], workspace)
-        except Exception:
-            raise IntegrationRecovery("autopilot", identity, role) from None
-        pilot_ids[role] = identity
-    return {"status": "prepared", "roles": role_ids, "autopilots": pilot_ids,
-            "checkpoint_issue": control_id}
+    return {"status": "prepared", "roles": role_ids, **verified}

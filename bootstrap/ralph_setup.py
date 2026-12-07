@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import plistlib
 import pwd
 import re
 import shlex
@@ -19,10 +20,13 @@ import uuid
 
 from bootstrap.multica_import import import_workspace, one
 from bootstrap.multica_setup import DEFAULT_HOME, initialize
+from bootstrap.chat_intake import validate_config as validate_chat
+from bootstrap.correspondence_intake import validate_common
+from bootstrap.gmail_intake import validate_config as validate_gmail
 from bootstrap.pr_maintenance_poll import load_config
 from bootstrap.pr_review_poll import load_scope, state_guard
 from bootstrap.pr_review_schedule import prepare
-from bootstrap.ralph_integrations import IntegrationRecovery, prepare_integrations
+from bootstrap.ralph_integrations import prepare_integrations
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -99,9 +103,12 @@ def github_user(home):
 
 
 def google_cli(directory, *command):
-    env = dict(os.environ)
+    if os.path.lexists("/.env"):
+        raise Blocker("Root dotenv prevents isolated Google authentication.")
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("GOOGLE_WORKSPACE_CLI_") and k != "GOOGLE_APPLICATION_CREDENTIALS"}
     env["GOOGLE_WORKSPACE_CLI_CONFIG_DIR"] = directory
-    return run_json([shutil.which("gws"), *command], env=env)
+    return run_json([shutil.which("gws"), *command], env=env, cwd="/")
 
 
 def identifier(value):
@@ -158,6 +165,82 @@ def launcher(home, args):
     finally:
         os.unlink(temporary)
     return path
+
+
+def prepare_correspondence(home, config, workspace, owner, integrated):
+    if (not isinstance(integrated, dict)
+            or set(integrated) != {"status", "roles", "label_id", "identity_space"}
+            or integrated["status"] != "prepared"
+            or not isinstance(integrated["roles"], dict)
+            or set(integrated["roles"]) != {"pr_review", "pr_maintainer", "correspondence", "chat_triage"}):
+        raise ValueError("invalid integration result")
+    roles = {key: identifier(value) for key, value in integrated["roles"].items()}
+    if len(set(roles.values())) != 4 or not os.path.isabs(sys.executable):
+        raise ValueError("invalid integration identities or Python executable")
+    google = config["google"]
+    common = {"workspace_id": workspace, "owner_user_id": owner, "owner_email": google["email"]}
+    gmail = {**common, "worker_agent_id": roles["correspondence"],
+             "google_config_dir": google["gmail_dir"], "label_id": integrated["label_id"]}
+    chat = {**common, "worker_agent_id": roles["chat_triage"],
+            "google_config_dir": google["chat_dir"], "owner_chat_user": google["chat_user"],
+            "identity_space": integrated["identity_space"], "selected_spaces": google["chat_spaces"]}
+    validate_gmail(gmail)
+    validate_common(chat)
+    validate_chat(chat)
+    directory = home / "correspondence-config"
+    private_directory(directory)
+    account = pwd.getpwuid(os.getuid())
+    files = {}
+    for channel, channel_config in (("gmail", gmail), ("chat", chat)):
+        config_path = directory / f"{channel}.json"
+        job = {
+            "Label": f"ai.ralph.{channel}-code-intake",
+            "ProgramArguments": [sys.executable, "-B", "-m", f"bootstrap.{channel}_intake",
+                                 "--cli", config["cli"], "--profile", config["profile"],
+                                 "--config", str(config_path),
+                                 "--state-dir", str(home / f"{channel}-intake-state"), "--apply"],
+            "WorkingDirectory": str(ROOT),
+            "EnvironmentVariables": {
+                "PATH": str(Path(shutil.which("gws")).absolute().parent) + os.pathsep + os.defpath,
+                "HOME": account.pw_dir, "USER": account.pw_name, "LOGNAME": account.pw_name,
+            },
+            "StartInterval": 900, "RunAtLoad": False, "Disabled": True, "Umask": 0o077,
+        }
+        files[config_path] = (json.dumps(channel_config, sort_keys=True, indent=2) + "\n").encode()
+        files[directory / f"{channel}.plist"] = plistlib.dumps(job)
+
+    def matches(path, content):
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            return False
+        with os.fdopen(fd, "rb") as source:
+            info = os.fstat(source.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                    or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1
+                    or source.read() != content):
+                raise ValueError("existing correspondence setup differs")
+        return True
+
+    for path, content in files.items():
+        matches(path, content)
+    for path, content in files.items():
+        if matches(path, content):
+            continue
+        fd, temporary = tempfile.mkstemp(prefix=".correspondence-", dir=directory)
+        try:
+            with os.fdopen(fd, "wb") as output:
+                os.fchmod(output.fileno(), 0o600)
+                output.write(content)
+                output.flush()
+                os.fsync(output.fileno())
+            try:
+                os.link(temporary, path)
+            except FileExistsError:
+                if not matches(path, content):
+                    raise ValueError("existing correspondence setup differs") from None
+        finally:
+            os.unlink(temporary)
 
 
 def setup(config_path, home=DEFAULT_HOME, start_stack=False):
@@ -246,10 +329,9 @@ def setup(config_path, home=DEFAULT_HOME, start_stack=False):
     project_id, cto_id = identifier(project.get("id")), identifier(cto.get("id"))
     try:
         with redirect_stdout(io.StringIO()):
-            prepare_integrations(cli, google_cli, workspace, runtime, config["google"])
-    except IntegrationRecovery as error:
-        raise Blocker(str(error)) from None
-    except (ValueError, KeyError, OSError, ImportError):
+            integrated = prepare_integrations(cli, google_cli, workspace, runtime, config["google"])
+        prepare_correspondence(home, config, workspace, owner, integrated)
+    except (ValueError, KeyError, OSError, TypeError, ImportError):
         raise Blocker("Google integration unavailable or differs; verify both profiles, scopes, "
                       "spaces, Gmail label and existing native records.") from None
     private_directory(home)
@@ -276,8 +358,8 @@ def setup(config_path, home=DEFAULT_HOME, start_stack=False):
                 "mcp": "launcher installed; client registration required; writes off by default",
                 "pr_review": "job prepared; setup did not load it",
                 "pr_maintenance": "job prepared; setup did not load it",
-                "gmail": "paused; fresh activation checkpoint required",
-                "chat": "paused; fresh activation checkpoint required",
+                "gmail": "job prepared; separate fresh seed and activation required",
+                "chat": "job prepared; separate fresh seed and activation required",
             }}
 
 

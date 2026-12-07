@@ -2,11 +2,12 @@ import json
 import unittest
 import uuid
 
-from bootstrap.ralph_integrations import IntegrationRecovery, prepare_integrations
+from bootstrap.ralph_integrations import prepare_integrations, verify_google
 
 
 WORKSPACE = "00000000-0000-0000-0000-000000000001"
 RUNTIME = "00000000-0000-0000-0000-000000000002"
+OWNER = "00000000-0000-0000-0000-000000000003"
 GOOGLE = {"email": "owner@example.test", "chat_user": "users/123",
           "gmail_dir": "/private/gmail", "chat_dir": "/private/chat",
           "chat_spaces": []}
@@ -49,12 +50,18 @@ class Native:
         self.issue = None
         self.metadata = {}
         self.writes = []
+        self.owner = {"id": OWNER}
+        self.members = [{"user_id": OWNER, "role": "owner", "workspace_id": WORKSPACE}]
 
     def __call__(self, *args, stdin=None):
         def arg(flag):
             return args[args.index(flag) + 1]
         if args == ("workspace", "list"):
             return [{"id": WORKSPACE}]
+        if args == ("user", "profile", "get"):
+            return self.owner
+        if args == ("workspace", "member", "list", WORKSPACE):
+            return self.members
         if args == ("runtime", "list"):
             return [{"id": RUNTIME, "workspace_id": WORKSPACE, "provider": "opencode"}]
         if args == ("agent", "list", "--include-archived"):
@@ -107,6 +114,35 @@ class Native:
 
 
 class IntegrationsTest(unittest.TestCase):
+    def test_google_result_provides_verified_identity_space(self):
+        self.assertEqual(verify_google(Provider(), GOOGLE),
+                         {"label_id": "Label_1", "identity_space": "spaces/abc"})
+
+    def test_gmail_send_scope_is_not_draft_scope(self):
+        provider, native = Provider(), Native()
+        def send_only(directory, *args):
+            response = provider(directory, *args)
+            if args == ("auth", "status") and directory == GOOGLE["gmail_dir"]:
+                response["scopes"] = ["https://www.googleapis.com/auth/gmail.readonly",
+                                      "https://www.googleapis.com/auth/gmail.send"]
+            return response
+        with self.assertRaises(ValueError):
+            prepare_integrations(native, send_only, WORKSPACE, RUNTIME, GOOGLE)
+        self.assertEqual(native.writes, [])
+
+    def test_gmail_read_and_draft_scopes(self):
+        auth = "https://www.googleapis.com/auth/"
+        for scopes in ([auth + "gmail.readonly", auth + "gmail.compose"],
+                       [auth + "gmail.modify"], ["https://mail.google.com/"]):
+            with self.subTest(scopes=scopes):
+                provider = Provider()
+                def scoped(directory, *args):
+                    response = provider(directory, *args)
+                    if args == ("auth", "status") and directory == GOOGLE["gmail_dir"]:
+                        response["scopes"] = scopes
+                    return response
+                self.assertEqual(verify_google(scoped, GOOGLE)["label_id"], "Label_1")
+
     def test_wrong_account_stops_before_native_writes(self):
         provider = Provider()
         provider.bad = True
@@ -128,17 +164,56 @@ class IntegrationsTest(unittest.TestCase):
     def test_prepare_and_reuse_without_triggering(self):
         provider, native = Provider(), Native()
         result = prepare_integrations(native, provider, WORKSPACE, RUNTIME, GOOGLE)
+        self.assertEqual(set(result), {"status", "roles", "label_id", "identity_space"})
         self.assertEqual(result["status"], "prepared")
-        self.assertEqual(len(result["roles"]), 5)
-        self.assertEqual(len(result["autopilots"]), 2)
+        self.assertEqual(set(result["roles"]), {"pr_review", "pr_maintainer", "correspondence", "chat_triage"})
+        self.assertEqual((result["label_id"], result["identity_space"]), ("Label_1", "spaces/abc"))
+        self.assertEqual(len(native.writes), 4)
+        self.assertTrue(all(args[:2] == ("agent", "create") for args in native.writes))
+        self.assertFalse(native.pilots or native.issue or native.metadata)
+        self.assertEqual(native.env[result["roles"]["correspondence"]]["RALPH_GMAIL_OWNER_EMAIL"], GOOGLE["email"])
+        self.assertEqual(native.env[result["roles"]["correspondence"]]["RALPH_GMAIL_CONFIG_DIR"], GOOGLE["gmail_dir"])
         self.assertEqual(native.env[result["roles"]["chat_triage"]]["RALPH_CORRESPONDENCE_EMAIL"],
                          GOOGLE["email"])
-        self.assertTrue(all(p["status"] == "paused" for p in native.pilots.values()))
-        self.assertEqual(len(native.metadata), 2)
+        self.assertEqual(native.env[result["roles"]["chat_triage"]]["RALPH_CORRESPONDENCE_CHAT_USER"], GOOGLE["chat_user"])
+        self.assertEqual(native.env[result["roles"]["chat_triage"]]["RALPH_CHAT_SPACE_IDS"], "[]")
+        for role in ("correspondence", "chat_triage"):
+            self.assertEqual(native.env[result["roles"][role]]["RALPH_CHAT_CONFIG_DIR"], GOOGLE["chat_dir"])
+            self.assertEqual(native.env[result["roles"][role]]["RALPH_CORRESPONDENCE_CHAT_USER"], GOOGLE["chat_user"])
+            self.assertIn("GOOGLE_APPLICATION_CREDENTIALS", native.agents[result["roles"][role]]["instructions"])
+            self.assertIn("/.env", native.agents[result["roles"][role]]["instructions"])
+        triage = native.agents[result["roles"]["chat_triage"]]
+        self.assertEqual((triage["name"], triage["model"]), ("Chat Message Triage Agent", "openai/gpt-5.4-mini"))
+        self.assertIn("Do not discover or poll", triage["instructions"])
+        self.assertIn("Never send", native.agents[result["roles"]["correspondence"]]["instructions"])
         self.assertFalse(any("messages" in args or "history" in args for args in provider.calls))
         native.writes.clear()
         self.assertEqual(prepare_integrations(native, provider, WORKSPACE, RUNTIME, GOOGLE), result)
         self.assertEqual(native.writes, [])
+
+    def test_changed_agent_stops_before_new_roles(self):
+        provider, native = Provider(), Native()
+        result = prepare_integrations(native, provider, WORKSPACE, RUNTIME, GOOGLE)
+        native.agents[result["roles"]["correspondence"]]["instructions"] = "changed"
+        del native.agents[result["roles"]["chat_triage"]]
+        native.writes.clear()
+        with self.assertRaises(ValueError):
+            prepare_integrations(native, provider, WORKSPACE, RUNTIME, GOOGLE)
+        self.assertEqual(native.writes, [])
+
+    def test_incomplete_or_invalid_autopilot_listing_stops(self):
+        for listing in ({"autopilots": [], "total": 1},
+                        {"autopilots": [{"title": "Ralph Chat intake"}]},
+                        {"autopilots": None}):
+            with self.subTest(listing=listing):
+                native = Native()
+                def cli(*args, stdin=None):
+                    if args == ("autopilot", "list"):
+                        return listing
+                    return native(*args, stdin=stdin)
+                with self.assertRaises(ValueError):
+                    prepare_integrations(cli, Provider(), WORKSPACE, RUNTIME, GOOGLE)
+                self.assertEqual(native.writes, [])
 
     def test_changed_environment_stops_before_writes(self):
         provider, native = Provider(), Native()
@@ -149,119 +224,46 @@ class IntegrationsTest(unittest.TestCase):
             prepare_integrations(native, provider, WORKSPACE, RUNTIME, GOOGLE)
         self.assertEqual(native.writes, [])
 
-    def test_live_autopilot_is_not_repaused(self):
-        provider, native = Provider(), Native()
-        result = prepare_integrations(native, provider, WORKSPACE, RUNTIME, GOOGLE)
-        native.pilots[result["autopilots"]["gmail_intake"]]["status"] = "active"
-        native.writes.clear()
-        with self.assertRaises(ValueError):
-            prepare_integrations(native, provider, WORKSPACE, RUNTIME, GOOGLE)
-        self.assertEqual(native.writes, [])
+    def test_legacy_active_autopilots_stop_without_writes(self):
+        for title in ("Ralph Gmail intake", "Ralph Chat intake"):
+            for status in ("active", "paused"):
+                with self.subTest(title=title, status=status):
+                    provider, native = Provider(), Native()
+                    native.pilots["old"] = {"title": title, "status": status, "workspace_id": WORKSPACE}
+                    if status == "active":
+                        with self.assertRaisesRegex(ValueError, "legacy"):
+                            prepare_integrations(native, provider, WORKSPACE, RUNTIME, GOOGLE)
+                        self.assertEqual(native.writes, [])
+                    else:
+                        prepare_integrations(native, provider, WORKSPACE, RUNTIME, GOOGLE)
+                        self.assertTrue(all(a[:2] == ("agent", "create") for a in native.writes))
+                    self.assertEqual(native.pilots["old"]["status"], status)
 
-    def test_failed_pause_and_rerun_report_recovery_without_repause(self):
-        provider, native = Provider(), Native()
-        def fail_pause(*args, stdin=None):
-            if args[:2] == ("autopilot", "update"):
-                native.writes.append(args)
-                raise ValueError("private provider diagnostic")
-            return native(*args, stdin=stdin)
-        with self.assertRaises(IntegrationRecovery) as first:
-            prepare_integrations(fail_pause, provider, WORKSPACE, RUNTIME, GOOGLE)
-        identity = next(iter(native.pilots))
-        self.assertEqual(native.pilots[identity]["status"], "active")
-        self.assertIn(identity, str(first.exception))
-        self.assertIn("chat_triage", str(first.exception))
-        self.assertNotIn("private provider diagnostic", str(first.exception))
-        native.writes.clear()
-        with self.assertRaises(IntegrationRecovery) as again:
-            prepare_integrations(native, provider, WORKSPACE, RUNTIME, GOOGLE)
-        self.assertIn(identity, str(again.exception))
-        self.assertIn("chat_triage", str(again.exception))
-        self.assertEqual(native.writes, [])
+    def test_active_renamed_legacy_autopilot_stops(self):
+        for name in ("Gmail Intake Agent", "Chat Triage Agent"):
+            with self.subTest(name=name):
+                native = Native()
+                identity = str(uuid.uuid4())
+                native.agents[identity] = {"id": identity, "name": name}
+                native.pilots["old"] = {"title": "renamed", "status": "active",
+                                        "workspace_id": WORKSPACE, "assignee_id": identity}
+                with self.assertRaisesRegex(ValueError, "legacy"):
+                    prepare_integrations(native, Provider(), WORKSPACE, RUNTIME, GOOGLE)
+                self.assertEqual(native.writes, [])
 
-    def test_partial_checkpoint_reports_key_and_rerun_does_not_write(self):
-        provider, native = Provider(), Native()
-        def fail_second_key(*args, stdin=None):
-            if args[:3] == ("issue", "metadata", "set") and "gmail_intake_state" in args:
-                native.writes.append(args)
-                raise ValueError("private provider diagnostic")
-            return native(*args, stdin=stdin)
-        with self.assertRaises(IntegrationRecovery) as first:
-            prepare_integrations(fail_second_key, provider, WORKSPACE, RUNTIME, GOOGLE)
-        identity = native.issue["id"]
-        self.assertEqual(set(native.metadata), {"chat_triage_state"})
-        self.assertIn(identity, str(first.exception))
-        self.assertIn("gmail_intake_state", str(first.exception))
-        self.assertNotIn("private provider diagnostic", str(first.exception))
-        native.writes.clear()
-        with self.assertRaises(IntegrationRecovery) as again:
-            prepare_integrations(native, provider, WORKSPACE, RUNTIME, GOOGLE)
-        self.assertIn(identity, str(again.exception))
-        self.assertIn("gmail_intake_state", str(again.exception))
-        self.assertEqual(native.writes, [])
-
-    def test_new_pilot_pauses_before_any_readback(self):
-        provider, native = Provider(), Native()
-        def require_pause_first(*args, stdin=None):
-            if args[:2] == ("autopilot", "get"):
-                self.assertEqual(native.pilots[args[2]]["status"], "paused")
-            return native(*args, stdin=stdin)
-        result = prepare_integrations(require_pause_first, provider, WORKSPACE, RUNTIME, GOOGLE)
-        self.assertEqual(result["status"], "prepared")
-
-    def test_new_pilot_unverified_pause_is_recovery(self):
-        provider, native = Provider(), Native()
-        def fail_readback(*args, stdin=None):
-            if args[:2] == ("autopilot", "get"):
-                raise ValueError("private provider diagnostic")
-            return native(*args, stdin=stdin)
-        with self.assertRaises(IntegrationRecovery) as error:
-            prepare_integrations(fail_readback, provider, WORKSPACE, RUNTIME, GOOGLE)
-        identity = next(iter(native.pilots))
-        self.assertEqual(native.pilots[identity]["status"], "paused")
-        self.assertIn(identity, str(error.exception))
-        self.assertNotIn("private provider diagnostic", str(error.exception))
-
-    def test_pause_acknowledgement_without_paused_state_is_recovery(self):
-        provider, native = Provider(), Native()
-        def no_pause(*args, stdin=None):
-            if args[:2] == ("autopilot", "update"):
-                native.writes.append(args)
-                return {}
-            return native(*args, stdin=stdin)
-        with self.assertRaises(IntegrationRecovery) as error:
-            prepare_integrations(no_pause, provider, WORKSPACE, RUNTIME, GOOGLE)
-        identity = next(iter(native.pilots))
-        self.assertEqual(native.pilots[identity]["status"], "active")
-        self.assertEqual(error.exception.record_id, identity)
-        self.assertEqual(error.exception.item, "chat_triage")
-
-    def test_checkpoint_readback_failure_is_sanitized(self):
-        provider, native = Provider(), Native()
-        def unreadable(*args, stdin=None):
-            if args[:3] == ("issue", "metadata", "get"):
-                raise ValueError("private provider diagnostic")
-            return native(*args, stdin=stdin)
-        with self.assertRaises(IntegrationRecovery) as error:
-            prepare_integrations(unreadable, provider, WORKSPACE, RUNTIME, GOOGLE)
-        self.assertEqual(error.exception.record_id, native.issue["id"])
-        self.assertEqual(error.exception.item, "chat_triage_state")
-        self.assertNotIn("private provider diagnostic", str(error.exception))
-        native.writes.clear()
-        with self.assertRaises(IntegrationRecovery) as again:
-            prepare_integrations(unreadable, provider, WORKSPACE, RUNTIME, GOOGLE)
-        self.assertEqual(again.exception.record_id, native.issue["id"])
-        self.assertEqual(again.exception.item, "chat_triage_state")
-        self.assertEqual(native.writes, [])
-
-    def test_unknown_checkpoint_stops(self):
-        provider, native = Provider(), Native()
-        prepare_integrations(native, provider, WORKSPACE, RUNTIME, GOOGLE)
-        native.metadata["gmail_intake_state"] = "{}"
-        native.writes.clear()
-        with self.assertRaises(ValueError):
-            prepare_integrations(native, provider, WORKSPACE, RUNTIME, GOOGLE)
-        self.assertEqual(native.writes, [])
+    def test_owner_membership_must_be_sole_owner_before_writes(self):
+        for members, owner in (([], {"id": OWNER}),
+                               ([{"user_id": OWNER, "role": "member", "workspace_id": WORKSPACE}], {"id": OWNER}),
+                               ([{"user_id": OWNER, "role": "owner", "workspace_id": WORKSPACE}] * 2, {"id": OWNER}),
+                               ([{"user_id": OWNER, "role": "owner", "workspace_id": WORKSPACE}], {"id": "other"}),
+                               ([{"user_id": OWNER, "role": "owner", "workspace_id": "other"}], {"id": OWNER}),
+                               ([{"user_id": OWNER, "role": "owner", "workspace_id": WORKSPACE}], {})):
+            with self.subTest(members=members, owner=owner):
+                native = Native()
+                native.members, native.owner = members, owner
+                with self.assertRaises(ValueError):
+                    prepare_integrations(native, Provider(), WORKSPACE, RUNTIME, GOOGLE)
+                self.assertEqual(native.writes, [])
 
     def test_missing_required_scopes_stops_before_writes(self):
         provider, native = Provider(), Native()
@@ -284,6 +286,21 @@ class IntegrationsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             prepare_integrations(native, missing_membership, WORKSPACE, RUNTIME, GOOGLE)
         self.assertEqual(native.writes, [])
+
+    def test_chat_requires_read_and_reply_scope(self):
+        for removed in ("chat.messages", "chat.spaces.readonly"):
+            with self.subTest(removed=removed):
+                provider, native = Provider(), Native()
+                def missing(directory, *args):
+                    response = provider(directory, *args)
+                    if args == ("auth", "status") and directory == GOOGLE["chat_dir"]:
+                        response["scopes"] = [s for s in response["scopes"] if not s.endswith(removed)]
+                        if removed == "chat.messages":
+                            response["scopes"].append("https://www.googleapis.com/auth/chat.messages.readonly")
+                    return response
+                with self.assertRaises(ValueError):
+                    prepare_integrations(native, missing, WORKSPACE, RUNTIME, GOOGLE)
+                self.assertEqual(native.writes, [])
 
     def test_mismatched_member_stops_before_writes(self):
         provider, native = Provider(), Native()
@@ -346,7 +363,9 @@ class IntegrationsTest(unittest.TestCase):
                 provider.calls.append(args)
                 return {"name": "spaces/abc", "spaceType": "SPACE"}
             return provider(directory, *args)
-        prepare_integrations(native, with_space, WORKSPACE, RUNTIME, selected)
+        result = prepare_integrations(native, with_space, WORKSPACE, RUNTIME, selected)
+        self.assertEqual(result["identity_space"], "spaces/abc")
+        self.assertEqual(native.env[result["roles"]["chat_triage"]]["RALPH_CHAT_SPACE_IDS"], '["spaces/abc"]')
         self.assertTrue(any(args[:3] == ("chat", "spaces", "get") for args in provider.calls))
         self.assertTrue(any(args[:4] == ("chat", "spaces", "members", "get") for args in provider.calls))
         self.assertFalse(any("messages" in args or "history" in args for args in provider.calls))
