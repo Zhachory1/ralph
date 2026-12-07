@@ -12,6 +12,7 @@ import tempfile
 
 from bootstrap.multica_setup import DEFAULT_HOME
 from bootstrap.pr_review_poll import load_scope
+from bootstrap.ralph_jobs import scheduled_command
 
 
 POLLER = Path(__file__).with_name("pr_review_poll.py")
@@ -26,16 +27,16 @@ def check_directory(path):
         raise ValueError(f"unsafe discovery setup directory: {path}")
 
 
-def reuse_file(path, content, mode):
+def reuse_file(path, content, mode, legacy=None):
     if not path.exists() and not path.is_symlink():
         return False
-    if (path.is_symlink() or not path.is_file() or path.read_bytes() != content
+    if (path.is_symlink() or not path.is_file() or path.read_bytes() not in (content, legacy)
             or stat.S_IMODE(path.stat().st_mode) != mode):
         raise ValueError(f"existing discovery setup differs: {path}")
     return True
 
 
-def prepare(home, config, cli, profile, workspace, runtime, flow="review"):
+def prepare(home, config, cli, profile, workspace, runtime, flow="review", *, runner=None):
     if flow not in ("review", "maintenance"):
         raise ValueError("unknown PR intake flow")
     home = Path(home).expanduser().absolute()
@@ -81,17 +82,21 @@ def prepare(home, config, cli, profile, workspace, runtime, flow="review"):
         "Disabled": True,
         "Umask": 0o077,
     }
+    legacy = {}
+    if runner is not None:
+        legacy[plist] = plistlib.dumps(job)
+        job["ProgramArguments"] = scheduled_command(runner, stem, job["ProgramArguments"])
     source = POLLER if flow == "review" else MAINTENANCE_POLLER
     files = {script: (source.read_bytes(), 0o700), plist: (plistlib.dumps(job), 0o600)}
     if flow == "maintenance":
         files[home / "bin/pr_review_poll.py"] = (POLLER.read_bytes(), 0o700)
     for path, (content, mode) in files.items():
-        reuse_file(path, content, mode)
+        reuse_file(path, content, mode, legacy.get(path))
     home.mkdir(parents=True, exist_ok=True, mode=0o700)
     check_directory(home)
     for path, (content, mode) in files.items():
         check_directory(path.parent)
-        if reuse_file(path, content, mode):
+        if reuse_file(path, content, mode, legacy.get(path)):
             continue
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         check_directory(path.parent)
@@ -105,7 +110,7 @@ def prepare(home, config, cli, profile, workspace, runtime, flow="review"):
             try:
                 os.link(temporary, path)
             except FileExistsError:
-                if not reuse_file(path, content, mode):
+                if not reuse_file(path, content, mode, legacy.get(path)):
                     raise ValueError(f"existing discovery setup differs: {path}")
         finally:
             os.unlink(temporary)

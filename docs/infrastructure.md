@@ -48,6 +48,10 @@ create or activate model-driven intake Autopilots. The native Chat agents get
 the reply policy from the owner-only setup config; the setting does not change
 Google OAuth permissions.
 
+The standard installer keeps one owner-only scan summary per launchd job.
+The local `ralph status` command reads those summaries and the scheduler;
+it needs no provider credentials or additional service.
+
 - Startup and login: [Multica setup](../compose/MULTICA.md).
 - Native handoffs: [workflows](workflows.md).
 - Limits, rollback, and runtime checks: [operations](operations.md).
