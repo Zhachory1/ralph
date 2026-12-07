@@ -16,6 +16,40 @@ handoffs, Autopilots, Issue Wakeups, and webhook-triggered work.
 Inspect active-run and in-flight provider behavior. Pausing an Autopilot alone
 does not establish a workspace-wide stop.
 
+## Standard setup and activation
+
+Use [standard setup](../compose/MULTICA.md#standard-setup) after signing in to
+the host CLIs. All integrations are part of setup; lack of OAuth or a valid
+scope file is a setup blocker, not a choice to skip an integration.
+
+Before activating recurring or paid work, verify the actual operator identity,
+provider permissions, repository/space scope, spend limit and stop controls.
+The installation itself loads neither PR job and adds no Autopilot triggers.
+For Gmail and Chat, capture fresh provider checkpoints at activation: the
+Gmail profile's current history cursor and the Chat account's current cutoff.
+Never replay a backlog or move the cursor past ambiguous delivery to make a
+run pass. Verify one bounded native intake and real delivery through the
+intended account before enabling unattended operation. A profile's credentials,
+a paused role and a prepared checkpoint are not delivery evidence.
+
+If setup stops halfway through preparing correspondence, use the native
+workspace to reconcile the exact record before rerunning:
+
+- For a failed pause, inspect the reported ID with `multica autopilot get
+  <id> --output json`. After confirming it is the newly prepared Ralph pilot,
+  has no triggers, and its checkpoint is still disabled, use
+  `multica autopilot update <id> --status paused`. Verify the readback. Do not
+  pause, reconfigure, or reset an unrelated or intentionally activated pilot.
+- For a checkpoint failure, read the specific reported issue and key with
+  `multica issue metadata get <id> --key <key> --output json`. If the record
+  is the newly created, unassigned Ralph checkpoint and the key is confirmed
+  absent, seed just that key with `issue metadata set <id> --key <key>
+  --type string --value '{"version":1,"status":"DISABLED","initialized":false}'`.
+  Read it back before rerunning. Never replace a value that exists or may
+  already have an activation cursor. If the outcome is uncertain, stop.
+
+Use the same CLI profile and workspace as the setup command for these checks.
+
 ## Code-only discovery controls
 
 The [assigned-review](../compose/MULTICA.md#code-only-assigned-review-discovery)

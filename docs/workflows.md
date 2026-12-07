@@ -68,7 +68,7 @@ Native records retain source identity and admitted evidence; replay is a no-op.
 An uncertain write stops further admissions until native evidence reconciles it.
 This is not a multi-host exactly-once guarantee or a token permission boundary.
 Do not run the old Autopilot and host poller together.
-Optional MCP calls `request_review` and `maintain_pr` use this same intake for
+MCP calls `request_review` and `maintain_pr` use this same intake for
 one explicit PR. They do not create GitHub review requests, change permission
 scope or publishing policy, or take ownership from another flow.
 
@@ -98,14 +98,12 @@ dispatch or existing work/delivery before checkpointing an admitted source.
 In spaces or sessions that support thread replies, keep threaded replies in the
 original thread. For an ordinary human DM, reply with plain text in the same DM
 even if the source includes `thread.name`; omit `thread` and `messageReplyOption`.
-The importer does not register this extra role or update the privately configured
-correspondence roles.
-
-Gmail remains integration work: keep the
-existing Desktop OAuth client, private runtime preferences, and same-day timing
-from `reply soon` label application in `America/New_York`.
-Draft validation precedes explicitly enabled autonomous sending; the final
-behavior must not require per-email approval.
+Standard setup prepares these native roles and a paused Gmail intake too.
+Gmail selects the exact `reply soon` label and routes eligible new label events
+to the Correspondence Agent for a threaded reply. Preserve the existing Desktop
+OAuth client and the `America/New_York` timing policy. Do not infer when a label
+was applied from the original email date. Setup does not verify a same-day
+guarantee, establish a provider budget cap, or enable autonomous sending.
 
 The [report](paperclip-to-multica-migration.md) defines the full acceptance cases.
 Original [feature prompt sources](../agents/reference/feature-delivery/) and

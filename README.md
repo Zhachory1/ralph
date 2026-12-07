@@ -4,9 +4,10 @@ This branch replaces the Paperclip-specific setup with portable agent assets and
 native-Multica stack and import tooling. OpenCode is the execution runtime.
 
 **Status:** pinned local stack and native workspace importer implemented.
-Start with [the setup guide](compose/MULTICA.md): UI on `http://localhost:3001`,
-API on `http://localhost:8081`. Owner sign-in is required to populate a workspace.
-No model tasks or external publication are started by the bootstrap.
+Start with [standard setup](compose/MULTICA.md#standard-setup). It prepares the
+feature workflow, local MCP, PR review and maintenance, Gmail, and Google Chat.
+Owner sign-in and provider credentials are required. Setup does not start paid
+work, send messages, publish repairs, or load schedules.
 The user requested Paperclip shutdown; its stored data and source branches remain.
 
 ## Start here

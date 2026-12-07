@@ -27,16 +27,21 @@ status when updating an existing job, including when new evidence dispatches
 work on an idle Done issue.
 Owner login and a registered OpenCode runtime remain required.
 
-The optional [local MCP bridge](../compose/MULTICA.md#connect-local-agents-to-ralph-over-mcp)
+The [standard setup](../compose/MULTICA.md#standard-setup) keeps dedicated PR
+and correspondence roles separate from the feature workflow. It prepares
+unloaded PR jobs and paused, triggerless Gmail and Chat Autopilots; it does not
+create another queue or claim a provider spending limit.
+
+The [local MCP bridge](../compose/MULTICA.md#connect-local-agents-to-ralph-over-mcp)
 is a stdio process started by the client. It uses the existing Multica CLI and
 can run one-PR intake with the same state directory as both pollers. It has no
 listener, scheduler, or task queue; its private SQLite file holds submission
 receipts, not task bodies.
 
 The native Chat Triage Agent uses GPT-5.4 mini; it triages selected Google Chat
-sources before the existing Correspondence Agent. Its brief is separate from
-the importer, which neither registers this extra role nor changes existing
-external roles. The `run_only` Autopilot is paused with zero
+sources before the Correspondence Agent. Standard setup provisions these roles
+without changing the core importer or overwriting existing role configuration.
+The `run_only` Autopilot is paused with zero
 triggers. Existing Google credential scopes do not change. Checkpoint metadata
 belongs on an existing native control/verification issue, not in public Git.
 Read-only probes leave that checkpoint unchanged under the
