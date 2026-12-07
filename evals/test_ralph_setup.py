@@ -116,8 +116,16 @@ class SetupTest(unittest.TestCase):
         self.assertIn("chosen project", result["mcp_registration_scope"])
         self.assertNotIn(str(ralph_setup.ROOT), result["mcp_registration_scope"])
         self.assertTrue((self.home / "pr-review-state/lock").exists())
-        self.assertTrue((self.home / "pr-review-discovery.plist").exists())
-        self.assertTrue((self.home / "pr-maintenance-discovery.plist").exists())
+        jobs_cli = self.home / "bin/ralph"
+        self.assertEqual(jobs_cli.stat().st_mode & 0o777, 0o700)
+        self.assertIn("status", result["job_status"])
+        self.assertEqual((self.home / "scan-status").stat().st_mode & 0o777, 0o700)
+        self.assertEqual(list((self.home / "scan-status").iterdir()), [])
+        for name in ("pr-review", "pr-maintenance"):
+            job = plistlib.loads((self.home / f"{name}-discovery.plist").read_bytes())
+            self.assertEqual(job["ProgramArguments"][:8],
+                             [ralph_setup.sys.executable, "-B", "-I", "-S", str(jobs_cli), "_run", name, "--"])
+            self.assertEqual(job["ProgramArguments"][-1], "--apply")
         directory = self.home / "correspondence-config"
         release = release_for(self.home, ralph_setup.ROOT)
         self.assertNotEqual(release, ralph_setup.ROOT)
@@ -142,7 +150,8 @@ class SetupTest(unittest.TestCase):
             job = plistlib.loads(plist_path.read_bytes())
             self.assertEqual(job, {
                 "Label": f"ai.ralph.{channel}-code-intake",
-                "ProgramArguments": [ralph_setup.sys.executable, "-B", "-E", "-S", "-m",
+                "ProgramArguments": [ralph_setup.sys.executable, "-B", "-I", "-S", str(jobs_cli),
+                                     "_run", channel, "--", ralph_setup.sys.executable, "-B", "-E", "-S", "-m",
                                      f"bootstrap.{channel}_intake", "--cli", str(self.cli_path),
                                      "--profile", "ralph", "--config", str(config_path),
                                      "--state-dir", str(self.home / f"{channel}-intake-state"), "--apply"],
@@ -163,6 +172,20 @@ class SetupTest(unittest.TestCase):
         self.run_setup()
         self.assertEqual(launcher.read_text(), content)
         self.assertEqual({path: path.read_bytes() for path in contents}, contents)
+
+    def test_setup_reuses_exact_legacy_plists_without_replacing_them(self):
+        self.run_setup()
+        paths = [self.home / f"{name}-discovery.plist" for name in ("pr-review", "pr-maintenance")]
+        paths += [self.home / "correspondence-config" / f"{name}.plist" for name in ("gmail", "chat")]
+        plists = {}
+        for path in paths:
+            job = plistlib.loads(path.read_bytes())
+            args = job["ProgramArguments"]
+            job["ProgramArguments"] = args[args.index("--") + 1:]
+            plists[path] = plistlib.dumps(job)
+            path.write_bytes(plists[path])
+        self.run_setup()
+        self.assertEqual({path: path.read_bytes() for path in paths}, plists)
 
     def test_standard_setup_provisions_both_google_channels_on_a_fresh_workspace(self):
         from evals.test_ralph_integrations import GOOGLE, Native, Provider, RUNTIME, WORKSPACE
@@ -378,7 +401,7 @@ class SetupTest(unittest.TestCase):
     def test_release_is_stable_after_checkout_changes_and_conflicts_fail_closed(self):
         root = self.base / "checkout"
         (root / "bootstrap").mkdir(parents=True)
-        for name in MODULES:
+        for name in (*MODULES, "ralph_jobs.py"):
             (root / "bootstrap" / name).write_bytes((ralph_setup.ROOT / "bootstrap" / name).read_bytes())
         with patch.object(ralph_setup, "ROOT", root):
             self.run_setup()
@@ -458,6 +481,20 @@ class SetupTest(unittest.TestCase):
                                     env={**job["EnvironmentVariables"], "PYTHONPATH": str(alternate.parent)},
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_installed_scan_runner_records_summary_without_changing_intake(self):
+        self.run_setup()
+        job = plistlib.loads((self.home / "correspondence-config/chat.plist").read_bytes())
+        args = job["ProgramArguments"]
+        argv = args[:args.index("--") + 1] + [
+            ralph_setup.sys.executable, "-c", 'print(\'{"candidates":1,"admitted":1}\')',
+        ]
+        subprocess.run(argv, cwd=job["WorkingDirectory"], env=job["EnvironmentVariables"],
+                       check=True, capture_output=True)
+        record = json.loads((self.home / "scan-status/chat.json").read_bytes())
+        self.assertEqual(record["counts"], {"admitted": 1, "candidates": 1})
+        self.assertEqual(record["last_success"], record["last_attempt"])
+        self.assertFalse((self.home / "chat-intake-state").exists())
 
     def test_google_failure_is_redacted(self):
         with patch.object(ralph_setup, "native_cli", return_value=self.cli), \

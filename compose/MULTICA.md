@@ -43,6 +43,8 @@ Compose; Multica's daemon and OpenCode run on the host. No GitHub App is needed.
    workspace and its online OpenCode runtime, imports native project assets,
    prepares both PR schedules and their shared lock, prepares code-only Gmail
    and Chat jobs plus their native workers, and installs a private MCP launcher.
+   Setup prints a `job_status` command that checks all four schedules without
+   starting work. See [scan status](../docs/operations.md#check-scheduled-scans).
    Change into the specific local coding project where you want Ralph before
    running the printed `opencode mcp add` command. Do not pass `--global`.
    If that project already has a `ralph` MCP entry, compare it instead of

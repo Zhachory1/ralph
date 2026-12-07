@@ -72,6 +72,9 @@ MCP calls `request_review` and `maintain_pr` use this same intake for
 one explicit PR. They do not create GitHub review requests, change permission
 scope or publishing policy, or take ownership from another flow.
 
+Use [scan status](operations.md#check-scheduled-scans) to check the pollers.
+Use Multica issue and run history to verify the work they admit.
+
 These standalone PR issues track finite jobs, not the lifetime of the PR.
 A review job is Done after its authorized review/report and handled receipt
 are delivered and verified. A maintenance job is Done after the requested work

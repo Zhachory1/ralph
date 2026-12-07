@@ -53,6 +53,8 @@ assert channel in ("gmail", "chat") and mode in ("seed", "preview", "apply")
 path = Path(os.environ["SETUP_HOME"]) / "correspondence-config" / f"{channel}.plist"
 job = plistlib.loads(path.read_bytes())
 args = job["ProgramArguments"]
+if args[5:8] == ["_run", channel, "--"]:
+    args = args[8:]  # Only recurring scans update the status record.
 assert job["Label"] == f"ai.ralph.{channel}-code-intake" and args[-1] == "--apply"
 extra = {"seed": ["--seed"], "preview": [], "apply": ["--apply"]}[mode]
 subprocess.run(args[:-1] + extra, cwd=job["WorkingDirectory"],
@@ -81,6 +83,26 @@ both agents' instructions and `RALPH_CHAT_REPLIES` to match the intended setup
 and rerun setup to verify. Setup rejects differences rather than silently
 changing native agents. Keep the credentials and intake checkpoints; changing
 the reply setting does not require replay or reauthorization with Google.
+
+## Check scheduled scans
+
+Standard setup prints the command for the installed status tool:
+
+```sh
+"$HOME/.local/share/ralph-multica/bin/ralph" status
+```
+
+Use the matching path if you set `--home`. The command reads launchd and the
+latest private record for each job. A successful scan with `candidates=0`
+found nothing; `no recorded scan` means no summary exists yet. Ralph keeps
+one record per job in `scan-status/`, with timestamps, an exit code, and
+counts. Open Multica to check work that a scan admitted.
+
+The status tool does not start scans. Setup keeps matching older plists
+without adding the recorder to them. Do not overwrite an existing plist
+or reseed an intake just to collect status.
+
+### Load or unload a schedule
 
 On macOS, load each verified job deliberately in the logged-in user's
 launchd domain. Use the matching label and plist path:

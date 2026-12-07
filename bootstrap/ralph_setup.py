@@ -29,6 +29,7 @@ from bootstrap.pr_maintenance_poll import load_config
 from bootstrap.pr_review_poll import load_scope, state_guard
 from bootstrap.pr_review_schedule import prepare
 from bootstrap.ralph_integrations import prepare_integrations
+from bootstrap.ralph_jobs import scheduled_command
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -143,17 +144,8 @@ def private_directory(path):
         raise Blocker("Private setup directory must have owner-only mode 0700.")
 
 
-def launcher(home, args):
-    directory = home / "bin"
-    private_directory(directory)
-    path = directory / "ralph-mcp"
-    command = " ".join(shlex.quote(str(arg)) for arg in args)
-    content = ("#!/bin/sh\n"
-               'if [ "$#" -eq 0 ]; then\n'
-               f"  exec {command}\n"
-               'elif [ "$#" -eq 1 ] && [ "$1" = "--enable-writes" ]; then\n'
-               f"  exec {command} --enable-writes\n"
-               "fi\nexit 2\n").encode()
+def install_executable(path, content):
+    private_directory(path.parent)
 
     def matches():
         if path.is_symlink() or not path.is_file():
@@ -164,9 +156,9 @@ def launcher(home, args):
 
     if path.exists() or path.is_symlink():
         if not matches():
-            raise Blocker("Existing MCP launcher differs; reconcile it manually.")
+            raise Blocker(f"Existing {path.name} launcher differs; reconcile it manually.")
         return path
-    fd, temporary = tempfile.mkstemp(prefix=".ralph-mcp-", dir=directory)
+    fd, temporary = tempfile.mkstemp(prefix=".ralph-", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as output:
             os.fchmod(output.fileno(), 0o700)
@@ -177,13 +169,24 @@ def launcher(home, args):
             os.link(temporary, path)
         except FileExistsError:
             if not matches():
-                raise Blocker("Existing MCP launcher differs; reconcile it manually.") from None
+                raise Blocker(f"Existing {path.name} launcher differs; reconcile it manually.") from None
     finally:
         os.unlink(temporary)
     return path
 
 
-def prepare_correspondence(home, config, workspace, owner, integrated, environment):
+def launcher(home, args):
+    command = " ".join(shlex.quote(str(arg)) for arg in args)
+    content = ("#!/bin/sh\n"
+               'if [ "$#" -eq 0 ]; then\n'
+               f"  exec {command}\n"
+               'elif [ "$#" -eq 1 ] && [ "$1" = "--enable-writes" ]; then\n'
+               f"  exec {command} --enable-writes\n"
+               "fi\nexit 2\n").encode()
+    return install_executable(home / "bin" / "ralph-mcp", content)
+
+
+def prepare_correspondence(home, config, workspace, owner, integrated, environment, runner):
     if (not isinstance(integrated, dict)
             or set(integrated) != {"status", "roles", "label_id", "identity_space"}
             or integrated["status"] != "prepared"
@@ -218,21 +221,27 @@ def prepare_correspondence(home, config, workspace, owner, integrated, environme
             or set(p.name for p in (release / "bootstrap").iterdir()) - set(names)):
         raise ValueError("unexpected correspondence release files")
     files = {release / "bootstrap" / name: content for name, content in sources.items()}
+    legacy = {}
     for channel, channel_config in (("gmail", gmail), ("chat", chat)):
         config_path = directory / f"{channel}.json"
+        plist_path = directory / f"{channel}.plist"
         job = {
             "Label": f"ai.ralph.{channel}-code-intake",
             # Prevent inherited Python paths or site-packages from shadowing this release.
-            "ProgramArguments": [sys.executable, "-B", "-E", "-S", "-m", f"bootstrap.{channel}_intake",
-                                 "--cli", config["cli"], "--profile", config["profile"],
-                                 "--config", str(config_path),
-                                 "--state-dir", str(home / f"{channel}-intake-state"), "--apply"],
+            "ProgramArguments": [
+                sys.executable, "-B", "-E", "-S", "-m", f"bootstrap.{channel}_intake",
+                "--cli", config["cli"], "--profile", config["profile"],
+                "--config", str(config_path),
+                "--state-dir", str(home / f"{channel}-intake-state"), "--apply",
+            ],
             "WorkingDirectory": str(release),
             "EnvironmentVariables": environment,
             "StartInterval": 900, "RunAtLoad": False, "Disabled": True, "Umask": 0o077,
         }
+        legacy[plist_path] = plistlib.dumps(job)
+        job["ProgramArguments"] = scheduled_command(runner, channel, job["ProgramArguments"])
         files[config_path] = (json.dumps(channel_config, sort_keys=True, indent=2) + "\n").encode()
-        files[directory / f"{channel}.plist"] = plistlib.dumps(job)
+        files[plist_path] = plistlib.dumps(job)
 
     def matches(path, content):
         try:
@@ -243,7 +252,7 @@ def prepare_correspondence(home, config, workspace, owner, integrated, environme
             info = os.fstat(source.fileno())
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
                     or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1
-                    or source.read() != content):
+                    or source.read() not in (content, legacy.get(path))):
                 raise ValueError("existing correspondence setup differs")
         return True
 
@@ -349,20 +358,23 @@ def setup(config_path, home=DEFAULT_HOME, start_stack=False):
     if not project or not cto or project.get("archived_at") or cto.get("archived_at"):
         raise Blocker("Ralph project or CTO agent unavailable after import.")
     project_id, cto_id = identifier(project.get("id")), identifier(cto.get("id"))
+    private_directory(home / "scan-status")
+    runner = install_executable(home / "bin" / "ralph", (ROOT / "bootstrap/ralph_jobs.py").read_bytes())
     try:
         gws = google_binary()
         environment = google_environment(gws)
         with redirect_stdout(io.StringIO()):
             integrated = prepare_integrations(cli, partial(google_cli, binary=gws, environment=environment),
                                               workspace, runtime, config["google"])
-        prepare_correspondence(home, config, workspace, owner, integrated, environment)
+        prepare_correspondence(home, config, workspace, owner, integrated, environment, runner)
     except (ValueError, KeyError, OSError, TypeError, ImportError):
         raise Blocker("Google integration unavailable or differs; verify both profiles, scopes, "
                       "spaces, Gmail label and existing native records.") from None
     private_directory(home)
     try:
         for flow, key in (("review", "review_config"), ("maintenance", "maintenance_config")):
-            prepare(home, config[key], config["cli"], config["profile"], workspace, runtime, flow)
+            prepare(home, config[key], config["cli"], config["profile"], workspace, runtime, flow,
+                    runner=runner)
         with state_guard(home / "pr-review-state"):
             pass
     except (ValueError, OSError):
@@ -378,6 +390,7 @@ def setup(config_path, home=DEFAULT_HOME, start_stack=False):
                            "--pr-state-dir", home / "pr-review-state", "--pr-runtime", runtime])
     return {"mcp_registration": "opencode mcp add ralph -- " + shlex.quote(str(path)),
             "mcp_registration_scope": "Run from the chosen project to register there.",
+            "job_status": shlex.quote(str(runner)) + " status",
             "status": "prepared",
             "components": {
                 "mcp": "launcher installed; client registration required; writes off by default",
