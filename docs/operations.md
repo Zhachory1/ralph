@@ -49,9 +49,14 @@ in your operator configuration.
 The support role step creates only missing private Researcher, Writer, and
 Chat Triage Agent records. It does not replace their customized instructions,
 runtimes, or credentials, or schedule work for them.
-For the scheduled Chat Message Triage Agent, setup upgrades only the exact
-previously shipped brief. If an operator customized it, reconcile the
-four-outcome policy and routine-reply gate manually before rerunning setup.
+Setup does not overwrite the scheduled Chat Message Triage Agent's brief.
+If it differs, compare it with the new standard instructions and reconcile
+it in Multica before rerunning setup. Preserve any owner customizations;
+standard setup only reuses the exact standard brief.
+
+```sh
+python3 -c 'from bootstrap.ralph_integrations import instructions; print(instructions("chat_triage"))'
+```
 
 Before activating recurring work, verify the operator identity, provider
 permissions, approved scope and stop controls. Setup prepares four unloaded
