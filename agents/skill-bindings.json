@@ -1,0 +1,18 @@
+{
+  "ceo": ["exec-summary", "i-have-adhd", "prompt-decomposer", "prompt-optimizer"],
+  "cfo": ["exec-summary", "i-have-adhd", "prompt-decomposer"],
+  "chat_triage": [],
+  "cmo": ["better-writing", "exec-summary", "i-have-adhd", "prompt-optimizer"],
+  "code-reviewer": ["bash-last-policy", "exec-summary", "i-have-adhd"],
+  "correspondence": ["better-writing", "exec-summary", "i-have-adhd", "prompt-decomposer"],
+  "cto": ["bash-last-policy", "code-optimizer", "exec-summary", "i-have-adhd", "prompt-optimizer"],
+  "designer": ["better-accessibility", "better-colors", "better-layout", "better-typography", "better-ui", "better-writing", "build-design", "i-have-adhd", "technical-drawing", "variant"],
+  "devops-engineer": ["bash-last-policy", "debug-api", "debug-build", "i-have-adhd"],
+  "pr_maintainer": ["bash-last-policy", "debug-api", "debug-build", "debug-jest", "debug-playwright", "i-have-adhd", "test-maker"],
+  "pr_review": ["bash-last-policy", "better-accessibility", "better-colors", "better-layout", "better-typography", "better-ui", "better-writing", "i-have-adhd"],
+  "product-owner": ["better-writing", "exec-summary", "i-have-adhd", "prompt-decomposer", "prompt-optimizer"],
+  "qa-engineer": ["debug-jest", "debug-playwright", "i-have-adhd", "msw-storybook-validator", "storybook-play-tests", "test-maker"],
+  "security-engineer": ["bash-last-policy", "debug-api", "i-have-adhd", "test-maker"],
+  "software-engineer": ["bash-last-policy", "code-optimizer", "debug-api", "debug-build", "debug-jest", "i-have-adhd", "test-maker"],
+  "technical-writer": ["better-writing", "exec-summary", "i-have-adhd", "prompt-decomposer", "simplified-technical-english"]
+}

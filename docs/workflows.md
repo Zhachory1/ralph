@@ -9,6 +9,14 @@ for human-facing output. Use normal prose for mixed audiences and approvals.
 Ponytail applies to implementation, review, and engineering operations;
 it does not relax required checks or write permissions.
 
+The [public role map](../agents/skill-bindings.json) mirrors local bindings
+whose bundled content matched and whose procedures fit Ralph's workflow.
+Other library skills stay unassigned, including archived PR publishing,
+automatic CI retries, council capture, and host-specific operating procedures.
+The scheduled PR reviewer does not get skills that re-fetch the current PR
+head or run previews. Its review stays tied to the admitted revision.
+An assignment supplies guidance, not permission to publish or start work.
+
 The [ordered verification plan](plans/2026-12-02-multica-workflow-verification.md)
 covers proposed PR review/maintenance schedules, existing feature routing,
 functional feature/rework checks, and correspondence. Verify current feature

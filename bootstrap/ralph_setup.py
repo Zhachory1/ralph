@@ -30,7 +30,7 @@ from bootstrap.pr_review_poll import load_scope, state_guard
 from bootstrap.pr_review_schedule import prepare
 from bootstrap.ralph_integrations import prepare_integrations
 from bootstrap.ralph_jobs import scheduled_command
-from bootstrap import style_skills
+from bootstrap import skill_bindings, style_skills
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -375,6 +375,10 @@ def setup(config_path, home=DEFAULT_HOME, start_stack=False):
         style_counts = style_skills.install(cli, core_roles, integrated["roles"])
     except (ValueError, OSError, KeyError, TypeError):
         raise Blocker("Style skills could not be installed; reconcile their native records and bindings.") from None
+    try:
+        bundled_counts = skill_bindings.install(cli, {**core_roles, **integrated["roles"]})
+    except (ValueError, OSError, KeyError, TypeError):
+        raise Blocker("Bundled skill bindings could not be installed; reconcile their native records.") from None
     private_directory(home)
     try:
         for flow, key in (("review", "review_config"), ("maintenance", "maintenance_config")):
@@ -397,6 +401,7 @@ def setup(config_path, home=DEFAULT_HOME, start_stack=False):
             "mcp_registration_scope": "Run from the chosen project to register there.",
             "job_status": shlex.quote(str(runner)) + " status",
             "style_skills": style_counts,
+            "bundled_skill_bindings": bundled_counts,
             "status": "prepared",
             "components": {
                 "mcp": "launcher installed; client registration required; writes off by default",

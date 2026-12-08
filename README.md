@@ -18,6 +18,7 @@ The user requested Paperclip shutdown; its stored data and source branches remai
 - [Optional Hindsight memory](compose/HINDSIGHT.md): one private memory store per Ralph system.
 - [Agent assets](agents/README.md): retained role prompts, skills, supporting docs,
   model choices, and source inventory.
+- [Default skill bindings](agents/skill-bindings.json): public role-to-skill map used by standard setup.
 - [Project workflow](docs/workflows.md): same-issue handoffs and rework.
 - [Operations](docs/operations.md): normal checks, stopping, recovery, and budget.
 

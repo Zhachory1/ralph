@@ -1,6 +1,7 @@
 """Import the preserved Ralph assets using the native Multica 0.14 CLI."""
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -33,14 +34,19 @@ def one(items, field, value, kind):
     return matches[0] if matches else None
 
 
-def skill_files(directory):
+def skill_files(directory, inventory=None):
     result = {}
-    for path in sorted(directory.rglob("*")):
-        if path.is_symlink():
+    paths = directory.rglob("*") if inventory is None else inventory
+    for path in sorted(paths):
+        if path.is_symlink() or (inventory is not None and path.resolve() != path):
             raise ValueError(f"skill contains a symlink: {path}")
+        if inventory is not None and not path.is_file():
+            raise ValueError(f"Missing bundled skill asset: {path}")
         if path.is_file():
             rel = path.relative_to(directory).as_posix()
             data = path.read_bytes()
+            if inventory is not None and hashlib.sha256(data).hexdigest() != inventory[path]:
+                raise ValueError(f"Bundled skill asset differs from inventory: {path}")
             # Multica silently ignores hidden/license files, binary and oversized assets.
             if (any(p.startswith(".") or p == "__MACOSX" for p in Path(rel).parts)
                     or path.name.lower() in ("license", "license.md", "license.txt")
@@ -48,6 +54,27 @@ def skill_files(directory):
                 raise ValueError(f"native skill import cannot preserve {path}")
             result[rel] = data.decode("utf-8")
     return result
+
+
+def bundled_skills():
+    directories = {}
+    for entry in json.loads((ROOT / "agents/assets.json").read_text())["files"]:
+        relative = Path(entry["path"])
+        if relative.parts[:1] != ("skills",) or len(relative.parts) < 4:
+            continue
+        if ".." in relative.parts:
+            raise ValueError("Invalid public skill inventory path.")
+        directory = ROOT.joinpath(*relative.parts[:3])
+        directories.setdefault(directory, {})[ROOT / relative] = entry["sha256"]
+    catalog = {}
+    for directory, entries in sorted(directories.items()):
+        files = skill_files(directory, entries)
+        name = next((line[5:].strip() for line in files.get("SKILL.md", "").splitlines()
+                     if line.startswith("name:")), None)
+        if not name or name in catalog:
+            raise ValueError(f"Missing or duplicate bundled skill name: {directory}")
+        catalog[name] = files
+    return catalog
 
 
 def same_skill(actual, files):
@@ -162,12 +189,7 @@ def import_workspace(cli, workspace, runtime):
             missing_statuses.append((slug, name))
 
     skill_sources = []
-    for path in sorted((ROOT / "skills").rglob("SKILL.md")):
-        files = skill_files(path.parent)
-        name = next((line[5:].strip() for line in files["SKILL.md"].splitlines()
-                     if line.startswith("name:")), None)
-        if not name:
-            raise ValueError(f"missing skill name: {path}")
+    for name, files in bundled_skills().items():
         existing = one(skills, "name", name, "skill")
         if existing and not same_skill(cli("skill", "get", existing["id"], "--with-content"), files):
             raise ValueError(f"skill {name!r} differs; resolve manually")
