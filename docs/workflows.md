@@ -4,6 +4,11 @@ The importer configures native Multica records after owner sign-in.
 The importer creates no task instances, recurring jobs, or external connections.
 Separate code-only discovery setup prepares an unloaded host schedule.
 
+Standard setup makes Caveman available for agent-only handoffs and Stop Slop
+for human-facing output. Use normal prose for mixed audiences and approvals.
+Ponytail applies to implementation, review, and engineering operations;
+it does not relax required checks or write permissions.
+
 The [ordered verification plan](plans/2026-12-02-multica-workflow-verification.md)
 covers proposed PR review/maintenance schedules, existing feature routing,
 functional feature/rework checks, and correspondence. Verify current feature

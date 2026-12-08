@@ -29,6 +29,8 @@ Owner login and a registered OpenCode runtime remain required.
 
 The [standard setup](../compose/MULTICA.md#standard-setup) keeps dedicated PR
 and correspondence roles separate from the feature workflow.
+It imports and binds three portable style skills through Multica. The host
+does not need OpenCode plugins or a separate skill download.
 
 The code-only Gmail and Chat scans run on the host using `gws` with independent
 private cursor and receipt state. They add no containers and do not start

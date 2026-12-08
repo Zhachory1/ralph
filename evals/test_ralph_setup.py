@@ -12,6 +12,8 @@ import unittest
 from unittest.mock import patch
 
 from bootstrap import ralph_setup
+from evals.test_hindsight_handoffs import NativeWorkspace
+from evals.test_style_skills import CORE
 
 
 MODULES = ("chat_intake.py", "correspondence_intake.py", "gmail_intake.py", "pr_review_poll.py")
@@ -73,9 +75,12 @@ class SetupTest(unittest.TestCase):
                            "daemon_id": "local-daemon"}]
         self.server_url = "http://localhost:8081"
         self.calls = []
+        self.styles = NativeWorkspace()
 
     def cli(self, *args):
         self.calls.append(args)
+        if args[0] == "skill" or args[:2] == ("agent", "skills"):
+            return self.styles(*args)
         return {
             ("workspace", "list"): [{"id": self.workspace, "slug": "ralph"}],
             ("user", "profile", "get"): {"id": self.owner},
@@ -92,7 +97,7 @@ class SetupTest(unittest.TestCase):
     def run_setup(self, start_stack=False):
         with patch.object(ralph_setup, "native_cli", return_value=self.cli), \
              patch.object(ralph_setup, "github_user", return_value={"login": "publisher", "id": 42}), \
-             patch.object(ralph_setup, "import_workspace") as importer, \
+             patch.object(ralph_setup, "import_workspace", return_value=CORE) as importer, \
              patch.object(ralph_setup, "prepare_integrations", return_value=self.integrated) as integrations, \
              patch.object(ralph_setup.shutil, "which", side_effect=lambda name: "/bin/" + name), \
              patch.object(ralph_setup.sys, "platform", "darwin"):
@@ -119,6 +124,7 @@ class SetupTest(unittest.TestCase):
         jobs_cli = self.home / "bin/ralph"
         self.assertEqual(jobs_cli.stat().st_mode & 0o777, 0o700)
         self.assertIn("status", result["job_status"])
+        self.assertEqual(result["style_skills"], {"caveman": 16, "stop-slop": 16, "ponytail": 8})
         self.assertEqual((self.home / "scan-status").stat().st_mode & 0o777, 0o700)
         self.assertEqual(list((self.home / "scan-status").iterdir()), [])
         for name in ("pr-review", "pr-maintenance"):
@@ -206,18 +212,21 @@ class SetupTest(unittest.TestCase):
 
         with patch.object(ralph_setup, "native_cli", return_value=cli), \
              patch.object(ralph_setup, "github_user", return_value={"login": "publisher", "id": 42}), \
-             patch.object(ralph_setup, "import_workspace"), \
+             patch.object(ralph_setup, "import_workspace", return_value=CORE), \
              patch.object(ralph_setup, "google_cli",
                           side_effect=lambda directory, *args, **kwargs: provider(directory, *args)), \
              patch.object(ralph_setup.shutil, "which", side_effect=lambda name: "/bin/" + name), \
              patch.object(ralph_setup.sys, "platform", "darwin"):
             prepared = ralph_setup.setup(self.config_path, self.home)
             native.writes.clear()
+            self.styles.writes.clear()
             self.assertEqual(ralph_setup.setup(self.config_path, self.home), prepared)
 
         self.assertEqual(set(prepared["components"]), {"mcp", "pr_review", "pr_maintenance", "gmail", "chat"})
         self.assertEqual(len(native.agents), 4)
         self.assertFalse(native.writes)
+        self.assertFalse(self.styles.writes)
+        self.assertEqual(prepared["style_skills"], {"caveman": 16, "stop-slop": 16, "ponytail": 8})
         self.assertFalse(any("messages" in call or "history" in call for call in provider.calls))
 
     def test_ambiguous_runtime_stops_before_import(self):

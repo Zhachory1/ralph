@@ -2,12 +2,9 @@
 
 import argparse
 import json
-from pathlib import Path
-import tempfile
 from urllib.parse import urlsplit
-from zipfile import ZIP_DEFLATED, ZipFile
 
-from bootstrap.multica_import import ROOT, one, same_skill, skill_files
+from bootstrap.multica_import import ROOT, apply_skill_plan, binding, one, skill_files, verify_skill
 from bootstrap.multica_setup import DEFAULT_HOME
 from bootstrap.ralph_setup import identifier, native_cli
 
@@ -16,23 +13,6 @@ ROLE_SKILLS = {
     "ralph-decision-candidate": ("Correspondence Agent", "Chat Message Triage Agent", "PR Maintainer"),
     "ralph-decision-memory": ("Chief Technology Officer", "DevOps Engineer", "Writer"),
 }
-
-
-def verify_skill(cli, record, name, files):
-    if not record or not record.get("id"):
-        raise ValueError(f"Missing native skill record for {name}.")
-    actual = cli("skill", "get", record["id"], "--with-content")
-    if actual.get("id") != record["id"] or actual.get("name") != name or not same_skill(actual, files):
-        raise ValueError(f"Skill {name} differs; reconcile before changing assignments.")
-    return record["id"]
-
-
-def binding(cli, agent, skill_id):
-    rows = cli("agent", "skills", "list", agent)
-    if not isinstance(rows, list):
-        raise ValueError("Agent skill assignments could not be verified.")
-    record = one(rows, "id", skill_id, "skill binding")
-    return None if record is None else record.get("enabled", True) is True
 
 
 def configure(cli, workspace, *, apply=False):
@@ -69,19 +49,7 @@ def configure(cli, workspace, *, apply=False):
         plan[name] = (files, skill_id, missing)
 
     if apply:
-        with tempfile.TemporaryDirectory(prefix="ralph-decision-skills-") as temp:
-            for name, (files, skill_id, missing) in plan.items():
-                if skill_id is None:
-                    archive = Path(temp) / f"{name}.zip"
-                    with ZipFile(archive, "w", ZIP_DEFLATED) as bundle:
-                        for path, content in files.items():
-                            bundle.writestr(path, content)
-                    result = cli("skill", "import", "--file", str(archive), "--on-conflict", "skip")
-                    skill_id = verify_skill(cli, result.get("skill") or result.get("existing_skill"), name, files)
-                for agent in missing:
-                    cli("agent", "skills", "add", agent, "--skill-ids", skill_id)
-                    if binding(cli, agent, skill_id) is not True:
-                        raise ValueError(f"{name} binding was not confirmed; inspect it before retrying.")
+        apply_skill_plan(cli, plan)
     return {"mode": "applied" if apply else "preview", "roles": roles,
             "writer_present": "Writer" in roles["ralph-decision-memory"],
             "changes": {"imports": sum(skill_id is None for _, skill_id, _ in plan.values()),

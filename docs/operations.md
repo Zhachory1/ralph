@@ -35,6 +35,11 @@ Use [standard setup](../compose/MULTICA.md#standard-setup) after signing in to
 the host CLIs. All integrations are part of setup; lack of OAuth or a valid
 scope file is a setup blocker, not a choice to skip an integration.
 
+The `style_skills` setup result reports how many standard roles have each
+portable skill enabled. Rerun standard setup to add these defaults to an
+existing matching installation. It keeps other assignments and disabled
+bindings unchanged and stops if a same-named native skill differs.
+
 Before activating recurring work, verify the operator identity, provider
 permissions, approved scope and stop controls. Setup prepares four unloaded
 host jobs and does not create Gmail or Chat intake Autopilots. For Gmail and
