@@ -1,7 +1,10 @@
+import hashlib
 import json
 import unittest
 import uuid
+from unittest.mock import patch
 
+from bootstrap import ralph_integrations
 from bootstrap.ralph_integrations import prepare_integrations, verify_google
 
 
@@ -100,6 +103,9 @@ class Native:
                                      "permission_mode": "private", "max_concurrent_tasks": 1,
                                      "has_custom_env": bool(env)}
             return self.agents[identity]
+        if args[:2] == ("agent", "update"):
+            self.agents[args[2]]["instructions"] = arg("--instructions")
+            return self.agents[args[2]]
         if args[:2] == ("autopilot", "create"):
             identity = str(uuid.uuid4())
             self.pilots[identity] = {"id": identity, "workspace_id": WORKSPACE,
@@ -114,6 +120,30 @@ class Native:
 
 
 class IntegrationsTest(unittest.TestCase):
+    def test_scheduled_chat_role_classifies_without_the_optional_skill(self):
+        brief = ralph_integrations.instructions("chat_triage")
+        for outcome in ("No reply", "Routine reply", "Owner decision", "Larger work"):
+            self.assertIn(outcome, brief)
+        self.assertIn("Only routine replies may go to Correspondence", brief)
+
+    def test_upgrades_only_the_previously_shipped_triage_brief(self):
+        provider, native = Provider(), Native()
+        result = prepare_integrations(native, provider, WORKSPACE, RUNTIME, GOOGLE)
+        agent_id = result["roles"]["chat_triage"]
+        prior = "fixture: prior default triage brief"
+        native.agents[agent_id]["instructions"] = prior
+        native.writes.clear()
+        with patch.object(ralph_integrations, "PRIOR_TRIAGE_SHA256", hashlib.sha256(prior.encode()).hexdigest()):
+            self.assertEqual(prepare_integrations(native, provider, WORKSPACE, RUNTIME, GOOGLE), result)
+            self.assertEqual(native.writes, [
+                ("agent", "update", agent_id, "--instructions", ralph_integrations.instructions("chat_triage")),
+            ])
+            native.agents[agent_id]["instructions"] = "custom operator brief"
+            native.writes.clear()
+            with self.assertRaisesRegex(ValueError, "agent differs"):
+                prepare_integrations(native, provider, WORKSPACE, RUNTIME, GOOGLE)
+            self.assertEqual(native.writes, [])
+
     def test_google_result_provides_verified_identity_space(self):
         self.assertEqual(verify_google(Provider(), GOOGLE),
                          {"label_id": "Label_1", "identity_space": "spaces/abc"})

@@ -49,6 +49,9 @@ in your operator configuration.
 The support role step creates only missing private Researcher, Writer, and
 Chat Triage Agent records. It does not replace their customized instructions,
 runtimes, or credentials, or schedule work for them.
+For the scheduled Chat Message Triage Agent, setup upgrades only the exact
+previously shipped brief. If an operator customized it, reconcile the
+four-outcome policy and routine-reply gate manually before rerunning setup.
 
 Before activating recurring work, verify the operator identity, provider
 permissions, approved scope and stop controls. Setup prepares four unloaded
