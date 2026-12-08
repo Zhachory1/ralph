@@ -2,7 +2,7 @@
 
 import argparse
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import fcntl
 import hashlib
 import json
@@ -19,6 +19,9 @@ from urllib.parse import urlsplit
 MARKER = re.compile(r"<!-- ralph-review-admission:(.*?) -->")
 LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}")
 REPO = re.compile(r"[A-Za-z0-9_.-]{1,100}")
+REVIEWED = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]{0,9}@(?:[0-9a-f]{8}|[0-9a-f]{40})")
+SIGNALS = ("review-requested", "assigned")
+DEFAULT_MAX_AGE_DAYS = 7
 
 
 def parse_pr(url):
@@ -73,8 +76,11 @@ def validate_scope(scope):
         owner, name = value.split("/")
         return login(owner) and (name == "*" or (name not in (".", "..") and REPO.fullmatch(name) is not None))
 
-    if not isinstance(scope, dict) or set(scope) != keys:
+    if not isinstance(scope, dict) or not keys <= set(scope) <= keys | {"signal", "max_age_days"}:
         raise ValueError("invalid scope keys")
+    age = scope.get("max_age_days", DEFAULT_MAX_AGE_DAYS)
+    if scope.get("signal", SIGNALS[0]) not in SIGNALS or type(age) is not int or not 0 <= age <= 90:
+        raise ValueError("invalid scope signal or age")
     if (not login(scope["review_target"]) or not login(scope["publisher_login"])
             or type(scope["publisher_id"]) is not int or scope["publisher_id"] <= 0
             or scope["delivery"] not in ("report-only", "post")):
@@ -136,7 +142,12 @@ def candidates(gh, scope):
     repos = scope["repositories"] or [None]
     for author in authors:
         for repo in repos:
-            q = ["is:pr", "is:open", "draft:false", "review-requested:" + scope["review_target"]]
+            q = ["is:pr", "is:open", "draft:false",
+                 ("assignee:" if scope.get("signal") == "assigned" else "review-requested:")
+                 + scope["review_target"]]
+            age = scope.get("max_age_days", DEFAULT_MAX_AGE_DAYS)
+            if age:
+                q.append("updated:>=" + (datetime.now(timezone.utc) - timedelta(days=age)).strftime("%Y-%m-%d"))
             if author:
                 q.append("author:" + author)
             if repo:
@@ -196,7 +207,34 @@ def valid_candidate(scope, repo, author):
                  [v.lower() for v in scope["authors"]]))
 
 
-def fresh(gh, scope, repo, number):
+def load_reviewed(state_dir):
+    path = Path(state_dir) / "reviewed-heads.json"
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return frozenset()
+    with os.fdopen(fd, "r") as source:
+        info = os.fstat(source.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or stat.S_IMODE(info.st_mode) & 0o077):
+            raise ValueError("reviewed-heads file must be an owner-only regular file")
+        entries = json.load(source)
+    if (not isinstance(entries, list)
+            or not all(isinstance(e, str) and REVIEWED.fullmatch(e) for e in entries)):
+        raise ValueError("invalid reviewed-heads file")
+    return frozenset(e.lower() for e in entries)
+
+
+def reviewed_head(gh, repo, number, login, head):
+    pages = gh(f"repos/{repo}/pulls/{number}/reviews", paginate=True)
+    if not isinstance(pages, list) or any(not isinstance(p, list) for p in pages):
+        raise ValueError("invalid pull request reviews")
+    return any(isinstance(r, dict) and r.get("state") != "PENDING" and r.get("commit_id") == head
+               and ((r.get("user") or {}).get("login") or "").lower() == login.lower()
+               for page in pages for r in page)
+
+
+def fresh(gh, scope, repo, number, reviewed=frozenset()):
     pull = gh(f"repos/{repo}/pulls/{number}")
     base = pull["base"]
     stable_repo = base["repo"]
@@ -204,9 +242,10 @@ def fresh(gh, scope, repo, number):
     if (pull["number"] != number or stable_repo["full_name"].lower() != repo.lower()
             or not valid_candidate(scope, stable_repo["full_name"], author)):
         return None
+    assigned = scope.get("signal") == "assigned"
     if (pull["state"] != "open" or pull["draft"] is not False
             or not any(r.get("login", "").lower() == scope["review_target"].lower()
-                       for r in pull["requested_reviewers"])):
+                       for r in pull["assignees" if assigned else "requested_reviewers"])):
         return None
     rid = stable_repo["id"]
     head, base_sha = pull["head"]["sha"], base["sha"]
@@ -215,6 +254,11 @@ def fresh(gh, scope, repo, number):
     if (type(rid) is not int or rid <= 0 or not isinstance(head, str) or not head
             or not isinstance(base_sha, str) or not base_sha or url.lower() != expected_url.lower()):
         raise ValueError("invalid pull request identity")
+    if (any(f"{repo.lower()}#{number}@{head[:k].lower()}" in reviewed for k in (8, 40))
+            or reviewed_head(gh, repo, number, scope["review_target"], head)):
+        return None
+    added, removed, who = (("assigned", "unassigned", "assignee") if assigned else
+                           ("review_requested", "review_request_removed", "requested_reviewer"))
     pages = gh(f"repos/{repo}/issues/{number}/events", paginate=True)
     if not isinstance(pages, list) or not pages or any(not isinstance(p, list) for p in pages):
         raise ValueError("invalid review request events")
@@ -223,10 +267,10 @@ def fresh(gh, scope, repo, number):
         for event in page:
             if not isinstance(event, dict):
                 raise ValueError("invalid review request event")
-            if event.get("event") not in ("review_requested", "review_request_removed"):
+            if event.get("event") not in (added, removed):
                 continue
-            reviewer = event.get("requested_reviewer")
-            team = event.get("requested_team")
+            reviewer = event.get(who)
+            team = None if assigned else event.get("requested_team")
             if reviewer is None and isinstance(team, dict) and team.get("slug"):
                 continue
             if (not isinstance(reviewer, dict) or not isinstance(reviewer.get("login"), str)
@@ -245,7 +289,7 @@ def fresh(gh, scope, repo, number):
                       event["id"], event["event"]))
     latest = max(when for when, _, _ in dated)
     generations = {(event_id, kind) for when, event_id, kind in dated if when == latest}
-    if len(generations) != 1 or next(iter(generations))[1] != "review_requested":
+    if len(generations) != 1 or next(iter(generations))[1] != added:
         raise ValueError("ambiguous review request generation")
     return {"source": f"github:repo:{rid}:pr:{number}", "head": head, "base": base_sha,
             "generation": generations.pop()[0], "url": url, "scope": scope}
@@ -552,6 +596,7 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False, pr=None):
     validate_scope(scope)
     target = parse_pr(pr) if pr is not None else None
     with state_guard(state_dir, require_existing=target is not None) as intent_path:
+        reviewed = load_reviewed(state_dir)
         agent = context(scope, workspace, runtime, gh, cli)
         found = [target] if target else candidates(gh, scope)
         issues = native_issues(cli)
@@ -581,7 +626,7 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False, pr=None):
                     intent_path.unlink()
             elif intent["kind"] == "update" and intent["phase"] == "prepared":
                 resume_prepared(cli, issue, workspace, agent, intent, intent_path, found,
-                                lambda repo, number: fresh(gh, scope, repo, number),
+                                lambda repo, number: fresh(gh, scope, repo, number, reviewed),
                                 managed, intent["data"], COMPLETION_BRIEF, apply)
                 result = {"candidates": len(found), "created": 0, "updated": int(apply),
                           "deferred": 0, "unchanged": 0}
@@ -605,7 +650,7 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False, pr=None):
         summary = {"candidates": len(found), "created": 0, "updated": 0, "deferred": 0,
                    "unchanged": 0}
         for repo, number in found:
-            data = fresh(gh, scope, repo, number)
+            data = fresh(gh, scope, repo, number, reviewed)
             if not data:
                 continue
             issue = canonical(cli, issues, data)
@@ -633,7 +678,7 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False, pr=None):
                     continue
                 if not apply:
                     continue
-                if fresh(gh, scope, repo, number) != data:
+                if fresh(gh, scope, repo, number, reviewed) != data:
                     summary.pop("issue", None)
                     continue
                 latest = cli("issue", "get", issue["id"])
@@ -663,7 +708,7 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False, pr=None):
                 if (not owned(updated, workspace, agent) or updated.get("description") != new_text
                         or updated.get("status") != latest.get("status")
                         or idle_runs(cli, updated, agent) != runs
-                        or fresh(gh, scope, repo, number) != data):
+                        or fresh(gh, scope, repo, number, reviewed) != data):
                     raise ValueError("updated issue requires manual reconciliation")
                 final = cli("issue", "get", issue["id"])
                 if (final.get("id") != issue["id"] or not owned(final, workspace, agent)
@@ -685,7 +730,7 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False, pr=None):
                 if target and issue_receipt(final):
                     summary["issue"] = issue_receipt(final)
             elif apply:
-                if fresh(gh, scope, repo, number) != data:
+                if fresh(gh, scope, repo, number, reviewed) != data:
                     continue
                 issues = native_issues(cli)
                 if canonical(cli, issues, data):
