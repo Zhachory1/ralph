@@ -69,8 +69,10 @@ def checked_config(path):
     google = config["google"]
     google_required = {"email", "chat_user", "gmail_dir", "chat_dir", "chat_spaces"}
     if (not isinstance(google, dict) or not google_required <= google.keys()
-            or google.keys() - google_required - {"chat_replies"}
+            or google.keys() - google_required - {"chat_replies", "identity_space"}
             or type(google.get("chat_replies", False)) is not bool
+            or ("identity_space" in google
+                and (not isinstance(google["identity_space"], str) or not google["identity_space"].strip()))
             or any(not isinstance(google[k], str) or not google[k].strip()
                    for k in ("email", "chat_user", "gmail_dir", "chat_dir"))
             or not isinstance(google["chat_spaces"], list)

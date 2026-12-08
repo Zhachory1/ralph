@@ -30,7 +30,10 @@ Compose; Multica's daemon and OpenCode run on the host. No GitHub App is needed.
    the Chat spaces you want checked for owner mentions; an empty list means
    incoming one-to-one DMs only. Chat needs an existing joined space or
    accepted DM to verify the account's Chat user ID. Setup reads membership
-   metadata, not messages. Set `google.chat_replies` to `true` only if you
+   metadata, not messages. Setup
+   picks the verifying space from your recent spaces, which can change between
+   runs and make a rerun report a difference; set `google.identity_space` to a
+   joined space or accepted DM (for example the one saved in `chat.json`) to pin it. Set `google.chat_replies` to `true` only if you
    authorize replies to eligible messages for this account and space scope.
    Omitted or `false` means triage can flag messages but cannot authorize a reply.
 4. Run the setup command from the source checkout:
