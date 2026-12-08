@@ -39,6 +39,11 @@ The `style_skills` setup result reports how many standard roles have each
 portable skill enabled. Rerun standard setup to add these defaults to an
 existing matching installation. It keeps other assignments and disabled
 bindings unchanged and stops if a same-named native skill differs.
+The `bundled_skill_bindings` result shows enabled public defaults and disabled
+overrides. A fresh matching setup reports 79 enabled. Rerun standard setup
+to apply missing bindings; it never removes other bindings or enables a
+binding the owner disabled. Keep private skills and local role assignments
+in your operator configuration.
 
 Before activating recurring work, verify the operator identity, provider
 permissions, approved scope and stop controls. Setup prepares four unloaded

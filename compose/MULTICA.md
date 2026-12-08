@@ -46,6 +46,9 @@ Compose; Multica's daemon and OpenCode run on the host. No GitHub App is needed.
    It also binds the [portable style skills](../agents/style/) to standard
    roles: Caveman for internal handoffs, Stop Slop for human-facing writing,
    and Ponytail for implementation and review roles. No host plugins needed.
+   It also applies the [public role-to-skill map](../agents/skill-bindings.json).
+   The map uses role keys and bundled skill names, not live workspace IDs.
+   Setup verifies bundled content without changing assignments outside the map.
    Setup prints a `job_status` command that checks all four schedules without
    starting work. See [scan status](../docs/operations.md#check-scheduled-scans).
    Change into the specific local coding project where you want Ralph before
@@ -163,7 +166,8 @@ It uses portable principles and role SOUL text, not archived Paperclip heartbeat
 or checkout instructions. Historical model/effort choices come from the roster.
 It reports conflicts rather than overwriting an existing human configuration.
 
-Skills enter the library without automatic role assignment. No issues, paid
+The standalone importer only populates the library. Use standard setup to
+apply the role defaults. No issues, paid
 agent runs, or recurring Autopilots are created. PR discovery's intended cadence
 remains 15 minutes; provider credentials, repository scope, and spend bounds
 must exist before enabling that work.

@@ -2,10 +2,13 @@
 
 import json
 from contextlib import redirect_stdout
+import hashlib
 from io import StringIO
 import subprocess
 from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 from zipfile import ZipFile
 
 from bootstrap import multica_import
@@ -105,6 +108,24 @@ class ImportTest(unittest.TestCase):
         first = len(cli.writes)
         multica_import.import_workspace(cli, "ws", "rt")
         self.assertEqual(len(cli.writes), first)
+
+    def test_public_archive_excludes_uninventoried_files_and_rejects_drift(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            skill = root / "skills/write/example/SKILL.md"
+            skill.parent.mkdir(parents=True)
+            content = b"---\nname: example\n---\nPublic skill.\n"
+            skill.write_bytes(content)
+            (skill.parent / "local-note.md").write_text("not inventoried")
+            (root / "agents").mkdir()
+            (root / "agents/assets.json").write_text(json.dumps({"files": [
+                {"path": "skills/write/example/SKILL.md", "sha256": hashlib.sha256(content).hexdigest()},
+            ]}))
+            with patch.object(multica_import, "ROOT", root):
+                self.assertEqual(multica_import.bundled_skills(), {"example": {"SKILL.md": content.decode()}})
+                skill.write_text("modified")
+                with self.assertRaisesRegex(ValueError, "differs from inventory"):
+                    multica_import.bundled_skills()
 
     def test_rejects_wrong_runtime_before_writes(self):
         cli = FakeCLI()

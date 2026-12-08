@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 from bootstrap import ralph_setup
 from evals.test_hindsight_handoffs import NativeWorkspace
+from evals.test_skill_bindings import populate_bundled
 from evals.test_style_skills import CORE
 
 
@@ -76,6 +77,7 @@ class SetupTest(unittest.TestCase):
         self.server_url = "http://localhost:8081"
         self.calls = []
         self.styles = NativeWorkspace()
+        populate_bundled(self.styles)
 
     def cli(self, *args):
         self.calls.append(args)
@@ -125,6 +127,7 @@ class SetupTest(unittest.TestCase):
         self.assertEqual(jobs_cli.stat().st_mode & 0o777, 0o700)
         self.assertIn("status", result["job_status"])
         self.assertEqual(result["style_skills"], {"caveman": 16, "stop-slop": 16, "ponytail": 8})
+        self.assertEqual(result["bundled_skill_bindings"], {"enabled": 79, "disabled": 0})
         self.assertEqual((self.home / "scan-status").stat().st_mode & 0o777, 0o700)
         self.assertEqual(list((self.home / "scan-status").iterdir()), [])
         for name in ("pr-review", "pr-maintenance"):
@@ -227,6 +230,7 @@ class SetupTest(unittest.TestCase):
         self.assertFalse(native.writes)
         self.assertFalse(self.styles.writes)
         self.assertEqual(prepared["style_skills"], {"caveman": 16, "stop-slop": 16, "ponytail": 8})
+        self.assertEqual(prepared["bundled_skill_bindings"], {"enabled": 79, "disabled": 0})
         self.assertFalse(any("messages" in call or "history" in call for call in provider.calls))
 
     def test_ambiguous_runtime_stops_before_import(self):

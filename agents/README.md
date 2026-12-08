@@ -39,6 +39,10 @@ in `memory/` are native Multica assets, separate from the historical inventory.
 The three self-contained [style skills](style/) in `style/` are Ralph's portable
 versions. Standard setup binds them by purpose without loading a host plugin
 or fetching the upstream projects listed in the historical archive.
+[`skill-bindings.json`](skill-bindings.json) records the portable subset of
+existing local assignments: 79 bindings across 23 bundled skills. Standard
+setup checks these against the public archive. It does not export local-only
+roles, private skills, or deployment settings.
 Use [PRINCIPLES.md](PRINCIPLES.md) for the active portable guidance; the original
 shared files remain historical sources, not runtime or storage procedures.
 
