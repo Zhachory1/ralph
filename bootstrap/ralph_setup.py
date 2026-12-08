@@ -30,6 +30,7 @@ from bootstrap.pr_review_poll import load_scope, state_guard
 from bootstrap.pr_review_schedule import prepare
 from bootstrap.ralph_integrations import prepare_integrations
 from bootstrap.ralph_jobs import scheduled_command
+from bootstrap import style_skills
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -350,7 +351,7 @@ def setup(config_path, home=DEFAULT_HOME, start_stack=False):
     runtime = identifier(runtimes[0].get("id"))
     try:
         with redirect_stdout(io.StringIO()):
-            import_workspace(cli, workspace, runtime)
+            core_roles = import_workspace(cli, workspace, runtime)
     except (ValueError, KeyError, OSError):
         raise Blocker("Workspace import failed or differs; reconcile native records before retrying.") from None
     project = one(cli("project", "list"), "title", "Ralph", "project")
@@ -370,6 +371,10 @@ def setup(config_path, home=DEFAULT_HOME, start_stack=False):
     except (ValueError, KeyError, OSError, TypeError, ImportError):
         raise Blocker("Google integration unavailable or differs; verify both profiles, scopes, "
                       "spaces, Gmail label and existing native records.") from None
+    try:
+        style_counts = style_skills.install(cli, core_roles, integrated["roles"])
+    except (ValueError, OSError, KeyError, TypeError):
+        raise Blocker("Style skills could not be installed; reconcile their native records and bindings.") from None
     private_directory(home)
     try:
         for flow, key in (("review", "review_config"), ("maintenance", "maintenance_config")):
@@ -391,6 +396,7 @@ def setup(config_path, home=DEFAULT_HOME, start_stack=False):
     return {"mcp_registration": "opencode mcp add ralph -- " + shlex.quote(str(path)),
             "mcp_registration_scope": "Run from the chosen project to register there.",
             "job_status": shlex.quote(str(runner)) + " status",
+            "style_skills": style_counts,
             "status": "prepared",
             "components": {
                 "mcp": "launcher installed; client registration required; writes off by default",

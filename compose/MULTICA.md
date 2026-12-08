@@ -43,6 +43,9 @@ Compose; Multica's daemon and OpenCode run on the host. No GitHub App is needed.
    workspace and its online OpenCode runtime, imports native project assets,
    prepares both PR schedules and their shared lock, prepares code-only Gmail
    and Chat jobs plus their native workers, and installs a private MCP launcher.
+   It also binds the [portable style skills](../agents/style/) to standard
+   roles: Caveman for internal handoffs, Stop Slop for human-facing writing,
+   and Ponytail for implementation and review roles. No host plugins needed.
    Setup prints a `job_status` command that checks all four schedules without
    starting work. See [scan status](../docs/operations.md#check-scheduled-scans).
    Change into the specific local coding project where you want Ralph before
@@ -154,8 +157,8 @@ python3 -m bootstrap.multica_import --cli "$MULTICA" --profile ralph \
   --workspace <workspace-id> --runtime <opencode-runtime-id>
 ```
 
-The importer creates/reuses 12 role agents, a project named **Ralph**, the
-five-stage feature workflow, and 50 workspace skills with their support files.
+The standalone importer creates/reuses 12 role agents, a project named **Ralph**,
+the five-stage feature workflow, and 50 workspace skills with their support files.
 It uses portable principles and role SOUL text, not archived Paperclip heartbeat
 or checkout instructions. Historical model/effort choices come from the roster.
 It reports conflicts rather than overwriting an existing human configuration.

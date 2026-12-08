@@ -36,6 +36,9 @@ The briefs in `stages/` are the target workflow's stage guidance, separate
 from these historical role references.
 The optional [memory handoff skills](../compose/HINDSIGHT.md#enable-decision-handoffs)
 in `memory/` are native Multica assets, separate from the historical inventory.
+The three self-contained [style skills](style/) in `style/` are Ralph's portable
+versions. Standard setup binds them by purpose without loading a host plugin
+or fetching the upstream projects listed in the historical archive.
 Use [PRINCIPLES.md](PRINCIPLES.md) for the active portable guidance; the original
 shared files remain historical sources, not runtime or storage procedures.
 
