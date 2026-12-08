@@ -1,0 +1,50 @@
+services:
+  memory:
+    image: ghcr.io/vectorize-io/hindsight-api:1.3.1@sha256:d304a0c10618a4a8a2da4e2da2360faef5fc306a11ed640c2f02651363a2b47b
+    environment:
+      HINDSIGHT_API_TENANT_EXTENSION: "hindsight_api.extensions.builtin.tenant:ApiKeyTenantExtension"
+      HINDSIGHT_API_TENANT_API_KEY: ${RALPH_MEMORY_TOKEN:?Prepare Ralph Hindsight first}
+      HINDSIGHT_API_TENANT_MCP_AUTH_DISABLED: "false"
+      HINDSIGHT_API_MCP_ENABLED_TOOLS: recall,retain,sync_retain
+      HINDSIGHT_API_MCP_STATELESS: "true"
+      HINDSIGHT_API_ENABLE_OBSERVATIONS: "false"
+      HINDSIGHT_API_LLM_PROVIDER: none
+      HINDSIGHT_API_RETAIN_EXTRACTION_MODE: chunks
+      HINDSIGHT_API_EMBEDDINGS_PROVIDER: ${RALPH_MEMORY_EMBEDDINGS:?Prepare Ralph Hindsight first}
+      HINDSIGHT_API_EMBEDDINGS_LOCAL_MODEL: BAAI/bge-small-en-v1.5
+      HINDSIGHT_API_EMBEDDINGS_OPENAI_MODEL: text-embedding-3-small
+      HINDSIGHT_API_EMBEDDINGS_OPENAI_API_KEY: ${RALPH_MEMORY_OPENAI_KEY:-}
+    volumes:
+      - memory-data:/home/hindsight/.pg0
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8888/health', timeout=3).close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 36
+      start_period: 30s
+    restart: unless-stopped
+    stop_grace_period: 75s
+
+  gateway:
+    image: ghcr.io/vectorize-io/hindsight-api:1.3.1@sha256:d304a0c10618a4a8a2da4e2da2360faef5fc306a11ed640c2f02651363a2b47b
+    command: ["python", "-I", "-B", "/app/ralph-memory-gateway.py"]
+    depends_on:
+      memory:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${RALPH_MEMORY_PORT:?Prepare Ralph Hindsight first}:8888"
+    environment:
+      RALPH_MEMORY_TOKEN: ${RALPH_MEMORY_TOKEN:?Prepare Ralph Hindsight first}
+      RALPH_MEMORY_READER: ${RALPH_MEMORY_READER:?Prepare Ralph Hindsight first}
+      RALPH_MEMORY_WRITER: ${RALPH_MEMORY_WRITER:?Prepare Ralph Hindsight first}
+    volumes:
+      - ./hindsight-gateway.py:/app/ralph-memory-gateway.py:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8888/health', timeout=3).close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+volumes:
+  memory-data:

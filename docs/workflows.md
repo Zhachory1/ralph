@@ -113,6 +113,29 @@ native draft job per source; the owner sends the resulting threaded draft.
 Do not infer when a label was applied from the original message date or claim
 same-day timing from a history cursor alone.
 
+## Decision handoffs and memory
+
+Agents in a [memory-enabled Ralph system](../compose/HINDSIGHT.md) can recall
+shared decisions and verified fixes. The optional decision handoff skills
+separate reporting a candidate from retaining a fact:
+
+1. Correspondence flags Gmail decisions, Chat triage flags Chat decisions,
+   and PR Maintenance flags decisions from assigned PR evidence. Each marks
+   its existing issue. Include a short claim, its status, authority if known,
+   impact, and the exact source revision or comment. Correspondence does not
+   file a second candidate when drafting a Chat reply. Do not copy raw
+   messages or turn routine repairs into handoffs.
+2. The CTO verifies decisions that affect other tasks or a shared plan. Check
+   that the sender had authority, that the source is current, and that the
+   proposed note is shareable. A report does not start or confirm CTO work.
+   Use an already authorized run or let the owner route it.
+3. The CTO, DevOps Engineer, and Writer can use an isolated writer runtime
+   to retain source-linked facts within their approved areas. If the sender
+   cannot be verified, the note is not shareable, or write access is absent,
+   leave the candidate on the issue. Shared memory does not approve a merge,
+   authorize an outbound message, or replace the source artifact.
+
 The [report](paperclip-to-multica-migration.md) defines the full acceptance cases.
+
 Original [feature prompt sources](../agents/reference/feature-delivery/) and
 [Hermes workflows](history/hermes-workflows.md) remain reference material only.

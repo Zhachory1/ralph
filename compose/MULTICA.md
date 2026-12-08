@@ -60,6 +60,9 @@ before enabling anything. Fresh-install preparation and live replies are
 different checks. Other platforms need scheduling support before they can run
 the complete preset.
 
+[Hindsight memory](HINDSIGHT.md) is a separate opt-in setup. It does not
+change the default Multica services or connect agents automatically.
+
 For first-time Google sign-in, keep the Desktop OAuth client files in their
 private credential locations. With `gws` v0.22.5, select each configured
 directory and request only the scopes for that channel:
