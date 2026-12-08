@@ -34,6 +34,8 @@ qualification. This archive is not an export of the complete live setup.
 
 The briefs in `stages/` are the target workflow's stage guidance, separate
 from these historical role references.
+The optional [memory handoff skills](../compose/HINDSIGHT.md#enable-decision-handoffs)
+in `memory/` are native Multica assets, separate from the historical inventory.
 Use [PRINCIPLES.md](PRINCIPLES.md) for the active portable guidance; the original
 shared files remain historical sources, not runtime or storage procedures.
 

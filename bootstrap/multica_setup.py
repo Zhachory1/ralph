@@ -16,24 +16,36 @@ def _private_environment(file):
         info = file.lstat()
     except FileNotFoundError:
         return False
-    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-            or stat.S_IMODE(info.st_mode) & 0o077):
-        raise ValueError("Stack environment must be an owner-only regular file.")
+    require_private_file(info)
     return True
 
 
-def initialize(home, web_port=3001, api_port=8081):
+def require_private_file(info):
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) & 0o077):
+        raise ValueError("Ralph private settings must be an owner-only regular file.")
+
+
+def private_home(home, *, create=False):
     home = Path(home).expanduser()
     if home.is_symlink():
         raise ValueError("Stack home must not be a symlink.")
     resolved = home.resolve()
     if any(os.path.lexists(path / ".git") for path in (resolved, *resolved.parents)):
         raise ValueError("Stack home must be outside Git.")
-    home.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if create:
+        home.mkdir(parents=True, exist_ok=True, mode=0o700)
+    elif not home.is_dir():
+        raise ValueError("Ralph setup home does not exist.")
     info = home.lstat()
     if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
             or stat.S_IMODE(info.st_mode) != 0o700):
         raise ValueError("Stack home must have owner-only mode 0700.")
+    return home
+
+
+def initialize(home, web_port=3001, api_port=8081):
+    home = private_home(home, create=True)
     file = home / "stack.env"
     if _private_environment(file):
         return file

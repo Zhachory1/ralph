@@ -52,6 +52,13 @@ The standard installer keeps one owner-only scan summary per launchd job.
 The local `ralph status` command reads those summaries and the scheduler;
 it needs no provider credentials or additional service.
 
+[Optional Hindsight](../compose/HINDSIGHT.md) runs in a separate Docker
+project for each Ralph setup home. A loopback MCP gateway separates reader
+and writer keys. The native API and data volume stay inside that project;
+Hindsight does not share Multica storage or start with Multica.
+Optional decision handoffs attach two skills to existing native agents.
+They add no task dispatcher, paid trigger, or credential provisioning.
+
 - Startup and login: [Multica setup](../compose/MULTICA.md).
 - Native handoffs: [workflows](workflows.md).
 - Limits, rollback, and runtime checks: [operations](operations.md).

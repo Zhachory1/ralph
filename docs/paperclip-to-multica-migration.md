@@ -231,6 +231,8 @@ Pausing an Autopilot stops its future triggers, but does not by itself prove tha
 
 The original comparison proposes Multica context snapshots/skills for procedures and Hindsight plus PARA for history.
 That separation is useful, but it is not a reason to deploy another memory service during the first pilot.
+The separate [Hindsight setup](../compose/HINDSIGHT.md) now supports owner opt-in
+for one Ralph system at a time. It does not change the default pilot or import history.
 
 | Layer | Initial approach | Limitation and upgrade trigger |
 | --- | --- | --- |

@@ -4,6 +4,19 @@ Use the [setup guide](../compose/MULTICA.md) for the pinned local stack, native
 owner login, and workspace import. Startup uses normal Compose/HTTP health checks.
 The user waived the separate runtime-qualification and 48-hour observation program.
 
+## Optional shared memory
+
+Use the [Hindsight guide](../compose/HINDSIGHT.md) to prepare, check, or stop
+memory for a specific Ralph system. Confirm the endpoint and approved data and
+spend scope before connecting an agent. Stopping Hindsight preserves memory
+and does not affect intake jobs or Multica.
+
+Decision handoffs use native Multica skill bindings, not a scheduler. Use
+the [handoff setup](../compose/HINDSIGHT.md#enable-decision-handoffs) to
+preview them. To stop the guidance, detach the two bindings without
+deleting issue evidence or saved memories. Check authorization before any
+CTO mention that would start another run.
+
 ## Retired Paperclip installation
 
 The user requested shutdown: the server and database are stopped, and the

@@ -15,6 +15,7 @@ The user requested Paperclip shutdown; its stored data and source branches remai
 - [Expanded comparison and migration report](docs/paperclip-to-multica-migration.md):
   decision, evidence, preserved requirements, staged rollout, and acceptance.
 - [Multica setup](compose/MULTICA.md): startup, native owner login, and agent/workflow import.
+- [Optional Hindsight memory](compose/HINDSIGHT.md): one private memory store per Ralph system.
 - [Agent assets](agents/README.md): retained role prompts, skills, supporting docs,
   model choices, and source inventory.
 - [Project workflow](docs/workflows.md): same-issue handoffs and rework.
