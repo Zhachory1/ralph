@@ -30,7 +30,7 @@ from bootstrap.pr_review_poll import load_scope, state_guard
 from bootstrap.pr_review_schedule import prepare
 from bootstrap.ralph_integrations import prepare_integrations
 from bootstrap.ralph_jobs import scheduled_command
-from bootstrap import skill_bindings, style_skills
+from bootstrap import skill_bindings, style_skills, support_roles
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -371,6 +371,13 @@ def setup(config_path, home=DEFAULT_HOME, start_stack=False):
     except (ValueError, KeyError, OSError, TypeError, ImportError):
         raise Blocker("Google integration unavailable or differs; verify both profiles, scopes, "
                       "spaces, Gmail label and existing native records.") from None
+    try:
+        support = support_roles.prepare(cli, workspace, runtime)
+        if core_roles.keys() & support.keys():
+            raise ValueError("Support roles conflict with the core roster.")
+        core_roles = {**core_roles, **support}
+    except (ValueError, OSError, KeyError, TypeError):
+        raise Blocker("Support roles could not be prepared; reconcile their native records.") from None
     try:
         style_counts = style_skills.install(cli, core_roles, integrated["roles"])
     except (ValueError, OSError, KeyError, TypeError):

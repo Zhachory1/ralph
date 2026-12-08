@@ -15,6 +15,7 @@ from bootstrap import ralph_setup
 from evals.test_hindsight_handoffs import NativeWorkspace
 from evals.test_skill_bindings import populate_bundled
 from evals.test_style_skills import CORE
+from evals.test_support_roles import NativeRoles
 
 
 MODULES = ("chat_intake.py", "correspondence_intake.py", "gmail_intake.py", "pr_review_poll.py")
@@ -78,11 +79,18 @@ class SetupTest(unittest.TestCase):
         self.calls = []
         self.styles = NativeWorkspace()
         populate_bundled(self.styles)
+        self.supports = NativeRoles()
 
     def cli(self, *args):
         self.calls.append(args)
         if args[0] == "skill" or args[:2] == ("agent", "skills"):
             return self.styles(*args)
+        if (args[:2] == ("agent", "create") and args[3] in
+                ("Researcher", "Writer", "Chat Triage Agent")):
+            self.supports.workspace = self.workspace
+            return self.supports(*args)
+        if args[:2] == ("agent", "get") and any(a["id"] == args[2] for a in self.supports.agents):
+            return self.supports(*args)
         return {
             ("workspace", "list"): [{"id": self.workspace, "slug": "ralph"}],
             ("user", "profile", "get"): {"id": self.owner},
@@ -93,7 +101,7 @@ class SetupTest(unittest.TestCase):
             ("runtime", "list"): self.runtimes,
             ("project", "list"): [{"id": self.project, "title": "Ralph"}],
             ("agent", "list", "--include-archived"):
-                [{"id": self.cto, "name": "Chief Technology Officer"}],
+                [{"id": self.cto, "name": "Chief Technology Officer"}, *self.supports.agents],
         }[args]
 
     def run_setup(self, start_stack=False):
@@ -126,8 +134,12 @@ class SetupTest(unittest.TestCase):
         jobs_cli = self.home / "bin/ralph"
         self.assertEqual(jobs_cli.stat().st_mode & 0o777, 0o700)
         self.assertIn("status", result["job_status"])
-        self.assertEqual(result["style_skills"], {"caveman": 16, "stop-slop": 16, "ponytail": 8})
-        self.assertEqual(result["bundled_skill_bindings"], {"enabled": 79, "disabled": 0})
+        self.assertEqual(result["style_skills"], {"caveman": 19, "stop-slop": 19, "ponytail": 8})
+        self.assertEqual(result["bundled_skill_bindings"],
+                         {"enabled": 124, "disabled": 0, "portable_overrides": []})
+        self.assertEqual(len(self.styles.skills), 73)
+        self.assertEqual([agent["name"] for agent in self.supports.agents],
+                         ["Researcher", "Writer", "Chat Triage Agent"])
         self.assertEqual((self.home / "scan-status").stat().st_mode & 0o777, 0o700)
         self.assertEqual(list((self.home / "scan-status").iterdir()), [])
         for name in ("pr-review", "pr-maintenance"):
@@ -223,14 +235,17 @@ class SetupTest(unittest.TestCase):
             prepared = ralph_setup.setup(self.config_path, self.home)
             native.writes.clear()
             self.styles.writes.clear()
+            self.supports.writes.clear()
             self.assertEqual(ralph_setup.setup(self.config_path, self.home), prepared)
 
         self.assertEqual(set(prepared["components"]), {"mcp", "pr_review", "pr_maintenance", "gmail", "chat"})
         self.assertEqual(len(native.agents), 4)
         self.assertFalse(native.writes)
         self.assertFalse(self.styles.writes)
-        self.assertEqual(prepared["style_skills"], {"caveman": 16, "stop-slop": 16, "ponytail": 8})
-        self.assertEqual(prepared["bundled_skill_bindings"], {"enabled": 79, "disabled": 0})
+        self.assertFalse(self.supports.writes)
+        self.assertEqual(prepared["style_skills"], {"caveman": 19, "stop-slop": 19, "ponytail": 8})
+        self.assertEqual(prepared["bundled_skill_bindings"],
+                         {"enabled": 124, "disabled": 0, "portable_overrides": []})
         self.assertFalse(any("messages" in call or "history" in call for call in provider.calls))
 
     def test_ambiguous_runtime_stops_before_import(self):

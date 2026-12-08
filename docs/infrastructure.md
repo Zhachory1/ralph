@@ -34,11 +34,14 @@ does not need OpenCode plugins or a separate skill download.
 Standard setup also binds reviewed archive skills using
 [`agents/skill-bindings.json`](../agents/skill-bindings.json). The library
 import uses the public asset inventory and ignores untracked local files.
+The same map registers 20 portable skill briefs. Researcher, Writer, and
+manual Chat Triage are private support roles without recurring triggers.
 
 The code-only Gmail and Chat scans run on the host using `gws` with independent
 private cursor and receipt state. They add no containers and do not start
 recurring jobs by themselves. Only eligible new sources create native draft
 or message-triage work.
+Gmail intake goes to Correspondence, not a model-based Gmail Intake Agent.
 
 The [local MCP bridge](../compose/MULTICA.md#connect-local-agents-to-ralph-over-mcp)
 is a stdio process started by the client. It uses the existing Multica CLI and

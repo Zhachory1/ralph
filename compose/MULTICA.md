@@ -43,12 +43,19 @@ Compose; Multica's daemon and OpenCode run on the host. No GitHub App is needed.
    workspace and its online OpenCode runtime, imports native project assets,
    prepares both PR schedules and their shared lock, prepares code-only Gmail
    and Chat jobs plus their native workers, and installs a private MCP launcher.
-   It also binds the [portable style skills](../agents/style/) to standard
+   It also creates missing Researcher, Writer, and manual Chat Triage Agent
+   roles while keeping existing private roles unchanged. Gmail Intake Agent
+   is not needed: the code-only scanner routes Gmail to Correspondence.
+   A fresh standard workspace has 19 agents and 73 library skills. Optional
+   Hindsight handoff skills are installed separately.
+   Setup binds the [portable style skills](../agents/style/) to standard
    roles: Caveman for internal handoffs, Stop Slop for human-facing writing,
    and Ponytail for implementation and review roles. No host plugins needed.
    It also applies the [public role-to-skill map](../agents/skill-bindings.json).
    The map uses role keys and bundled skill names, not live workspace IDs.
-   Setup verifies bundled content without changing assignments outside the map.
+   Setup verifies bundled content and adds 20 self-contained
+   [portable skills](../agents/portable/) without changing assignments outside
+   the map or replacing a same-named local portable skill.
    Setup prints a `job_status` command that checks all four schedules without
    starting work. See [scan status](../docs/operations.md#check-scheduled-scans).
    Change into the specific local coding project where you want Ralph before

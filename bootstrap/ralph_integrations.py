@@ -1,5 +1,6 @@
 """Prepare dedicated integration roles without starting intake."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,8 @@ ROLES = {
     "chat_triage": ("Chat Message Triage Agent", "openai/gpt-5.4-mini", "agents/stages/chat-message-triage.md"),
 }
 LEGACY_AUTOPILOTS = {"Ralph Chat intake", "Ralph Gmail intake"}
+# Exact scheduled-triage instructions shipped before the four-way classifier.
+PRIOR_TRIAGE_SHA256 = "cf1e31917727feb54480ab6035a3d18747329a94cf562cb899e8f65012e5cba7"
 CHAT_POLICY = """
 
 For Chat, use RALPH_CHAT_CONFIG_DIR and verify gws auth status matches
@@ -150,17 +153,22 @@ def instructions(role):
         value += "\n\n" + (ROOT / "agents/stages/gmail-draft.md").read_text()
     if role == "chat_triage":
         value += ("\n\nResolve the unique, unarchived Correspondence Agent in the same native "
-                  "workspace. For new authorized response work, use native issue create with "
+                  "workspace. For an authorized routine reply only, use native issue create with "
                   "--status todo and --assignee-id for that agent; verify the issue and its "
                   "assignment run. Do not rerun the triage issue or duplicate uncertain work.\n")
     return value + CHAT_POLICY if role in ("correspondence", "chat_triage") else value
 
 
-def check_agent(cli, agent, role, workspace, runtime, env):
+def check_agent(cli, agent, role, workspace, runtime, env, *, allow_prior=False):
     name, model, _ = ROLES[role]
     expected = {"name": name, "workspace_id": workspace, "runtime_id": runtime,
                 "model": model, "thinking_level": "", "instructions": instructions(role),
                 "permission_mode": "private", "max_concurrent_tasks": 1}
+    saved = agent.get("instructions")
+    prior = (allow_prior and role == "chat_triage" and isinstance(saved, str)
+             and hashlib.sha256(saved.encode()).hexdigest() == PRIOR_TRIAGE_SHA256)
+    if prior:
+        expected["instructions"] = saved
     if (agent.get("archived_at") or any(agent.get(k) != v for k, v in expected.items())
             or agent.get("has_custom_env") is not bool(env)):
         raise ValueError("existing agent differs; resolve manually")
@@ -169,6 +177,7 @@ def check_agent(cli, agent, role, workspace, runtime, env):
         response = cli("agent", "env", "get", agent["id"], "--show-values")
         if not isinstance(response, dict) or response.get("custom_env") != env:
             raise ValueError("existing agent environment differs; resolve manually")
+    return prior
 
 
 def prepare_integrations(cli, gws, workspace, runtime, google):
@@ -207,14 +216,28 @@ def prepare_integrations(cli, gws, workspace, runtime, google):
                 and pilot["status"] == "active"):
             raise ValueError("active legacy correspondence autopilot; pause and reconcile manually")
     existing = {role: one(agents, "name", data[0], "agent") for role, data in ROLES.items()}
+    upgrade_triage = None
     for role, record in existing.items():
         if record:
             identity = checked_uuid(record.get("id"))
             actual = cli("agent", "get", identity)
             if actual.get("id") != identity:
                 raise ValueError("agent identity mismatch")
-            check_agent(cli, actual, role, workspace, runtime,
-                         expected_env(role, google, verified["label_id"]))
+            if check_agent(cli, actual, role, workspace, runtime,
+                           expected_env(role, google, verified["label_id"]), allow_prior=True):
+                upgrade_triage = identity
+    if upgrade_triage:
+        role = "chat_triage"
+        env = expected_env(role, google, verified["label_id"])
+        actual = cli("agent", "get", upgrade_triage)
+        if actual.get("id") != upgrade_triage:
+            raise ValueError("agent identity mismatch")
+        if check_agent(cli, actual, role, workspace, runtime, env, allow_prior=True):
+            cli("agent", "update", upgrade_triage, "--instructions", instructions(role))
+            actual = cli("agent", "get", upgrade_triage)
+            if actual.get("id") != upgrade_triage:
+                raise ValueError("agent identity mismatch")
+            check_agent(cli, actual, role, workspace, runtime, env)
     role_ids = {}
     for role, (name, model, _) in ROLES.items():
         env = expected_env(role, google, verified["label_id"])
