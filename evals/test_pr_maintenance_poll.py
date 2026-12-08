@@ -350,6 +350,32 @@ class MaintenanceTest(unittest.TestCase):
         self.scan()
         self.assertEqual(len(self.native.writes), 1)
 
+    def test_mergeable_flipping_between_snapshot_reads_is_unknown_not_a_changed_pull(self):
+        class Flapping(GitHub):
+            reads, head = 0, None
+
+            def __call__(self, endpoint, **kwargs):
+                out = super().__call__(endpoint, **kwargs)
+                if endpoint == "repos/owner/repo/pulls/7":
+                    self.reads += 1
+                    out["mergeable"] = (True, None)[self.reads % 2 == 0]
+                    if self.head and self.reads % 2 == 0:
+                        out["head"]["sha"] = self.head
+                return out
+
+        for first in (True, None):
+            with self.subTest(first=first):
+                gh = Flapping()
+                gh.reads = 0 if first else 1
+                snap = poll.snapshot(gh, deepcopy(CONFIG), "owner/repo", 7)
+                self.assertIsNone(snap["mergeable"])
+                self.assertTrue(snap["signals"]["mergeability_unknown"])
+                self.assertEqual(snap["signals"]["conflict"], [])
+        gh = Flapping()
+        gh.head = "moved"
+        with self.assertRaisesRegex(ValueError, "pull changed during snapshot"):
+            poll.snapshot(gh, deepcopy(CONFIG), "owner/repo", 7)
+
     def test_latest_check_is_by_completion_not_id(self):
         older = self.check(99, "failure")
         newer = self.check(1, "success")

@@ -340,8 +340,14 @@ def snapshot(gh, scope, repo, number):
         return None
     failed, pending = check_evidence(gh, repo, data["head"])
     feedback = feedback_evidence(gh, scope, repo, number)
-    if fresh(gh, scope, repo, number) != data:
-        raise ValueError("pull changed during snapshot")
+    again = fresh(gh, scope, repo, number)
+    if again != data:
+        # GitHub computes mergeability lazily, so consecutive reads can flip between null and a
+        # value. That alone is not a change to the pull; treat it as unknown, never as a conflict.
+        if (again is None or None not in (data["mergeable"], again["mergeable"])
+                or {**data, "mergeable": None} != {**again, "mergeable": None}):
+            raise ValueError("pull changed during snapshot")
+        data["mergeable"] = None
     conflict = [digest("conflict", [data["head"], data["base"]])] if data["mergeable"] is False else []
     data.update({"signals": {"ci": failed, "feedback": [ref["token"] for ref in feedback],
                              "conflict": conflict, "pending": pending,
