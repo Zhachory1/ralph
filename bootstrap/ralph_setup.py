@@ -28,7 +28,7 @@ from bootstrap.gmail_intake import validate_config as validate_gmail
 from bootstrap.pr_maintenance_poll import load_config
 from bootstrap.pr_review_poll import load_scope, state_guard
 from bootstrap.pr_review_schedule import prepare
-from bootstrap.ralph_integrations import prepare_integrations
+from bootstrap.ralph_integrations import TriageBriefUpdate, prepare_integrations
 from bootstrap.ralph_jobs import scheduled_command
 from bootstrap import skill_bindings, style_skills, support_roles
 
@@ -368,6 +368,8 @@ def setup(config_path, home=DEFAULT_HOME, start_stack=False):
             integrated = prepare_integrations(cli, partial(google_cli, binary=gws, environment=environment),
                                               workspace, runtime, config["google"])
         prepare_correspondence(home, config, workspace, owner, integrated, environment, runner)
+    except TriageBriefUpdate as error:
+        raise Blocker(str(error)) from None
     except (ValueError, KeyError, OSError, TypeError, ImportError):
         raise Blocker("Google integration unavailable or differs; verify both profiles, scopes, "
                       "spaces, Gmail label and existing native records.") from None
