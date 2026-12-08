@@ -7,9 +7,10 @@ from bootstrap import skill_bindings
 from bootstrap.multica_import import ROOT, bundled_skills
 from evals.test_hindsight_handoffs import NativeWorkspace
 from evals.test_style_skills import CORE, INTEGRATIONS
+from evals.test_support_roles import SUPPORT_IDS
 
 
-ROLE_IDS = {**CORE, **INTEGRATIONS}
+ROLE_IDS = {**CORE, **INTEGRATIONS, **SUPPORT_IDS}
 ASSIGNMENTS = json.loads((ROOT / "agents/skill-bindings.json").read_text())
 BUNDLED = bundled_skills()
 
@@ -29,30 +30,42 @@ class SkillBindingsTest(unittest.TestCase):
     def test_scheduled_pr_review_keeps_the_admitted_head_boundary(self):
         self.assertTrue({"better-interface", "interface-review"}.isdisjoint(ASSIGNMENTS["pr_review"]))
 
-    def test_applies_public_role_map_without_import_or_extra_roles(self):
+    def test_applies_public_role_map_and_imports_portable_skills(self):
         self.assertEqual(skill_bindings.install(self.native, ROLE_IDS),
-                         {"enabled": 79, "disabled": 0})
+                         {"enabled": 124, "disabled": 0, "portable_overrides": []})
         self.assertEqual(set(ROLE_IDS), set(ASSIGNMENTS))
+        skill_ids = {skill["name"]: skill["id"] for skill in self.native.skills}
+        self.assertEqual(len(skill_ids) - len(BUNDLED), 20)
         for role, skill_names in ASSIGNMENTS.items():
             self.assertCountEqual(
                 [item["id"] for item in self.native.bindings.get(ROLE_IDS[role], [])],
-                [f"bundle-{name}" for name in skill_names],
+                [skill_ids[name] for name in skill_names],
             )
         self.assertIn("test-maker", ASSIGNMENTS["software-engineer"])
         self.assertIn("better-accessibility", ASSIGNMENTS["pr_review"])
-        self.assertEqual(ASSIGNMENTS["chat_triage"], [])
-        self.assertTrue(all(args[:3] == ("agent", "skills", "add") for args in self.native.writes))
+        self.assertEqual(ASSIGNMENTS["chat_triage"], ["gws-chat"])
+        self.assertTrue(all(args[:3] == ("agent", "skills", "add") or args[:2] == ("skill", "import")
+                            for args in self.native.writes))
+
+    def test_keeps_local_portable_overrides_without_adding_new_bindings(self):
+        self.native.skills.append({"id": "local-chat", "name": "gws-chat",
+                                   "content": "Owner-customized Chat brief", "files": []})
+        self.native.bindings[ROLE_IDS["correspondence"]] = [{"id": "local-chat", "enabled": True}]
+        result = skill_bindings.install(self.native, ROLE_IDS)
+        self.assertEqual(result["portable_overrides"], ["gws-chat"])
+        self.assertEqual(self.native.bindings[ROLE_IDS["correspondence"]][0]["id"], "local-chat")
+        self.assertFalse(any(args[-1] == "local-chat" for args in self.native.writes))
 
     def test_preserves_disabled_and_unrelated_bindings(self):
         agent = ROLE_IDS["software-engineer"]
         existing = [{"id": "bundle-test-maker", "enabled": False}, {"id": "extra", "enabled": True}]
         self.native.bindings[agent] = existing.copy()
         self.assertEqual(skill_bindings.install(self.native, ROLE_IDS),
-                         {"enabled": 78, "disabled": 1})
+                         {"enabled": 123, "disabled": 1, "portable_overrides": []})
         self.assertEqual(self.native.bindings[agent][:2], existing)
         self.native.writes.clear()
         self.assertEqual(skill_bindings.install(self.native, ROLE_IDS),
-                         {"enabled": 78, "disabled": 1})
+                         {"enabled": 123, "disabled": 1, "portable_overrides": []})
         self.assertEqual(self.native.writes, [])
 
     def test_rejects_foreign_role_names_and_skills_before_writes(self):

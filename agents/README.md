@@ -39,10 +39,12 @@ in `memory/` are native Multica assets, separate from the historical inventory.
 The three self-contained [style skills](style/) in `style/` are Ralph's portable
 versions. Standard setup binds them by purpose without loading a host plugin
 or fetching the upstream projects listed in the historical archive.
-[`skill-bindings.json`](skill-bindings.json) records the portable subset of
-existing local assignments: 79 bindings across 23 bundled skills. Standard
-setup checks these against the public archive. It does not export local-only
-roles, private skills, or deployment settings.
+[`skill-bindings.json`](skill-bindings.json) records 124 defaults from the
+portable subset of local assignments, including 20 new self-contained briefs
+in [`portable/`](portable/). Standard setup checks archived skills against
+the public inventory and preserves local versions of the new skills.
+Researcher, Writer, and the manual Chat Triage Agent use active role briefs;
+local-only agents and the legacy Gmail Intake Agent are not part of the preset.
 Use [PRINCIPLES.md](PRINCIPLES.md) for the active portable guidance; the original
 shared files remain historical sources, not runtime or storage procedures.
 

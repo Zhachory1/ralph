@@ -40,10 +40,15 @@ portable skill enabled. Rerun standard setup to add these defaults to an
 existing matching installation. It keeps other assignments and disabled
 bindings unchanged and stops if a same-named native skill differs.
 The `bundled_skill_bindings` result shows enabled public defaults and disabled
-overrides. A fresh matching setup reports 79 enabled. Rerun standard setup
+overrides and same-named `portable_overrides` it did not replace or bind.
+A fresh matching setup reports 124 enabled. Rerun standard setup
 to apply missing bindings; it never removes other bindings or enables a
 binding the owner disabled. Keep private skills and local role assignments
 in your operator configuration.
+
+The support role step creates only missing private Researcher, Writer, and
+Chat Triage Agent records. It does not replace their customized instructions,
+runtimes, or credentials, or schedule work for them.
 
 Before activating recurring work, verify the operator identity, provider
 permissions, approved scope and stop controls. Setup prepares four unloaded

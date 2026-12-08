@@ -110,6 +110,11 @@ context. An empty scan starts no model. Other eligible messages go to the
 lightweight Chat Message Triage Agent. It starts Correspondence work only when
 the message needs a response or escalation. New DMs use the account activation
 cutoff to preserve their first eligible message without replaying history.
+Triage distinguishes no reply, a routine reply Ralph can handle, an owner
+decision, and larger work. Only routine replies use the configured reply path.
+Owner decisions and larger requests stay on the existing issue for approval.
+The separately named Chat Triage Agent handles manually assigned messages;
+it does not receive scanner admissions or send replies.
 In spaces or sessions that support thread replies, keep threaded replies in the
 original thread. For an ordinary human DM, reply with plain text in the same DM
 even if the source includes `thread.name`; omit `thread` and `messageReplyOption`.
@@ -123,6 +128,8 @@ dispatch replies.
 new `reply soon` label additions from Gmail History and rechecks that the
 label still applies. An empty scan uses no model. Eligible messages have one
 native draft job per source; the owner sends the resulting threaded draft.
+Correspondence owns that draft. The standard preset does not create a separate
+Gmail Intake Agent.
 Do not infer when a label was applied from the original message date or claim
 same-day timing from a history cursor alone.
 
