@@ -246,7 +246,9 @@ placeholder identities and repositories with the approved scope:
 
 `publisher_id` is the stable numeric GitHub account ID. Each scope list must be
 nonempty unless its corresponding `all_*` is explicitly true and the list is
-empty. `delivery` accepts `report-only` or explicitly authorized `post`.
+empty. A repository entry is `owner/repo`, or `owner/*` for every repository of
+one organization, which is searched with a single `org:` query. `delivery` accepts
+`report-only` or explicitly authorized `post`.
 All keys are required; unknown keys are rejected.
 
 Use mode `0600` for this file. The poller verifies the configured GitHub publisher
@@ -306,7 +308,7 @@ Save an owner-only (`0600`) file outside Git with exactly these keys:
 ```
 
 Author and publisher IDs are stable numeric GitHub IDs. Repository scope must be
-explicit and nonempty. `publish=false` permits no push, GitHub reply or thread
+explicit and nonempty; `owner/*` selects every repository of that organization. `publish=false` permits no push, GitHub reply or thread
 resolution; changing it requires the corresponding owner authorization.
 
 ```sh

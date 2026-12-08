@@ -703,6 +703,20 @@ class PollTest(unittest.TestCase):
                 self.scan()
         self.assertFalse(self.native.writes)
 
+    def test_organization_scope_searches_org_and_rejects_other_owners(self):
+        poll.validate_scope({**SCOPE, "repositories": ["owner/*", "other/repo"]})
+        for entry in ("*/repo", "*", "owner/*/x", "owner/**"):
+            with self.subTest(entry=entry), self.assertRaises(ValueError):
+                poll.validate_scope({**SCOPE, "repositories": [entry]})
+        scope = {**SCOPE, "repositories": ["Owner/*"]}
+        self.assertEqual(poll.candidates(self.gh, scope), [("owner/repo", 7)])
+        query = next(c[2] for c in self.gh.calls if c[0] == "search/issues")
+        self.assertIn("org:Owner", query)
+        self.assertNotIn("repo:", query)
+        self.gh.search[0]["items"][0]["repository_url"] = "https://api.github.com/repos/stranger/repo"
+        with self.assertRaisesRegex(ValueError, "out-of-scope search result"):
+            poll.candidates(self.gh, scope)
+
     def test_native_pages_and_search_scope_pairs(self):
         self.native.issues = [{"id": str(n), "description": "", "metadata": {}}
                               for n in range(101)]

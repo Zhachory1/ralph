@@ -51,7 +51,7 @@ def validate_config(config):
             raise ValueError("invalid repository")
         owner, name = repo.split("/")
         if (not common.LOGIN.fullmatch(owner) or name in (".", "..")
-                or not common.REPO.fullmatch(name)):
+                or not (name == "*" or common.REPO.fullmatch(name))):
             raise ValueError("invalid repository")
     if type(config["include_drafts"]) is not bool or type(config["publish"]) is not bool:
         raise ValueError("invalid policy")
@@ -69,7 +69,7 @@ def digest(kind, value):
 def candidates(gh, scope):
     found = {}
     for repo in scope["repositories"]:
-        query = "is:pr is:open author:" + scope["author_login"] + " repo:" + repo
+        query = "is:pr is:open author:" + scope["author_login"] + " " + common.scope_qualifier(repo)
         if not scope["include_drafts"]:
             query += " draft:false"
         pages = gh("search/issues", paginate=True, query=query)
@@ -88,15 +88,18 @@ def candidates(gh, scope):
                 raise ValueError("unstable search")
             for item in page["items"]:
                 url = urlsplit(item["repository_url"])
+                parts = url.path.strip("/").split("/")
+                name = "/".join(parts[1:])
                 if (url.scheme != "https" or url.netloc != "api.github.com"
-                        or url.path.lower() != ("/repos/" + repo).lower()
+                        or len(parts) != 3 or parts[0] != "repos"
+                        or not common.repo_in_scope([repo], name)
                         or type(item.get("id")) is not int or item["id"] <= 0
                         or type(item.get("number")) is not int or item["number"] <= 0
                         or item["user"]["login"].lower() != scope["author_login"].lower()
                         or item["id"] in seen):
                     raise ValueError("invalid search identity")
                 seen.add(item["id"])
-                value = (repo, item["number"])
+                value = (name, item["number"])
                 if item["id"] in found and found[item["id"]] != value:
                     raise ValueError("ambiguous search identity")
                 found[item["id"]] = value
@@ -112,7 +115,7 @@ def fresh(gh, scope, repo, number):
     author, base = pull["user"], pull["base"]
     repository = base["repo"]
     if (pull["number"] != number or repository["full_name"].lower() != repo.lower()
-            or repo.lower() not in {r.lower() for r in scope["repositories"]}
+            or not common.repo_in_scope(scope["repositories"], repo)
             or author["login"].lower() != scope["author_login"].lower()
             or type(author.get("id")) is not int or author["id"] != scope["author_id"]
             or pull["state"] != "open" or type(pull["draft"]) is not bool
@@ -371,7 +374,7 @@ def managed(description):
             or parsed.query or parsed.fragment or len(parts) != 5 or parts[0]
             or not common.LOGIN.fullmatch(parts[1]) or parts[2] in (".", "..")
             or not common.REPO.fullmatch(parts[2]) or parts[3] != "pull" or parts[4] != match.group(2)
-            or "/".join(parts[1:3]).lower() not in {r.lower() for r in value["scope"]["repositories"]}
+            or not common.repo_in_scope(value["scope"]["repositories"], "/".join(parts[1:3]))
             or any(not isinstance(value[k], str) or not value[k].strip() for k in ("head", "base"))
             or (value["mergeable"] is not None and type(value["mergeable"]) is not bool)):
         raise ValueError("invalid maintenance identity")
