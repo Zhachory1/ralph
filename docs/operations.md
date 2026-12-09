@@ -66,6 +66,11 @@ in the setup guide. These checks must use the same pinned code, interpreter,
 provider environment, and state as the scheduled job. Pause any legacy intake
 for that scope before seeding.
 
+When rolling out the review revision-refresh policy, update both the installed
+review poller and the PR Review Agent brief and bound review skills. The poller
+updates old revision instructions when it refreshes and redispatches an issue;
+do not rerun a stale issue by hand just to refresh its saved SHA.
+
 Before a pilot that will send a Chat reply, obtain owner authorization and set
 `"chat_replies": true` in the `google` section of the owner-only setup JSON
 before preparing the agents. On an existing install, reconcile them as below.

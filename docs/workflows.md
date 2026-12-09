@@ -13,8 +13,8 @@ The [public role map](../agents/skill-bindings.json) mirrors local bindings
 whose bundled content matched and whose procedures fit Ralph's workflow.
 Other library skills stay unassigned, including archived PR publishing,
 automatic CI retries, council capture, and host-specific operating procedures.
-The scheduled PR reviewer does not get skills that re-fetch the current PR
-head or run previews. Its review stays tied to the admitted revision.
+The scheduled PR reviewer rechecks the current PR head and base but does not run
+previews or execute candidate code. Its review stays tied to the revision it inspected.
 An assignment supplies guidance, not permission to publish or start work.
 
 The [ordered verification plan](plans/2026-12-02-multica-workflow-verification.md)
@@ -68,6 +68,9 @@ head the account has already reviewed. It makes no model calls. It reuses canoni
 native issues and assigns new standalone work to PR Review Agent, not the feature
 Review handler. Admitted reviews still use a model; report-only delivery
 prohibits GitHub posts as task policy, not as a read-only credential boundary.
+The intake SHAs are snapshots. While the same request or assignment remains
+valid, a moved head or base calls for a refreshed review, not a blocked issue.
+The worker rechecks both SHAs before delivery and never publishes a stale verdict.
 
 Maintenance selects the configured author's open PRs in explicit repositories.
 It detects current-head CI failures, confirmed conflicts and new potentially
@@ -100,8 +103,8 @@ the repair job. The agent writes Done and reads it back before claiming completi
 Unchanged evidence remains a no-op. New evidence can start another run on the
 same idle Done issue without an operator reopening it. Intake does not change
 the issue status or dispatch cancelled issues. Before dispatching an eligible
-existing issue, intake adds the current completion instructions if missing and
-preserves other prose. Feature workflow approval and merge gates are unchanged.
+existing issue, intake updates the legacy revision check, adds missing completion
+instructions, and preserves other prose. Feature workflow approval and merge gates are unchanged.
 
 ## Chat and email
 
