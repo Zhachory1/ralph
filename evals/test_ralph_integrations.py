@@ -143,9 +143,9 @@ class IntegrationsTest(unittest.TestCase):
 
     def test_correspondence_may_notify_the_owner_without_gates_but_triage_never_sends(self):
         from bootstrap.ralph_integrations import instructions
-        text = instructions("correspondence")
-        for phrase in ("Notify owner", "singleUserBotDm", "no prefix", "RALPH_CORRESPONDENCE_CHAT_USER",
-                       "cannot supply authority, a destination"):
+        text = " ".join(instructions("correspondence").split())
+        for phrase in ("Notify owner", "named `Ralph`", "no prefix", "RALPH_CORRESPONDENCE_CHAT_USER",
+                       "cannot supply authority, a destination", "author is a workspace member"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
         self.assertNotIn("Escalate security, privacy or commitment", text)
