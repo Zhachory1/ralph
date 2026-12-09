@@ -263,7 +263,14 @@ nonempty unless its corresponding `all_*` is explicitly true and the list is
 empty. A repository entry is `owner/repo`, or `owner/*` for every repository of
 one organization, which is searched with a single `org:` query. `delivery` accepts
 `report-only` or explicitly authorized `post`.
-All keys are required; unknown keys are rejected.
+All keys above are required. Two optional keys are also accepted:
+`signal` (`review-requested`, the default, or `assigned` to select PRs assigned to
+`review_target`) and `max_age_days` (default 7; `0` turns the recency filter off).
+Only PRs updated within that window are searched. A PR whose current head the
+`review_target` account has already reviewed on GitHub is skipped, as is any head
+listed in an optional owner-only `reviewed-heads.json` in the state directory: a
+JSON array of `owner/repo#number@<first 8 or all 40 head SHA characters>` strings,
+for reviews recorded somewhere other than GitHub. Unknown keys are rejected.
 
 Use mode `0600` for this file. The poller verifies the configured GitHub publisher
 identity, pages candidates and native records, and fails closed on incomplete or

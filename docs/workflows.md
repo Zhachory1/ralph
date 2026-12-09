@@ -61,8 +61,10 @@ Keep one writer per PR, bind checks/reviews to the exact head, and deduplicate
 repeated triggers. Native GitHub PR visibility does not authorize publication.
 Keep substantive maintenance on the existing issue and use bounded wakeups there.
 
-The poller selects open, non-draft review requests, not PR assignees, within
-explicit author/repository scope. It makes no model calls. It reuses canonical
+The poller selects open, non-draft PRs updated in the last seven days that
+have a review request for the configured account (or, with `signal: assigned`,
+that are assigned to it), within explicit author/repository scope. It skips a
+head the account has already reviewed. It makes no model calls. It reuses canonical
 native issues and assigns new standalone work to PR Review Agent, not the feature
 Review handler. Admitted reviews still use a model; report-only delivery
 prohibits GitHub posts as task policy, not as a read-only credential boundary.

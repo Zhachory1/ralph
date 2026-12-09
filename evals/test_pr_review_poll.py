@@ -44,6 +44,7 @@ class GitHub:
         }
         self.events = [[{"id": 55, "event": "review_requested", "created_at": "2026-01-01T00:00:00Z",
                          "requested_reviewer": {"login": "reviewer"}}]]
+        self.reviews = [[]]
 
     def __call__(self, endpoint, *, paginate=False, query=None):
         self.calls.append((endpoint, paginate, query))
@@ -53,6 +54,8 @@ class GitHub:
             return deepcopy(self.search)
         if endpoint.endswith("/events"):
             return deepcopy(self.events)
+        if endpoint == "repos/owner/repo/pulls/7/reviews":
+            return deepcopy(self.reviews)
         if endpoint == "repos/owner/repo/pulls/7":
             return deepcopy(self.pull)
         raise AssertionError(endpoint)
@@ -716,6 +719,78 @@ class PollTest(unittest.TestCase):
         self.gh.search[0]["items"][0]["repository_url"] = "https://api.github.com/repos/stranger/repo"
         with self.assertRaisesRegex(ValueError, "out-of-scope search result"):
             poll.candidates(self.gh, scope)
+
+    def test_search_is_limited_to_recent_updates_and_signal_is_selectable(self):
+        poll.validate_scope({**SCOPE, "signal": "assigned", "max_age_days": 3})
+        for patch in ({"signal": "mentioned"}, {"max_age_days": -1}, {"max_age_days": True},
+                      {"max_age_days": 1000}):
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                poll.validate_scope({**SCOPE, **patch})
+        poll.candidates(self.gh, SCOPE)
+        query = next(c[2] for c in self.gh.calls if c[0] == "search/issues")
+        self.assertIn("review-requested:reviewer", query)
+        self.assertRegex(query, r"updated:>=\d{4}-\d{2}-\d{2}")
+        self.gh.calls.clear()
+        poll.candidates(self.gh, {**SCOPE, "signal": "assigned", "max_age_days": 0})
+        query = next(c[2] for c in self.gh.calls if c[0] == "search/issues")
+        self.assertIn("assignee:reviewer", query)
+        self.assertNotIn("review-requested", query)
+        self.assertNotIn("updated:", query)
+
+    def test_assigned_signal_requires_current_assignee_and_uses_assignment_events(self):
+        scope = {**SCOPE, "signal": "assigned"}
+        self.assertIsNone(poll.fresh(self.gh, scope, "owner/repo", 7))
+        self.gh.pull["assignees"] = [{"login": "Reviewer"}]
+        self.gh.events = [[{"id": 60, "event": "assigned", "created_at": "2026-01-01T00:00:00Z",
+                            "assignee": {"login": "reviewer"}},
+                           {"id": 61, "event": "assigned", "created_at": "2026-01-01T00:00:00Z",
+                            "assignee": {"login": "someone-else"}}]]
+        self.assertEqual(poll.fresh(self.gh, scope, "owner/repo", 7)["generation"], 60)
+        self.gh.events[0].append({"id": 62, "event": "unassigned", "created_at": "2026-01-02T00:00:00Z",
+                                  "assignee": {"login": "reviewer"}})
+        with self.assertRaisesRegex(ValueError, "ambiguous review request generation"):
+            poll.fresh(self.gh, scope, "owner/repo", 7)
+
+    def test_head_already_reviewed_by_the_account_is_skipped(self):
+        self.assertIsNotNone(poll.fresh(self.gh, SCOPE, "owner/repo", 7))
+        reviews = [{"state": "PENDING", "user": {"login": "reviewer"}, "commit_id": "head"},
+                   {"state": "COMMENTED", "user": {"login": "someone-else"}, "commit_id": "head"},
+                   {"state": "APPROVED", "user": {"login": "reviewer"}, "commit_id": "older"}]
+        self.gh.reviews = [reviews]
+        self.assertIsNotNone(poll.fresh(self.gh, SCOPE, "owner/repo", 7))
+        self.gh.reviews = [reviews + [{"state": "COMMENTED", "user": {"login": "Reviewer"},
+                                       "commit_id": "head"}]]
+        self.assertIsNone(poll.fresh(self.gh, SCOPE, "owner/repo", 7))
+
+    def test_reviewed_ledger_is_private_and_skips_matching_heads(self):
+        head = "a" * 40
+        self.gh.pull["head"]["sha"] = head
+        path = Path(self.temp.name, "reviewed-heads.json")
+        self.assertEqual(poll.load_reviewed(self.temp.name), frozenset())
+        path.write_text(json.dumps(["Owner/Repo#7@" + head[:8], "owner/repo#8@" + "b" * 40]))
+        path.chmod(0o644)
+        with self.assertRaises(ValueError):
+            poll.load_reviewed(self.temp.name)
+        path.chmod(0o600)
+        ledger = poll.load_reviewed(self.temp.name)
+        self.assertIsNone(poll.fresh(self.gh, SCOPE, "owner/repo", 7, reviewed=ledger))
+        self.assertIsNotNone(poll.fresh(self.gh, SCOPE, "owner/repo", 7))
+        self.gh.pull["head"]["sha"] = "c" * 40
+        self.assertIsNotNone(poll.fresh(self.gh, SCOPE, "owner/repo", 7, reviewed=ledger))
+        for bad in ('{"a": 1}', '["not an entry"]', '["owner/repo#7@abc"]'):
+            path.write_text(bad)
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                poll.load_reviewed(self.temp.name)
+
+    def test_scan_skips_ledgered_head_without_creating_work(self):
+        head = "a" * 40
+        self.gh.pull["head"]["sha"] = head
+        path = Path(self.temp.name, "reviewed-heads.json")
+        path.write_text(json.dumps(["owner/repo#7@" + head[:8]]))
+        path.chmod(0o600)
+        result = self.scan()
+        self.assertEqual(result["created"], 0)
+        self.assertFalse(self.native.writes)
 
     def test_native_pages_and_search_scope_pairs(self):
         self.native.issues = [{"id": str(n), "description": "", "metadata": {}}
