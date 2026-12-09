@@ -100,6 +100,12 @@ def verify_google(gws, google):
         if (not isinstance(record, dict) or record.get("name") != space
                 or record.get("spaceType") not in ("SPACE", "GROUP_CHAT")):
             raise ValueError("selected Chat space unavailable")
+    pinned = google.get("identity_space")
+    if not spaces and pinned is not None:
+        # The listing below is not stable across runs, so a pin keeps reruns deterministic.
+        if not isinstance(pinned, str) or not re.fullmatch(r"spaces/[A-Za-z0-9_-]{1,128}", pinned):
+            raise ValueError("identity_space must be a Chat space name")
+        spaces = [pinned]
     if not spaces:
         try:
             listing = gws(google["chat_dir"], "chat", "spaces", "list",

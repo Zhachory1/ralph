@@ -145,6 +145,23 @@ class IntegrationsTest(unittest.TestCase):
         self.assertEqual(verify_google(Provider(), GOOGLE),
                          {"label_id": "Label_1", "identity_space": "spaces/abc"})
 
+    def test_pinned_identity_space_is_verified_and_skips_the_changing_listing(self):
+        provider = Provider()
+        result = verify_google(provider, {**GOOGLE, "identity_space": "spaces/pinned"})
+        self.assertEqual(result["identity_space"], "spaces/pinned")
+        self.assertNotIn(("chat", "spaces", "list"), [call[:3] for call in provider.calls])
+        self.assertTrue(any(call[:4] == ("chat", "spaces", "members", "get") for call in provider.calls))
+        for bad in ("pinned", "spaces/", "spaces/a b", 7):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                verify_google(Provider(), {**GOOGLE, "identity_space": bad})
+        def not_a_member(directory, *args):
+            if args[:4] == ("chat", "spaces", "members", "get"):
+                return {"name": "spaces/pinned/members/999", "state": "JOINED",
+                        "member": {"name": "users/999", "type": "HUMAN"}}
+            return Provider()(directory, *args)
+        with self.assertRaises(ValueError):
+            verify_google(not_a_member, {**GOOGLE, "identity_space": "spaces/pinned"})
+
     def test_gmail_send_scope_is_not_draft_scope(self):
         provider, native = Provider(), Native()
         def send_only(directory, *args):

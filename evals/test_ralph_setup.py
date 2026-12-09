@@ -320,6 +320,18 @@ class SetupTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "Chat"):
                         ralph_setup.checked_config(self.config_path)
 
+    def test_identity_space_is_an_optional_string(self):
+        self.config["google"]["identity_space"] = "spaces/pinned"
+        self.config_path.write_text(json.dumps(self.config))
+        self.assertEqual(ralph_setup.checked_config(self.config_path)["google"]["identity_space"],
+                         "spaces/pinned")
+        for value in (None, 7, "", "  "):
+            with self.subTest(value=value):
+                self.config["google"]["identity_space"] = value
+                self.config_path.write_text(json.dumps(self.config))
+                with self.assertRaisesRegex(ValueError, "Chat"):
+                    ralph_setup.checked_config(self.config_path)
+
     def test_publisher_mismatch_stops_before_import(self):
         self.maintenance.write_text(self.maintenance.read_text().replace('"publisher_id": 42', '"publisher_id": 43'))
         with self.assertRaisesRegex(ValueError, "publisher"):
