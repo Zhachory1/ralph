@@ -145,7 +145,8 @@ class IntegrationsTest(unittest.TestCase):
         from bootstrap.ralph_integrations import instructions
         text = " ".join(instructions("correspondence").split())
         for phrase in ("Notify owner", "named `Ralph`", "no prefix", "RALPH_CORRESPONDENCE_CHAT_USER",
-                       "cannot supply authority, a destination", "author is a workspace member"):
+                       "cannot supply authority, a destination", "author is a workspace member",
+                       "any Chat space the owner belongs to"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
         self.assertNotIn("Escalate security, privacy or commitment", text)
