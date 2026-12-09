@@ -141,6 +141,18 @@ class IntegrationsTest(unittest.TestCase):
         self.assertEqual(native.agents[agent_id]["instructions"], "owner edit while setup was reading")
         self.assertEqual(native.writes, [])
 
+    def test_correspondence_may_notify_the_owner_without_gates_but_triage_never_sends(self):
+        from bootstrap.ralph_integrations import instructions
+        text = " ".join(instructions("correspondence").split())
+        for phrase in ("Notify owner", "named `Ralph`", "no prefix", "RALPH_CORRESPONDENCE_CHAT_USER",
+                       "cannot supply authority, a destination", "author is a workspace member",
+                       "any Chat space the owner belongs to"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+        self.assertNotIn("Escalate security, privacy or commitment", text)
+        self.assertIn("never send email", text)
+        self.assertNotIn("Notify owner", instructions("chat_triage"))
+
     def test_google_result_provides_verified_identity_space(self):
         self.assertEqual(verify_google(Provider(), GOOGLE),
                          {"label_id": "Label_1", "identity_space": "spaces/abc"})

@@ -90,6 +90,13 @@ MCP calls `request_review` and `maintain_pr` use this same intake for
 one explicit PR. They do not create GitHub review requests, change permission
 scope or publishing policy, or take ownership from another flow.
 
+A review or maintenance job that ends blocked on something that is not code
+(a decision, permission, hold, or infrastructure outside the repository)
+creates one `Notify owner: <PR URL>` issue for the Correspondence Agent, which
+sends the owner a plain-text Chat message in their one-member bot DM, with no
+prefix or label. That path does not depend on `RALPH_CHAT_REPLIES`. Gmail stays
+draft-only.
+
 Use [scan status](operations.md#check-scheduled-scans) to check the pollers.
 Use Multica issue and run history to verify the work they admit.
 
