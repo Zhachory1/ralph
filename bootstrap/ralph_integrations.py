@@ -24,11 +24,17 @@ For Chat, use RALPH_CHAT_CONFIG_DIR and verify gws auth status matches
 RALPH_CORRESPONDENCE_EMAIL. For the source space, fetch the membership using
 that email and verify it is JOINED, HUMAN, and matches
 RALPH_CORRESPONDENCE_CHAT_USER. Only human DMs and owner mentions in group spaces
-listed in RALPH_CHAT_SPACE_IDS are in scope; verify the exact assigned source.
-Do not discover or poll other messages or accounts. Before every gws command
+listed in RALPH_CHAT_SPACE_IDS are in scope for reading and acting on incoming
+messages; verify the exact assigned source. Do not discover or poll other messages
+or accounts. Before every gws command
 clear GOOGLE_WORKSPACE_CLI_* and GOOGLE_APPLICATION_CREDENTIALS overrides, set
 GOOGLE_WORKSPACE_CLI_CONFIG_DIR to the configured directory, and run from / only
 if /.env does not exist, including a symlink. Stop on any identity or scope mismatch.
+"""
+
+CHAT_SEND_NOTE = """
+The read scope above does not limit where you may send: listing spaces to
+choose a destination is allowed.
 """
 
 
@@ -163,7 +169,9 @@ def instructions(role):
                   "workspace. For an authorized routine reply only, use native issue create with "
                   "--status todo and --assignee-id for that agent; verify the issue and its "
                   "assignment run. Do not rerun the triage issue or duplicate uncertain work.\n")
-    return value + CHAT_POLICY if role in ("correspondence", "chat_triage") else value
+    if role == "correspondence":
+        return value + CHAT_POLICY + CHAT_SEND_NOTE
+    return value + CHAT_POLICY if role == "chat_triage" else value
 
 
 def check_agent(cli, agent, role, workspace, runtime, env):

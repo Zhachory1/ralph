@@ -167,6 +167,30 @@ class IntegrationsTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     prepare_integrations(native, provider, WORKSPACE, RUNTIME, GOOGLE)
 
+    def test_read_scope_paragraph_does_not_restrict_where_correspondence_may_send(self):
+        from bootstrap.ralph_integrations import instructions
+        corr = " ".join(instructions("correspondence").split())
+        self.assertIn("for reading and acting on incoming messages", corr)
+        self.assertIn("does not limit where you may send", corr)
+        self.assertIn("listing spaces to choose a destination is allowed", corr)
+        triage = " ".join(instructions("chat_triage").split())
+        self.assertIn("for reading and acting on incoming messages", triage)
+        self.assertNotIn("does not limit where you may send", triage)
+
+    def test_tuned_concurrency_on_existing_roles_is_accepted_but_out_of_range_is_not(self):
+        native, provider = Native(), Provider()
+        result = prepare_integrations(native, provider, WORKSPACE, RUNTIME, GOOGLE)
+        for role in ("pr_review", "pr_maintainer"):
+            native.agents[result["roles"][role]]["max_concurrent_tasks"] = 5
+        native.writes.clear()
+        self.assertEqual(prepare_integrations(native, provider, WORKSPACE, RUNTIME, GOOGLE), result)
+        self.assertEqual(native.writes, [])
+        for bad in (0, 51, "5", None):
+            with self.subTest(bad=bad):
+                native.agents[result["roles"]["pr_review"]]["max_concurrent_tasks"] = bad
+                with self.assertRaises(ValueError):
+                    prepare_integrations(native, provider, WORKSPACE, RUNTIME, GOOGLE)
+
     def test_google_result_provides_verified_identity_space(self):
         self.assertEqual(verify_google(Provider(), GOOGLE),
                          {"label_id": "Label_1", "identity_space": "spaces/abc"})
