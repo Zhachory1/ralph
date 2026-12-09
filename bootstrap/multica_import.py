@@ -168,8 +168,10 @@ def import_workspace(cli, workspace, runtime):
             actual = cli("agent", "get", existing["id"])
             expected = {"runtime_id": runtime, "model": role["model"],
                         "thinking_level": role["variant"] or "", "instructions": instructions,
-                        "permission_mode": "private", "max_concurrent_tasks": 1}
-            if actual.get("archived_at") or any(actual.get(k) != v for k, v in expected.items()):
+                        "permission_mode": "private"}
+            limit = actual.get("max_concurrent_tasks")
+            if (actual.get("archived_at") or any(actual.get(k) != v for k, v in expected.items())
+                    or type(limit) is not int or not 1 <= limit <= 50):
                 raise ValueError(f"agent {role['name']!r} differs; resolve manually")
             role_ids[role["slug"]] = actual["id"]
         else:

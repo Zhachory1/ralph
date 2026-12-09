@@ -133,6 +133,20 @@ class ImportTest(unittest.TestCase):
             multica_import.import_workspace(cli, "ws", "wrong")
         self.assertEqual(cli.writes, [])
 
+    def test_a_tuned_concurrency_limit_is_not_a_difference(self):
+        cli = FakeCLI()
+        multica_import.import_workspace(cli, "ws", "rt")
+        first = len(cli.writes)
+        for agent in cli.agents:
+            agent["max_concurrent_tasks"] = 4
+        multica_import.import_workspace(cli, "ws", "rt")
+        self.assertEqual(len(cli.writes), first)
+        for bad in (0, 51, "4", None):
+            with self.subTest(bad=bad):
+                cli.agents[0]["max_concurrent_tasks"] = bad
+                with self.assertRaisesRegex(ValueError, "agent"):
+                    multica_import.import_workspace(cli, "ws", "rt")
+
     def test_rejects_changed_agent_without_overwrite(self):
         cli = FakeCLI()
         multica_import.import_workspace(cli, "ws", "rt")
