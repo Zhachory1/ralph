@@ -430,6 +430,8 @@ COMPLETION_BRIEF = (
     "Once authorized requested repair publication and current-head checks are verified, "
     "with receipts, or a no-action result is recorded, and no unresolved repair or own CI wait "
     "remains, write native issue status Done and read it back before claiming completion. "
+    "A verified no-action result and verified publication both end in Done, never In Review: do "
+    "not leave the issue In Review to wait for review, approval or merge. "
     "Unknown writes, missing publication authority, pending or unknown CI, and unresolved repairs "
     "cannot be Done. A changed head requires fresh independent PR review separately; this job "
     "does not wait for owner acceptance, independent PR review or merge. Never self-approve; "

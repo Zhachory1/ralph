@@ -471,6 +471,15 @@ class MaintenanceTest(unittest.TestCase):
         self.assertNotIn("https://github.com/owner/repo/pull/7", updated.split("-->", 1)[1])
         self.assertIn("current managed JSON", updated.split("-->", 1)[1])
 
+    def test_completion_brief_says_done_not_in_review_for_no_action_and_published_work(self):
+        brief = poll.COMPLETION_BRIEF
+        self.assertIn("verified no-action result", brief)
+        self.assertIn("Done, never In Review", brief)
+        self.assertIn("publication", brief)
+        self.gh.comments = [self.comment()]
+        self.scan()
+        self.assertIn("Done, never In Review", self.native.issues[0]["description"])
+
     def test_worker_brief_resumes_ci_without_reassessing_feedback(self):
         self.gh.comments = [self.comment()]
         self.scan()
