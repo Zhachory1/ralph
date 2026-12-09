@@ -435,6 +435,19 @@ class PollTest(unittest.TestCase):
         for phrase in ("gh api user", "publisher_login", "head/base", "untrusted", "read-only", "merging"):
             self.assertIn(phrase, brief)
 
+    def test_a_moved_base_does_not_block_the_review_and_asks_the_owner_to_update(self):
+        for scope in (SCOPE, {**SCOPE, "signal": "assigned"}):
+            with self.subTest(signal=scope.get("signal")):
+                data = poll.fresh(self.gh, SCOPE, "owner/repo", 7)
+                data["scope"] = scope
+                brief = poll.description(data)
+                self.assertIn("head/base", brief)
+                self.assertIn("only the base has moved", brief)
+                self.assertIn("not a blocker", brief)
+                self.assertIn("update the branch", brief)
+                self.assertIn("once per base", brief)
+                self.assertIn("stop on a head, identity or scope mismatch", brief)
+
     def test_worker_brief_requires_identity_freshness_and_read_only_review(self):
         self.scan()
         brief = self.native.writes[0][1].split("-->", 1)[1]
