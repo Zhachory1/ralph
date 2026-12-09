@@ -419,6 +419,22 @@ class PollTest(unittest.TestCase):
         self.scan()
         self.assertEqual(len(self.native.writes), 1)
 
+    def test_assigned_signal_worker_brief_checks_assignment_not_a_direct_review_request(self):
+        data = poll.fresh(self.gh, SCOPE, "owner/repo", 7)
+        default = poll.description(data)
+        self.assertIn("direct request and generation", default)
+        self.gh.pull["assignees"] = [{"login": "reviewer"}]
+        self.gh.events = [[{"id": 60, "event": "assigned", "created_at": "2026-01-01T00:00:00Z",
+                            "assignee": {"login": "reviewer"}}]]
+        data = poll.fresh(self.gh, {**SCOPE, "signal": "assigned"}, "owner/repo", 7)
+        brief = poll.description(data)
+        self.assertNotIn("direct request", brief)
+        self.assertIn("current assignment", brief)
+        self.assertIn("assignment generation", brief)
+        self.assertIn("not a review request", brief)
+        for phrase in ("gh api user", "publisher_login", "head/base", "untrusted", "read-only", "merging"):
+            self.assertIn(phrase, brief)
+
     def test_worker_brief_requires_identity_freshness_and_read_only_review(self):
         self.scan()
         brief = self.native.writes[0][1].split("-->", 1)[1]
