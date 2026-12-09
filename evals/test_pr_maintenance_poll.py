@@ -480,6 +480,14 @@ class MaintenanceTest(unittest.TestCase):
         self.scan()
         self.assertIn("Done, never In Review", self.native.issues[0]["description"])
 
+    def test_worker_brief_hands_non_code_blockers_to_the_correspondence_agent(self):
+        self.gh.comments = [self.comment()]
+        self.scan()
+        brief = self.native.issues[0]["description"]
+        for phrase in ("Notify owner", "Correspondence Agent", "not code", "do not message anyone yourself"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, brief)
+
     def test_worker_brief_resumes_ci_without_reassessing_feedback(self):
         self.gh.comments = [self.comment()]
         self.scan()

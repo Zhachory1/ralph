@@ -469,7 +469,7 @@ def description(data):
             "wakeup; preserve unrelated saved waits. Do not create unbounded recurring schedules, helpers, "
             "or other PR jobs. Report actual outcomes, handled tokens, post-repair "
             "remote head and check evidence in a native issue comment; preserve managed JSON and foreign "
-            "text.\n\n" + common.STARTUP_BRIEF + "\n\n" + COMPLETION_BRIEF)
+            "text.\n\n" + common.STARTUP_BRIEF + "\n\n" + COMPLETION_BRIEF + "\n\n" + common.NOTIFY_BRIEF)
 
 
 def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False, pr=None):

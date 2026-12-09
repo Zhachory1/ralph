@@ -367,6 +367,16 @@ COMPLETION_BRIEF = (
     "or merge; never self-approve or merge the PR."
 )
 
+NOTIFY_BRIEF = (
+    "If this job ends blocked on something that is not code you can change (a decision, "
+    "permission, hold, timing, or infrastructure or CI outside the repository), create exactly "
+    "one native issue titled `Notify owner: <PR URL>` with --status todo and --assignee-id for "
+    "the unique, unarchived Correspondence Agent in this workspace. Put the PR URL, a one-line "
+    "reason and what the owner must decide or do in it, and verify the issue and its "
+    "assignment run. Reuse an existing one for the same PR and block; do not message anyone "
+    "yourself."
+)
+
 STARTUP_BRIEF = (
     "At startup, check the native issue status and that you are still assigned; stop before "
     "provider writes if cancelled or no longer assigned. Do not wait for manual reopening; "
@@ -388,7 +398,7 @@ def description(data):
             "or merging. Follow the delivery policy (report-only means no GitHub comments or "
             "reviews), deliver the report and handled head/request receipt as a native issue comment, "
             "and leave the managed admission JSON unchanged; do not replace the issue description."
-            "\n\n" + STARTUP_BRIEF + "\n\n" + COMPLETION_BRIEF)
+            "\n\n" + STARTUP_BRIEF + "\n\n" + COMPLETION_BRIEF + "\n\n" + NOTIFY_BRIEF)
 
 
 def canonical(cli, issues, data):

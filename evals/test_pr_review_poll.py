@@ -435,6 +435,13 @@ class PollTest(unittest.TestCase):
         for phrase in ("gh api user", "publisher_login", "head/base", "untrusted", "read-only", "merging"):
             self.assertIn(phrase, brief)
 
+    def test_worker_brief_hands_non_code_blockers_to_the_correspondence_agent(self):
+        self.scan()
+        brief = self.native.writes[0][1]
+        for phrase in ("Notify owner", "Correspondence Agent", "not code", "do not message anyone yourself"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, brief)
+
     def test_worker_brief_requires_identity_freshness_and_read_only_review(self):
         self.scan()
         brief = self.native.writes[0][1].split("-->", 1)[1]
