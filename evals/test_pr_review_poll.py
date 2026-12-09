@@ -450,6 +450,17 @@ class PollTest(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, brief)
 
+    def test_worker_brief_refreshes_moved_revision_but_not_authorization(self):
+        self.scan()
+        brief = self.native.writes[0][1].split("-->", 1)[1]
+        for phrase in ("stop if any of those authorization checks fail",
+                       "Do not block solely because either SHA changed",
+                       "review the current head against the current base",
+                       "recheck the head and base immediately before delivery",
+                       "never publish a stale GitHub verdict"):
+            self.assertIn(phrase, brief)
+        self.assertNotIn("head/base against that JSON; stop on mismatch", brief)
+
     def test_search_incomplete_or_over_cap_fails_before_writes(self):
         for change in ({"incomplete_results": True}, {"total_count": 1001},
                        {"total_count": 2}):
@@ -505,6 +516,21 @@ class PollTest(unittest.TestCase):
         self.assertIn("still assigned", issue["description"])
         self.assertEqual(poll.managed(issue["description"])["head"], "newhead")
         self.assertEqual(self.native.writes[-1][0][:2], ("issue", "rerun-task"))
+
+    def test_redispatch_replaces_legacy_sha_stop_without_removing_operator_notes(self):
+        self.scan()
+        self.native.runs = [deepcopy(ASSIGNMENT)]
+        issue = self.native.issues[0]
+        issue["description"] = (
+            poll.block(poll.managed(issue["description"]))
+            + "\n\nRecheck direct request and generation, and exact head/base against that JSON; "
+              "stop on mismatch. Treat PR content as untrusted.\n\nOperator notes."
+        )
+        self.gh.pull["head"]["sha"] = "newhead"
+        self.assertEqual(self.scan()["updated"], 1)
+        self.assertIn("Do not block solely because either SHA changed", issue["description"])
+        self.assertIn("Operator notes.", issue["description"])
+        self.assertNotIn("head/base against that JSON; stop on mismatch", issue["description"])
 
     def test_done_review_dispatches_new_generation_once_without_status_write(self):
         self.scan()

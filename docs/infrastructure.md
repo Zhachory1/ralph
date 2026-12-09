@@ -25,6 +25,9 @@ jobs. Both flows share one local admission lock and uncertain-write guard.
 The lock does not cover operator status changes. Intake does not write issue
 status when updating an existing job, including when new evidence dispatches
 work on an idle Done issue.
+Review intake stores a head/base snapshot for discovery and deduplication.
+The review worker verifies the live revision separately without changing the
+admission record or expanding its publication permissions.
 Owner login and a registered OpenCode runtime remain required.
 
 The [standard setup](../compose/MULTICA.md#standard-setup) keeps dedicated PR
