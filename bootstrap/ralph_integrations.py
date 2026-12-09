@@ -170,8 +170,10 @@ def check_agent(cli, agent, role, workspace, runtime, env):
     name, model, _ = ROLES[role]
     expected = {"name": name, "workspace_id": workspace, "runtime_id": runtime,
                 "model": model, "thinking_level": "",
-                "permission_mode": "private", "max_concurrent_tasks": 1}
+                "permission_mode": "private"}
+    limit = agent.get("max_concurrent_tasks")
     if (agent.get("archived_at") or any(agent.get(k) != v for k, v in expected.items())
+            or type(limit) is not int or not 1 <= limit <= 50
             or agent.get("has_custom_env") is not bool(env)):
         raise ValueError("existing agent differs; resolve manually")
     if agent.get("instructions") != instructions(role):

@@ -153,6 +153,20 @@ class IntegrationsTest(unittest.TestCase):
         self.assertIn("never send email", text)
         self.assertNotIn("Notify owner", instructions("chat_triage"))
 
+    def test_tuned_concurrency_on_existing_roles_is_accepted_but_out_of_range_is_not(self):
+        native, provider = Native(), Provider()
+        result = prepare_integrations(native, provider, WORKSPACE, RUNTIME, GOOGLE)
+        for role in ("pr_review", "pr_maintainer"):
+            native.agents[result["roles"][role]]["max_concurrent_tasks"] = 5
+        native.writes.clear()
+        self.assertEqual(prepare_integrations(native, provider, WORKSPACE, RUNTIME, GOOGLE), result)
+        self.assertEqual(native.writes, [])
+        for bad in (0, 51, "5", None):
+            with self.subTest(bad=bad):
+                native.agents[result["roles"]["pr_review"]]["max_concurrent_tasks"] = bad
+                with self.assertRaises(ValueError):
+                    prepare_integrations(native, provider, WORKSPACE, RUNTIME, GOOGLE)
+
     def test_google_result_provides_verified_identity_space(self):
         self.assertEqual(verify_google(Provider(), GOOGLE),
                          {"label_id": "Label_1", "identity_space": "spaces/abc"})
