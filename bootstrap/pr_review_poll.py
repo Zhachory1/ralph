@@ -71,7 +71,7 @@ def validate_scope(scope):
         if not isinstance(value, str) or value.count("/") != 1:
             return False
         owner, name = value.split("/")
-        return login(owner) and name not in (".", "..") and REPO.fullmatch(name) is not None
+        return login(owner) and (name == "*" or (name not in (".", "..") and REPO.fullmatch(name) is not None))
 
     if not isinstance(scope, dict) or set(scope) != keys:
         raise ValueError("invalid scope keys")
@@ -140,7 +140,7 @@ def candidates(gh, scope):
             if author:
                 q.append("author:" + author)
             if repo:
-                q.append("repo:" + repo)
+                q.append(scope_qualifier(repo))
             pages = gh("search/issues", paginate=True, query=" ".join(q))
             if not isinstance(pages, list) or not pages:
                 raise ValueError("invalid GitHub search pagination")
@@ -181,9 +181,17 @@ def candidates(gh, scope):
     return list(found.values())
 
 
+def repo_in_scope(entries, repo):
+    owner = repo.split("/", 1)[0].lower()
+    return any(entry.lower() in (repo.lower(), owner + "/*") for entry in entries)
+
+
+def scope_qualifier(entry):
+    return "org:" + entry[:-2] if entry.endswith("/*") else "repo:" + entry
+
+
 def valid_candidate(scope, repo, author):
-    return ((scope["all_repositories"] or repo.lower() in
-             [v.lower() for v in scope["repositories"]])
+    return ((scope["all_repositories"] or repo_in_scope(scope["repositories"], repo))
             and (scope["all_authors"] or author.lower() in
                  [v.lower() for v in scope["authors"]]))
 

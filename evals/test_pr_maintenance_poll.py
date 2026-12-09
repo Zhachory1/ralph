@@ -293,6 +293,22 @@ class MaintenanceTest(unittest.TestCase):
                 self.scan()
                 self.assertFalse(self.native.writes)
 
+    def test_organization_scope_searches_org_and_rejects_other_owners(self):
+        scope = {**CONFIG, "repositories": ["Owner/*"]}
+        poll.validate_config(scope)
+        for entry in ("*/repo", "*", "owner/*/x", "owner/**"):
+            with self.subTest(entry=entry), self.assertRaises(ValueError):
+                poll.validate_config({**CONFIG, "repositories": [entry]})
+        self.assertEqual(poll.candidates(self.gh, scope), [("owner/repo", 7)])
+        query = next(c[2] for c in self.gh.calls if c[0] == "search/issues")
+        self.assertIn("org:Owner", query)
+        self.assertNotIn("repo:", query)
+        self.gh.pull["user"]["id"] = 11
+        self.assertIsNotNone(poll.fresh(self.gh, scope, "owner/repo", 7))
+        self.gh.search[0]["items"][0]["repository_url"] = "https://api.github.com/repos/stranger/repo"
+        with self.assertRaises(ValueError):
+            poll.candidates(self.gh, scope)
+
     def test_incomplete_search_fails_closed(self):
         for change in ({"incomplete_results": True}, {"total_count": 1001}, {"total_count": 2}):
             self.gh = GitHub()
