@@ -97,6 +97,13 @@ sends the owner a plain-text Chat message in their one-member bot DM, with no
 prefix or label. That path does not depend on `RALPH_CHAT_REPLIES`. Gmail stays
 draft-only.
 
+The PR Review Agent reviews a small, clear change directly. A larger or riskier
+one is reviewed through lens subagents (`generalist-swe` and `red-team` always,
+plus architecture, reliability, performance, data or ML lenses by content, at
+most 5). The lenses are read-only and never post; the agent verifies their
+blocking findings, merges them and publishes one review. A lens that fails does
+not block the review. This multiplies model use on those PRs.
+
 Use [scan status](operations.md#check-scheduled-scans) to check the pollers.
 Use Multica issue and run history to verify the work they admit.
 
