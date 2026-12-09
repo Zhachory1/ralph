@@ -104,6 +104,14 @@ most 5). The lenses are read-only and never post; the agent verifies their
 blocking findings, merges them and publishes one review. A lens that fails does
 not block the review. This multiplies model use on those PRs.
 
+PRs in Fleet-scored repositories (ROKT/*) are opened body first: write the PR body from
+the repo's template and check it with the default branch's validator, push the branch
+once, wait until every check on the pushed commit is green, and only then open the PR
+(ready for review, never a draft). After the automated review reports, push again only
+for a finding that needs a fix, batched into one push, and resolve every review thread
+before the merge decision. The Implement stage, the Maintain stage and the PR Maintainer
+follow this; the Fleet Cup scores it.
+
 Use [scan status](operations.md#check-scheduled-scans) to check the pollers.
 Use Multica issue and run history to verify the work they admit.
 

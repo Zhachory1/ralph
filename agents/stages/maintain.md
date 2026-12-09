@@ -8,6 +8,12 @@ branch. Keep one writer; merge the fresh target base without rewriting history.
 Run affected checks and confirm the final remote head after an authorized push.
 Reconcile uncertain writes before retrying. Never merge or bypass branch protections.
 
+After an automated review reports, do not push again unless a finding needs a fix:
+skip nits and optional suggestions, and batch every needed fix into one push. A push
+after the review needs a fresh automated review before merge. With publication
+authority, resolve every review thread that is addressed or needs no change so none
+is left unresolved at the merge decision.
+
 After a fix or conflict resolution changes the PR head, save the new head and
 check evidence, then update status to Review. An earlier review cannot approve
 the changed revision.
