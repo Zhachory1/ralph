@@ -274,8 +274,9 @@ off) limit how often one PR is re-reviewed: once the account has that many revie
 PR, or its latest review is newer than the cooldown, a new head waits. PRs authored by
 `review_target` or `publisher_login` are never reviewed.
 Only PRs updated within that window are searched. A PR whose current head the
-`review_target` account has already reviewed on GitHub is skipped, as is any head
-listed in an optional owner-only `reviewed-heads.json` in the state directory: a
+`review_target` account has already reviewed on GitHub is skipped, as is a PR where
+that account already left an inline comment on the head or a conversation comment
+after the head commit, and any head listed in an optional owner-only `reviewed-heads.json` in the state directory: a
 JSON array of `owner/repo#number@<first 8 or all 40 head SHA characters>` strings,
 for reviews recorded somewhere other than GitHub. Unknown keys are rejected.
 
