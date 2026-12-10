@@ -15,7 +15,7 @@ ROLES = {
     "pr_review": ("PR Review Agent", "openai/gpt-6.2-sol", "agents/stages/pr-review.md"),
     "pr_maintainer": ("PR Maintainer", "openai/gpt-6.2-sol", "agents/stages/pr-maintainer.md"),
     "correspondence": ("Correspondence Agent", "openai/gpt-6.1-terra", "agents/stages/correspondence.md"),
-    "chat_triage": ("Chat Message Triage Agent", "openai/gpt-5.4-mini", "agents/stages/chat-message-triage.md"),
+    "chat_triage": ("Chat Message Triage Agent", "openai/gpt-6-luna", "agents/stages/chat-message-triage.md"),
 }
 LEGACY_AUTOPILOTS = {"Ralph Chat intake", "Ralph Gmail intake"}
 CHAT_POLICY = """
