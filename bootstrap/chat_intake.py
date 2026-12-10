@@ -5,6 +5,7 @@ import json
 import os
 import re
 import tempfile
+from urllib.parse import quote
 
 
 SPACE = re.compile(r"spaces/[A-Za-z0-9_-]{1,128}")
@@ -240,7 +241,7 @@ def alert_reason(issue, comments, worker, current):
     return (None if None in found else UNCLEAR), True
 
 
-def alerts(cli, receipts, worker, state, current):
+def alerts(cli, receipts, worker, state, current, owner_email):
     found, settled_keys = {}, {}
     for receipt in receipts.values():
         issue_id = receipt.get("issue_id") if isinstance(receipt, dict) else None
@@ -258,8 +259,8 @@ def alerts(cli, receipts, worker, state, current):
         if reason is None or key in state["announced"]:
             continue
         match = SOURCE.search(issue.get("description") or "")
-        link = ("https://mail.google.com/chat/#chat/space/" + match.group(1) + "/"
-                + match.group(2).split(".")[0]) if match else "no source link"
+        link = ("https://chat.google.com/room/" + match.group(1) + "/" + match.group(2).split(".")[0]
+                + "?authuser=" + quote(owner_email)) if match else "no source link"
         found[key] = f"- {issue.get('identifier', issue_id)}: {reason} — {link}"
     return found, settled_keys
 
@@ -275,7 +276,7 @@ def notifier(config, google, cli):
         if (not isinstance(state, dict) or set(state) != {"announced", "settled"}
                 or not isinstance(state["announced"], dict) or not isinstance(state["settled"], list)):
             raise ValueError("invalid notification state")
-        found, settled_keys = alerts(cli, receipts, config["worker_agent_id"], state, now())
+        found, settled_keys = alerts(cli, receipts, config["worker_agent_id"], state, now(), config["owner_email"])
         keys = sorted(found)[:MAX_LISTED]
         if keys:
             more = len(found) - len(keys)

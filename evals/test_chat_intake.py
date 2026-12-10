@@ -176,7 +176,8 @@ class ChatDiscoveryTests(unittest.TestCase):
             parts, params, body = sent[0]
             self.assertEqual((parts, params), (("chat", "spaces", "messages", "create"), {"parent": "spaces/mine"}))
             self.assertIn("(3)", body["text"])
-            self.assertIn("R-1: owner decision — https://mail.google.com/chat/#chat/space/dm/abc", body["text"])
+            self.assertIn("R-1: owner decision — https://chat.google.com/room/dm/abc?authuser=owner%40example.com",
+                          body["text"])
             self.assertIn("R-3: triage has not finished", body["text"])
             self.assertIn("R-6: no clear verdict", body["text"])
             self.assertNotIn("R-2", body["text"])
