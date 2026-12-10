@@ -171,7 +171,8 @@ instead of replacing it or resetting any intake state.
 
 The scan jobs above stay outside the login auto-load directories on purpose, so
 something has to load them after a reboot. `bootstrap/ralph_startup.py` installs
-the one deliberate login item for that, plus a keep-awake agent:
+the one deliberate login item for that, plus a keep-awake agent. Run it with
+Python 3.10 or newer; that interpreter's directory goes on the agent's `PATH`.
 
 ```sh
 python3 -m bootstrap.ralph_startup --repo "$PWD" --load
@@ -182,15 +183,28 @@ path changes the Compose project directory. Without `--load` it only writes
 `~/.local/bin/ralph-startup` and two LaunchAgents, so you can review them.
 
 - `com.zhach.ralph-startup` runs `ralph-startup` at login and every 10 minutes.
-  It starts Colima, the Multica and Hindsight containers, the Multica daemon,
-  then loads any of the four scan jobs that are not loaded. Every step skips what
-  is already running, and runs never overlap. Its log is
-  `~/.local/state/ralph-startup.log`.
+  It starts Colima if needed, runs Compose with `--no-recreate` (a changed
+  Compose file or image pin is applied by hand, never by the watchdog), starts
+  Hindsight only if its check fails, starts the Multica daemon if it is not
+  running, and loads any of the four scan jobs that are not loaded. A loaded job
+  runs once at load because each plist has `RunAtLoad`. The two PR jobs share a
+  non-blocking lock, so if both load at once the second waits for its next
+  interval. Runs never overlap, and the log is `~/.local/state/ralph-startup.log`.
 - `com.zhach.ralph-caffeinate` keeps the host awake, since a sleeping host
   misses scan ticks.
-- To stop the watchdog restarting things on purpose, create
-  `~/.local/state/ralph-startup.paused` and remove it to resume. Booting out a
-  scan job alone is undone within 10 minutes without it.
+
+To stop things on purpose, create `~/.local/state/ralph-startup.paused` to pause
+the whole watchdog, and remove it to resume. To stop one scan job, boot it out
+and disable it, because the watchdog skips only disabled jobs:
+
+```sh
+launchctl bootout "gui/$(id -u)/$LABEL"
+launchctl disable "gui/$(id -u)/$LABEL"
+```
+
+Re-enable with `launchctl enable` and the next tick loads it. The watchdog never
+runs `launchctl enable`, so a job you have not verified is only loaded if it was
+never disabled; verify Gmail and Chat intake before the first install.
 
 State lives in the Postgres and Hindsight volumes and the scan-state directories,
 and the containers use `unless-stopped`, so a reboot loses none of it. A run that

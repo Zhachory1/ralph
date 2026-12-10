@@ -4,7 +4,9 @@ import argparse
 import os
 from pathlib import Path
 import plistlib
+import shutil
 import subprocess
+import sys
 
 SCRIPT = Path(__file__).with_name("ralph-startup.sh")
 STARTUP = "com.zhach.ralph-startup"
@@ -12,9 +14,22 @@ KEEP_AWAKE = "com.zhach.ralph-caffeinate"
 
 
 def _write(path, data, mode):
+    # Replace, never rewrite in place: bash reads a running script incrementally.
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
-    path.chmod(mode)
+    temp = path.with_name("." + path.name + ".tmp")
+    temp.write_bytes(data)
+    temp.chmod(mode)
+    os.replace(temp, path)
+
+
+def _python_dir():
+    """Directory of the interpreter running this installer, by its stable PATH name when it has one."""
+    if sys.version_info < (3, 10):
+        raise ValueError("run the installer with Python 3.10 or newer")
+    found = shutil.which("python3")
+    if found and Path(found).resolve() == Path(sys.executable).resolve():
+        return Path(found).parent
+    return Path(sys.executable).parent
 
 
 def install(agents, bin_dir, repo, load=False):
@@ -26,10 +41,13 @@ def install(agents, bin_dir, repo, load=False):
         STARTUP: {
             "Label": STARTUP,
             "ProgramArguments": ["/bin/bash", str(script)],
-            "EnvironmentVariables": {"RALPH_REPO": str(repo)},
+            "EnvironmentVariables": {
+                "RALPH_REPO": str(repo),
+                "PATH": f"{_python_dir()}:/usr/bin:/bin:/usr/sbin:/sbin",
+            },
             "RunAtLoad": True,
             "StartInterval": 600,
-            "ProcessType": "Background",
+            "ProcessType": "Standard",
         },
         KEEP_AWAKE: {
             "Label": KEEP_AWAKE,

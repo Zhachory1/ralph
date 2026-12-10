@@ -1,60 +1,57 @@
 #!/bin/bash
 # Bring the Ralph stack up after a login or reboot, and again every 10 minutes as a watchdog.
-# Safe to run any time: every step skips what is already running. Installed by bootstrap/ralph_startup.py.
+# Installed by bootstrap/ralph_startup.py, which sets RALPH_REPO and PATH.
 # Order: Colima -> Multica + Hindsight containers -> Multica host daemon -> the four Ralph scan jobs.
+# Safe to run any time: a step that is healthy is left alone, and nothing is recreated.
 set -u
-export PATH="$HOME/.local/bin:/opt/homebrew/bin:/opt/homebrew/opt/python@3.14/libexec/bin:/usr/bin:/bin"
+export PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin"
 H="$HOME/.local/share/ralph-multica"
 M="$H/bin/multica"
-REPO="${RALPH_REPO:-$HOME/code/ralph-live-main}"
+REPO="${RALPH_REPO:?RALPH_REPO must point at the checkout the Compose stack was created from}"
 U="$(id -u)"
-LOG="$HOME/.local/state/ralph-startup.log"
 STATE="$HOME/.local/state"
+LOG="$STATE/ralph-startup.log"
 mkdir -p "$STATE"
-# Keep the log small: this also runs every 10 minutes as a watchdog.
-[ -f "$LOG" ] && [ "$(stat -f%z "$LOG")" -gt 1048576 ] && mv "$LOG" "$LOG.1"
-exec >>"$LOG" 2>&1
 say() { echo "$(date '+%F %T') $*"; }
 
 # Deliberate stop: `touch ~/.local/state/ralph-startup.paused` keeps the watchdog from restarting anything.
-[ -e "$STATE/ralph-startup.paused" ] && { say "paused by $STATE/ralph-startup.paused; nothing started"; exit 0; }
+[ -e "$STATE/ralph-startup.paused" ] && exit 0
 
-# One run at a time (login run, watchdog runs, manual runs). A dead holder's lock is taken over.
-LOCK="$STATE/ralph-startup.lock"
-if ! mkdir "$LOCK" 2>/dev/null; then
-  if kill -0 "$(cat "$LOCK/pid" 2>/dev/null)" 2>/dev/null; then say "another run is active; skipping"; exit 0; fi
-  rm -rf "$LOCK"; mkdir "$LOCK" || exit 0
-fi
-echo $$ >"$LOCK/pid"
-trap 'rm -rf "$LOCK"' EXIT
+# One run at a time. shlock takes over a lock whose holder is gone, including after a reboot.
+/usr/bin/shlock -f "$STATE/ralph-startup.lock" -p $$ || exit 0
+trap 'rm -f "$STATE/ralph-startup.lock"' EXIT
 
+[ -f "$LOG" ] && [ "$(stat -f%z "$LOG")" -gt 1048576 ] && mv "$LOG" "$LOG.1"
+exec >>"$LOG" 2>&1
 say "== ralph-startup begin"
 
-# 1. Colima (the Docker runtime). Reuses the saved profile: 4 CPU, 8 GiB, 100 GB.
+# 1. Colima (the Docker runtime). Reuses its saved profile.
 if colima status >/dev/null 2>&1; then say "colima: already running"; else say "colima: starting"; colima start || say "colima: start failed"; fi
 for _ in $(seq 1 60); do docker info >/dev/null 2>&1 && break; sleep 2; done
 docker info >/dev/null 2>&1 || { say "docker never became ready; stopping"; exit 1; }
 
-# 2. Multica stack and Hindsight memory (containers are unless-stopped; this makes sure and waits for health).
+# 2. Multica stack and Hindsight memory. --no-recreate: a changed Compose file or image pin is applied by hand,
+# never by the watchdog in the middle of a run. Hindsight is only started if its check fails, because a failed
+# start stops it.
 cd "$REPO" || { say "missing $REPO"; exit 1; }
-docker compose --env-file "$H/stack.env" -f compose/multica.yaml up -d --wait --wait-timeout 240 && say "multica stack: healthy" || say "multica stack: FAILED"
-python3 -m bootstrap.hindsight_setup start >/dev/null && say "hindsight: started" || say "hindsight: start FAILED"
-for _ in $(seq 1 30); do curl -fsS -m 3 http://localhost:8081/healthz >/dev/null 2>&1 && break; sleep 2; done
+docker compose --env-file "$H/stack.env" -f compose/multica.yaml up -d --no-recreate --wait --wait-timeout 240 && say "multica stack: healthy" || say "multica stack: FAILED"
+if python3 -m bootstrap.hindsight_setup check >/dev/null 2>&1; then say "hindsight: healthy"
+else python3 -m bootstrap.hindsight_setup start >/dev/null && say "hindsight: started" || say "hindsight: start FAILED"; fi
 
-# 3. Multica host daemon (needs the API up, so it comes after step 2).
-if "$M" --profile ralph daemon status 2>&1 | grep -q "running"; then say "multica daemon: already running"
+# 3. Multica host daemon (needs the API up, so it comes after step 2). `status` prints "... is not running." when stopped.
+if "$M" --profile ralph daemon status 2>&1 | grep -qE '\]:[[:space:]]+running'; then say "multica daemon: already running"
 else say "multica daemon: starting"; "$M" --profile ralph daemon start || say "multica daemon: start FAILED"; fi
 
-# 4. Ralph scan jobs. Loaded from the private setup dir (not LaunchAgents), as the Ralph docs require.
-# The two PR jobs share a non-blocking lock, so review loads 7 minutes after maintenance if both are being loaded now.
+# 4. Ralph scan jobs, loaded from the private setup dir. Each plist has RunAtLoad, so loading also runs it once.
+# A job that is `launchctl disable`d is left alone: to stop one job, bootout and disable it.
 load() {  # label plist
-  if launchctl print "gui/$U/$1" >/dev/null 2>&1; then say "$1: already loaded"; return 1; fi
-  launchctl enable "gui/$U/$1" && launchctl bootstrap "gui/$U" "$2" && launchctl kickstart "gui/$U/$1" && say "$1: loaded" || say "$1: load FAILED"
-  return 0
+  if launchctl print "gui/$U/$1" >/dev/null 2>&1; then say "$1: already loaded"; return; fi
+  if launchctl print-disabled "gui/$U" 2>/dev/null | grep -q "\"$1\" => disabled"; then say "$1: disabled; skipped"; return; fi
+  launchctl bootstrap "gui/$U" "$2" && say "$1: loaded" || say "$1: load FAILED"
 }
 load ai.ralph.gmail-code-intake "$H/correspondence-config/gmail.plist"
 load ai.ralph.chat-code-intake "$H/correspondence-config/chat.plist"
-if load ai.ralph.pr-maintenance-discovery "$H/pr-maintenance-discovery.plist"; then say "waiting 7 min to stagger review"; sleep 420; fi
+load ai.ralph.pr-maintenance-discovery "$H/pr-maintenance-discovery.plist"
 load ai.ralph.pr-review-discovery "$H/pr-review-discovery.plist"
 
 say "== ralph-startup done"
