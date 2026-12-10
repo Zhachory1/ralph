@@ -248,7 +248,7 @@ class MaintenanceTest(unittest.TestCase):
         with patch.object(sys, "argv", argv), patch.object(poll, "scan", return_value={}) as scan, \
                 redirect_stdout(StringIO()):
             self.assertEqual(poll.main(), 0)
-        self.assertEqual(scan.call_args.kwargs, {"apply": True, "pr": url})
+        self.assertEqual(scan.call_args.kwargs, {"apply": True, "pr": url, "lock_wait": poll.common.LOCK_WAIT_SECONDS})
 
     def check(self, identifier=1, conclusion="failure", status="completed"):
         completed = (datetime(2026, 1, 1, tzinfo=timezone.utc)

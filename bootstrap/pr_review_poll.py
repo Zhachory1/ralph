@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import urlsplit
 
 
@@ -23,6 +24,8 @@ REVIEWED = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]{0,9}@(?:[0-9a
 SIGNALS = ("review-requested", "assigned")
 DEFAULT_MAX_AGE_DAYS = 7
 DEFAULT_MAX_REVIEWS_PER_PR = 3
+LOCK_WAIT_SECONDS = 600
+LOCK_POLL_SECONDS = 2
 DEFAULT_REVIEW_COOLDOWN_MINUTES = 30
 
 
@@ -626,7 +629,7 @@ def resume_prepared(cli, issue, workspace, agent, intent, intent_path, found, ev
 
 
 @contextmanager
-def state_guard(state_dir, *, require_existing=False):
+def state_guard(state_dir, *, require_existing=False, wait=0):
     directory = Path(state_dir)
     resolved = directory.resolve()
     if any((p / ".git").exists() for p in (resolved, *resolved.parents)):
@@ -648,14 +651,22 @@ def state_guard(state_dir, *, require_existing=False):
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
                 or stat.S_IMODE(info.st_mode) & 0o077):
             raise ValueError("lock must be owner-only")
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(LOCK_POLL_SECONDS)
         yield directory / "intent.json"
 
 
-def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False, pr=None):
+def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False, pr=None, lock_wait=0):
     validate_scope(scope)
     target = parse_pr(pr) if pr is not None else None
-    with state_guard(state_dir, require_existing=target is not None) as intent_path:
+    with state_guard(state_dir, require_existing=target is not None, wait=lock_wait) as intent_path:
         reviewed = load_reviewed(state_dir)
         agent = context(scope, workspace, runtime, gh, cli)
         found = [target] if target else candidates(gh, scope)
@@ -844,7 +855,7 @@ def main():
     try:
         scope = load_scope(args.config)
         print(json.dumps(scan(scope, args.workspace, args.runtime, args.state_dir,
-                              gh, cli, apply=args.apply, pr=args.pr)))
+                              gh, cli, apply=args.apply, pr=args.pr, lock_wait=LOCK_WAIT_SECONDS)))
     except Exception:
         print("Review intake stopped; inspect native state before retrying.", file=sys.stderr)
         return 1

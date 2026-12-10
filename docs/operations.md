@@ -225,7 +225,8 @@ catch-up scans. Each subsequent scan reconciles current eligible state.
 
 Both jobs use the same `pr-review-state` directory: its legacy name now covers
 both PR intake flows. Do not split their lock/intent across independent state
-directories. A pending write belongs to its recorded flow; the other flow stops
+directories. A scan that finds the lock held by the other flow waits up to ten
+minutes, then stops without changing anything; the next interval retries. A pending write belongs to its recorded flow; the other flow stops
 without consuming it.
 
 Keep the shared lock and uncertain-write intent outside Git. After an unknown

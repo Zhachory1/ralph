@@ -12,6 +12,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -148,9 +150,9 @@ class PollTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.gh, self.native = GitHub(), Native()
 
-    def scan(self, apply=True, state_dir=None, pr=None):
+    def scan(self, apply=True, state_dir=None, pr=None, **kwargs):
         return poll.scan(deepcopy(SCOPE), "ws", "rt", state_dir or self.temp.name,
-                         self.gh, self.native, apply=apply, pr=pr)
+                         self.gh, self.native, apply=apply, pr=pr, **kwargs)
 
     def test_targeted_url_validation(self):
         self.assertEqual(poll.parse_pr("https://GITHUB.COM/Owner/Repo/pull/7"), ("Owner/Repo", 7))
@@ -371,6 +373,49 @@ class PollTest(unittest.TestCase):
         self.assertFalse(self.native.writes)
         with poll.state_guard(self.temp.name):
             pass
+
+    def test_state_guard_can_wait_for_the_lock_up_to_a_limit(self):
+        held, release = threading.Event(), threading.Event()
+
+        def hold():
+            with poll.state_guard(self.temp.name):
+                held.set()
+                release.wait(5)
+
+        holder = threading.Thread(target=hold)
+        holder.start()
+        held.wait(5)
+        try:
+            with patch.object(poll, "LOCK_POLL_SECONDS", 0.01):
+                started = time.monotonic()
+                with self.assertRaises(OSError):
+                    with poll.state_guard(self.temp.name, wait=0.1):
+                        self.fail("acquired a held lock")
+                self.assertGreaterEqual(time.monotonic() - started, 0.1)
+                threading.Timer(0.1, release.set).start()
+                with poll.state_guard(self.temp.name, wait=5) as intent:
+                    self.assertEqual(intent, Path(self.temp.name) / "intent.json")
+        finally:
+            release.set()
+            holder.join()
+
+    def test_scan_passes_its_lock_wait_to_the_guard(self):
+        seen = []
+
+        class Stop(Exception):
+            pass
+
+        def guard(state_dir, **kwargs):
+            seen.append(kwargs)
+            raise Stop
+
+        with patch.object(poll, "state_guard", guard):
+            with self.assertRaises(Stop):
+                self.scan(lock_wait=7)
+            with self.assertRaises(Stop):
+                self.scan()
+        self.assertEqual([k.get("wait") for k in seen], [7, 0])
+        self.assertTrue(0 < poll.LOCK_WAIT_SECONDS < 900)
 
     def test_shared_state_guard_preserves_filesystem_checks(self):
         root = Path(self.temp.name)
@@ -1393,8 +1438,9 @@ class PollTest(unittest.TestCase):
         argv = ["poll", "--cli", "/cli", "--profile", "profile", "--workspace", "ws",
                 "--runtime", "rt", "--config", str(config), "--state-dir", self.temp.name,
                 "--pr", URL]
-        def scan(scope, workspace, runtime, directory, gh, cli, apply=False, pr=None):
+        def scan(scope, workspace, runtime, directory, gh, cli, apply=False, pr=None, lock_wait=0):
             self.assertEqual(pr, URL)
+            self.assertEqual(lock_wait, poll.LOCK_WAIT_SECONDS)
             cli("issue", "create", "--description-stdin", stdin="private description")
             return {}
         with patch.object(sys, "argv", argv), patch.object(poll, "scan", scan), \
