@@ -472,10 +472,11 @@ def description(data):
             "text.\n\n" + common.STARTUP_BRIEF + "\n\n" + COMPLETION_BRIEF + "\n\n" + common.NOTIFY_BRIEF)
 
 
-def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False, pr=None):
+def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False, pr=None, lock_wait=0):
     validate_config(scope)
     target = common.parse_pr(pr) if pr is not None else None
-    with common.state_guard(state_dir, require_existing=target is not None) as intent_path:
+    with common.state_guard(state_dir, require_existing=target is not None,
+                            wait=lock_wait) as intent_path:
         agent = common.context(scope, workspace, runtime, gh, cli,
                                agent_name="PR Maintainer", validator=validate_config)
         author = gh("users/" + scope["author_login"])
@@ -689,7 +690,8 @@ def main():
 
     try:
         print(json.dumps(scan(load_config(args.config), args.workspace, args.runtime,
-                              args.state_dir, gh, cli, apply=args.apply, pr=args.pr)))
+                              args.state_dir, gh, cli, apply=args.apply, pr=args.pr,
+                              lock_wait=common.LOCK_WAIT_SECONDS)))
     except Exception:
         print("Maintenance intake stopped; inspect native state before retrying.", file=sys.stderr)
         return 1
