@@ -1,7 +1,10 @@
 """Discover eligible Google Chat messages without sending or reading history."""
 
 from datetime import datetime, timedelta, timezone
+import json
+import os
 import re
+import tempfile
 
 
 SPACE = re.compile(r"spaces/[A-Za-z0-9_-]{1,128}")
@@ -9,6 +12,12 @@ USER = re.compile(r"users/[0-9]{1,128}")
 MESSAGE = re.compile(r"spaces/[A-Za-z0-9_-]{1,128}/messages/[A-Za-z0-9_.-]{1,256}")
 TIMESTAMP = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?Z")
 COMMON = {"workspace_id", "owner_user_id", "worker_agent_id", "owner_email", "google_config_dir"}
+SOURCE = re.compile(r"spaces/([A-Za-z0-9_-]{1,128})/messages/([A-Za-z0-9_-]{1,256})")
+NEEDS_OWNER = (("owner decision", "owner decision"), ("needs owner", "owner decision"),
+               ("owner needs", "owner decision"), ("larger work", "larger work"))
+STALLED_AFTER = timedelta(minutes=30)
+UNCLEAR = "no clear verdict"
+MAX_LISTED = 20
 ACKS = {"thanks", "thanks!", "thank you", "thank you!", "ok", "ok!", "okay", "okay!", "👍"}
 IDLE_MARGIN = timedelta(minutes=10)
 MAX_PAGES = 100
@@ -39,8 +48,10 @@ def instant(value):
 def validate_config(config):
     required = COMMON | {"owner_chat_user", "identity_space", "selected_spaces"}
     if (not isinstance(config, dict)
-            or set(config) not in (required, required | {"all_group_mentions"})
+            or not required <= set(config) <= required | {"all_group_mentions", "notify_space"}
             or type(config.get("all_group_mentions", False)) is not bool
+            or ("notify_space" in config and (not isinstance(config["notify_space"], str)
+                                              or not SPACE.fullmatch(config["notify_space"])))
             or not isinstance(config["owner_chat_user"], str)
             or not USER.fullmatch(config["owner_chat_user"])
             or not isinstance(config["identity_space"], str)
@@ -196,9 +207,93 @@ def discover(google, config, cursor):
     return {"activation_at": cursor["activation_at"], "spaces": updated}, sources
 
 
+def verdict(text):
+    """Why one triage comment needs the owner; None when it implies no owner action."""
+    lowered = text.casefold()
+    for phrase, label in NEEDS_OWNER:
+        if phrase in lowered:
+            return label
+    if "no reply" in lowered or "routine reply" in lowered:
+        return None
+    return UNCLEAR
+
+
+def alert_reason(issue, comments, worker, current):
+    """The reason to tell the owner about this issue, None for no alert, and whether it is settled."""
+    status = issue.get("status")
+    if status in ("done", "cancelled"):
+        return None, True
+    if status != "in_review":
+        try:
+            updated = datetime.strptime(issue["updated_at"][:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+        except (KeyError, TypeError, ValueError):
+            return "triage has not finished", False
+        late = current - updated > STALLED_AFTER
+        return ("triage has not finished" if late else None), False
+    found = [verdict(c["content"]) for c in comments
+             if c.get("author_id") == worker and isinstance(c.get("content"), str)]
+    reasons = [r for r in found if r not in (None, UNCLEAR)]
+    if reasons:
+        return reasons[0], True
+    return (None if None in found else UNCLEAR), True
+
+
+def alerts(cli, receipts, worker, state, current):
+    found, settled_keys = {}, {}
+    for receipt in receipts.values():
+        issue_id = receipt.get("issue_id") if isinstance(receipt, dict) else None
+        if not issue_id or issue_id in state["settled"]:
+            continue
+        issue = cli("issue", "get", issue_id)
+        comments = []
+        if issue.get("status") == "in_review":
+            listed = cli("issue", "comment", "list", issue_id, "--compact", "--full")
+            comments = listed if isinstance(listed, list) else listed.get("comments", [])
+        reason, settled = alert_reason(issue, comments, worker, current)
+        key = issue_id + ":" + str(reason)
+        if settled:
+            settled_keys[issue_id] = None if reason is None or key in state["announced"] else key
+        if reason is None or key in state["announced"]:
+            continue
+        match = SOURCE.search(issue.get("description") or "")
+        link = ("https://mail.google.com/chat/#chat/space/" + match.group(1) + "/"
+                + match.group(2).split(".")[0]) if match else "no source link"
+        found[key] = f"- {issue.get('identifier', issue_id)}: {reason} — {link}"
+    return found, settled_keys
+
+
+def notifier(config, google, cli):
+    space = config.get("notify_space")
+    if space is None:
+        return None
+
+    def after(receipts, state_dir):
+        path = state_dir / "notified.json"
+        state = json.loads(path.read_text()) if path.exists() else {"announced": {}, "settled": []}
+        if (not isinstance(state, dict) or set(state) != {"announced", "settled"}
+                or not isinstance(state["announced"], dict) or not isinstance(state["settled"], list)):
+            raise ValueError("invalid notification state")
+        found, settled_keys = alerts(cli, receipts, config["worker_agent_id"], state, now())
+        keys = sorted(found)[:MAX_LISTED]
+        if keys:
+            more = len(found) - len(keys)
+            text = ("Chat triage needs you (" + str(len(found)) + "):\n" + "\n".join(found[k] for k in keys)
+                    + ("\nand " + str(more) + " more" if more else ""))
+            google("chat", "spaces", "messages", "create", params={"parent": space}, body={"text": text})
+            state["announced"].update({k: stamp(now()) for k in keys})
+        state["settled"] += [i for i, k in settled_keys.items() if k is None or k in keys]
+        fd, name = tempfile.mkstemp(prefix=".notified-", dir=state_dir)
+        with os.fdopen(fd, "w") as out:
+            os.fchmod(out.fileno(), 0o600)
+            json.dump(state, out, sort_keys=True)
+        os.replace(name, path)
+
+    return after
+
+
 def main():
     from bootstrap.correspondence_intake import main as intake_main
-    return intake_main("chat", validate_config, discover)
+    return intake_main("chat", validate_config, discover, notifier)
 
 
 if __name__ == "__main__":

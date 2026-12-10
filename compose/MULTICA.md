@@ -447,7 +447,15 @@ entries add real owner mentions from those group spaces. Set
 `"all_group_mentions": true` (setup: `google.chat_all_group_mentions`) to accept
 real owner mentions from every joined group space instead. Only an `@`-mention
 of the owner qualifies; `@all` and team mentions do not. Quiet spaces are
-skipped using their last-active time, so a scan lists only spaces with new activity. Keep Chat state
+skipped using their last-active time, so a scan lists only spaces with new activity.
+
+Set `"notify_space": "spaces/..."` (setup: `google.chat_notify_space`) to have an
+`--apply` scan post one message to that space for each triage issue that needs
+the owner: an owner decision, a larger-work candidate, an unclear verdict, or
+triage that has not finished after 30 minutes. A message lists the issue
+identifier, the reason and a link to the source message, never message text.
+Each issue is announced once per reason, tracked in `notified.json` beside the
+scan state. Use a space only the owner can read. Keep Chat state
 separate from Gmail state.
 
 Pause the old model-driven Chat intake and reconcile existing work before

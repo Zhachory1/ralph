@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+from pathlib import Path
 import re
 import stat
 import subprocess
@@ -64,7 +65,7 @@ def verify_issue(cli, config, issue, title, payload_hash):
         raise ValueError("missing native assignment run")
 
 
-def run_intake(channel, config, state_dir, google, cli, discover, *, seed=False, apply=False):
+def run_intake(channel, config, state_dir, google, cli, discover, *, seed=False, apply=False, after=None):
     validate_common(config)
     profile = getattr(cli, "profile", None)
     if (not isinstance(channel, str) or channel not in ROLES
@@ -173,10 +174,12 @@ def run_intake(channel, config, state_dir, google, cli, discover, *, seed=False,
         if not result["deferred"]:
             state["cursor"] = cursor
             save_intent(path, state)
+        if after is not None:
+            after(state["receipts"], Path(state_dir))
         return result
 
 
-def main(channel, validate_config, discover):
+def main(channel, validate_config, discover, after=None):
     parser = argparse.ArgumentParser()
     for name in ("config", "state-dir", "cli", "profile"):
         parser.add_argument("--" + name, required=True)
@@ -197,7 +200,7 @@ def main(channel, validate_config, discover):
                                     check=True, timeout=120, env=env, cwd=cwd)
             return json.loads(result.stdout)
 
-        def google(*parts, params=None):
+        def google(*parts, params=None, body=None):
             if os.path.lexists("/.env"):
                 raise ValueError("root dotenv prevents isolated Google authentication")
             env = {k: v for k, v in os.environ.items()
@@ -206,6 +209,8 @@ def main(channel, validate_config, discover):
             command = ["gws", *parts]
             if params is not None:
                 command += ["--params", json.dumps(params)]
+            if body is not None:
+                command += ["--json", json.dumps(body)]
             try:
                 return run(command, env=env, cwd="/")
             except subprocess.CalledProcessError as exc:
@@ -227,8 +232,9 @@ def main(channel, validate_config, discover):
                         *parts, "--output", "json"], stdin, env)
 
         cli.profile = args.profile
+        hook = after(config, google, cli) if after and args.apply else None
         print(json.dumps(run_intake(channel, config, args.state_dir, google, cli, discover,
-                                    seed=args.seed, apply=args.apply)))
+                                    seed=args.seed, apply=args.apply, after=hook)))
     except Exception:
         print("Correspondence intake stopped; reconcile state before retrying.", file=sys.stderr)
         return 1
