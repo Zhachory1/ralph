@@ -99,6 +99,40 @@ class ChatDiscoveryTests(unittest.TestCase):
         scanned = [p["parent"] for parts, p in google.calls if "messages" in parts]
         self.assertEqual(scanned, ["spaces/dm", "spaces/group"])
 
+    def test_all_group_mentions_scans_every_group_and_skips_idle_spaces(self):
+        mention = {"type": "USER_MENTION", "userMention": {
+            "type": "MENTION", "user": {"name": "users/123"}}}
+        everyone = {"type": "USER_MENTION", "userMention": {
+            "type": "MENTION_ALL", "user": {"name": "users/all"}}}
+        other = {"type": "USER_MENTION", "userMention": {
+            "type": "MENTION", "user": {"name": "users/999"}}}
+        spaces = [{"name": "spaces/group", "spaceType": "SPACE", "lastActiveTime": "2026-01-01T00:02:00Z"},
+                  {"name": "spaces/other", "spaceType": "GROUP_CHAT", "lastActiveTime": "2026-01-01T00:02:00Z"},
+                  {"name": "spaces/idle", "spaceType": "SPACE", "lastActiveTime": "2025-12-01T00:00:00Z"},
+                  {"name": "spaces/unknown", "spaceType": "SPACE"}]
+        google = Google(spaces=spaces, messages={
+            "spaces/group": [message("spaces/group", "mine", annotations=[mention]),
+                             message("spaces/group", "all", annotations=[everyone]),
+                             message("spaces/group", "other", annotations=[other]),
+                             message("spaces/group", "plain", "@owner hi")],
+            "spaces/other": [message("spaces/other", "mine", annotations=[other, mention])],
+            "spaces/unknown": [message("spaces/unknown", "mine", annotations=[mention])],
+            "spaces/idle": [message("spaces/idle", "mine", annotations=[mention])],
+        })
+        config = {**CONFIG, "selected_spaces": [], "all_group_mentions": True}
+        cursor, sources = self.scan(google, config=config)
+        self.assertEqual({s for s, _ in sources},
+                         {"spaces/group/messages/mine", "spaces/other/messages/mine",
+                          "spaces/unknown/messages/mine"})
+        scanned = [p["parent"] for parts, p in google.calls if "messages" in parts]
+        self.assertEqual(scanned, ["spaces/group", "spaces/other", "spaces/unknown"])
+        self.assertEqual(cursor["spaces"]["spaces/idle"], "2026-01-01T00:02:00Z")
+
+        _, none = self.scan(Google(spaces=spaces, messages=google.messages))
+        self.assertEqual({s for s, _ in none}, {"spaces/group/messages/mine"})
+        with self.assertRaises(ValueError):
+            chat_intake.validate_config({**CONFIG, "all_group_mentions": "yes"})
+
     def test_first_dm_and_nanosecond_boundaries(self):
         google = Google(messages={"spaces/dm": [
             message("spaces/dm", "old", time="2025-12-31T23:59:59.999999999Z"),
