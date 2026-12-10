@@ -278,7 +278,7 @@ class IntegrationsTest(unittest.TestCase):
             self.assertIn("GOOGLE_APPLICATION_CREDENTIALS", native.agents[result["roles"][role]]["instructions"])
             self.assertIn("/.env", native.agents[result["roles"][role]]["instructions"])
         triage = native.agents[result["roles"]["chat_triage"]]
-        self.assertEqual((triage["name"], triage["model"]), ("Chat Message Triage Agent", "openai/gpt-5.4-mini"))
+        self.assertEqual((triage["name"], triage["model"]), ("Chat Message Triage Agent", "openai/gpt-6-luna"))
         self.assertIn("Do not discover or poll", triage["instructions"])
         self.assertIn("Never send", native.agents[result["roles"]["correspondence"]]["instructions"])
         self.assertFalse(any("messages" in args or "history" in args for args in provider.calls))

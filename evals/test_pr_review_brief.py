@@ -43,7 +43,9 @@ class PrReviewBriefTest(unittest.TestCase):
     def test_only_p1_findings_block_and_everything_else_is_labelled_non_blocking(self):
         text = brief()
         for phrase in ("Blocking means P1 only", "incorrect behavior, data loss or corruption, a security hole "
-                       "or a production incident", "Request changes (event `REQUEST_CHANGES`) only for a P1 finding",
+                       "or a production incident", "Never submit GitHub Request Changes",
+                       "submit a GitHub review with event `COMMENT`",
+                       "the only permitted review events are `COMMENT` and `APPROVE`",
                        "non-blocking", "Non-blocking heading", "do not change the verdict",
                        "if there is no P1 finding, approve", "only if you verify it against the code"):
             with self.subTest(phrase=phrase):
