@@ -101,11 +101,13 @@ def mentioned(message, owner):
         if annotation.get("type") != "USER_MENTION":
             continue
         mention = annotation.get("userMention")
-        if not isinstance(mention, dict) or not isinstance(mention.get("user"), dict):
+        if not isinstance(mention, dict):
             raise ValueError("invalid Chat mention")
-        if not isinstance(mention["user"].get("name"), str):
-            raise ValueError("invalid Chat mention")
-        if mention.get("type") == "MENTION" and mention["user"].get("name") == owner:
+        # Mentions that name no single user, such as a team or group, are not mentions of the owner.
+        user = mention.get("user")
+        if not isinstance(user, dict) or not isinstance(user.get("name"), str):
+            continue
+        if mention.get("type") == "MENTION" and user["name"] == owner:
             return True
     return False
 

@@ -219,6 +219,22 @@ class ChatDiscoveryTests(unittest.TestCase):
             self.assertEqual(len(sent), 2)
         self.assertIsNone(chat_intake.notifier(CONFIG, google, cli))
 
+    def test_mentions_that_name_no_single_user_do_not_fail_the_scan(self):
+        mention = {"type": "USER_MENTION", "userMention": {
+            "type": "MENTION", "user": {"name": "users/123"}}}
+        for shape in ({"type": "USER_MENTION", "userMention": {"type": "MENTION"}},
+                      {"type": "USER_MENTION", "userMention": {"type": "MENTION", "user": {"displayName": "team"}}},
+                      {"type": "USER_MENTION", "userMention": {"type": "MENTION", "user": None}}):
+            with self.subTest(shape=shape):
+                google = Google(messages={"spaces/group": [
+                    message("spaces/group", "team", annotations=[shape]),
+                    message("spaces/group", "both", annotations=[shape, mention])]})
+                _, sources = self.scan(google)
+                self.assertEqual([s for s, _ in sources], ["spaces/group/messages/both"])
+        with self.assertRaises(ValueError):
+            self.scan(Google(messages={"spaces/group": [
+                message("spaces/group", "bad", annotations=[{"type": "USER_MENTION", "userMention": "x"}])]}))
+
     def test_first_dm_and_nanosecond_boundaries(self):
         google = Google(messages={"spaces/dm": [
             message("spaces/dm", "old", time="2025-12-31T23:59:59.999999999Z"),
