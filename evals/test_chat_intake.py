@@ -133,6 +133,92 @@ class ChatDiscoveryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             chat_intake.validate_config({**CONFIG, "all_group_mentions": "yes"})
 
+    def test_verdicts_distinguish_owner_work_from_no_action(self):
+        verdict = chat_intake.verdict
+        self.assertEqual(verdict("Triage result: owner decision.\nDisposition: no reply."), "owner decision")
+        self.assertEqual(verdict("Decision: larger work candidate; no reply sent."), "larger work")
+        self.assertEqual(verdict("No reply needed."), None)
+        self.assertEqual(verdict("Disposition: routine reply, handed off."), None)
+        self.assertEqual(verdict("Here is the link."), chat_intake.UNCLEAR)
+
+    def test_notifier_announces_each_reason_once_and_settles_finished_issues(self):
+        issues = {
+            "a": {"id": "a", "identifier": "R-1", "status": "in_review", "updated_at": "2026-01-01T00:00:00Z",
+                  "description": "source spaces/dm/messages/abc.abc"},
+            "b": {"id": "b", "identifier": "R-2", "status": "in_review", "updated_at": "2026-01-01T00:00:00Z"},
+            "c": {"id": "c", "identifier": "R-3", "status": "todo", "updated_at": "2026-01-01T00:00:00Z"},
+            "d": {"id": "d", "identifier": "R-4", "status": "todo", "updated_at": "2026-01-01T00:30:00Z"},
+            "e": {"id": "e", "identifier": "R-5", "status": "cancelled", "updated_at": "2026-01-01T00:00:00Z"},
+            "f": {"id": "f", "identifier": "R-6", "status": "in_review", "updated_at": "2026-01-01T00:00:00Z"},
+        }
+        comments = {"a": [{"author_id": "w", "content": "owner decision"}, {"author_id": "o", "content": "ok"}],
+                    "b": [{"author_id": "w", "content": "No reply"}, {"author_id": "w", "content": "link"}],
+                    "f": []}
+        sent, fetched = [], []
+
+        def cli(*parts):
+            fetched.append(parts)
+            if parts[:2] == ("issue", "get"):
+                return issues[parts[2]]
+            return comments[parts[3]]
+
+        def google(*parts, params=None, body=None):
+            sent.append((parts, params, body))
+            return {}
+
+        receipts = {k: {"issue_id": k, "payload_hash": "x"} for k in issues}
+        config = {**CONFIG, "notify_space": "spaces/mine", "worker_agent_id": "w"}
+        after = chat_intake.notifier(config, google, cli)
+        with tempfile.TemporaryDirectory() as home, patch.object(
+                chat_intake, "now", return_value=datetime(2026, 1, 1, 0, 45, tzinfo=timezone.utc)):
+            after(receipts, Path(home))
+            self.assertEqual(len(sent), 1)
+            parts, params, body = sent[0]
+            self.assertEqual((parts, params), (("chat", "spaces", "messages", "create"), {"parent": "spaces/mine"}))
+            self.assertIn("(3)", body["text"])
+            self.assertIn("R-1: owner decision — https://mail.google.com/chat/#chat/space/dm/abc", body["text"])
+            self.assertIn("R-3: triage has not finished", body["text"])
+            self.assertIn("R-6: no clear verdict", body["text"])
+            self.assertNotIn("R-2", body["text"])
+            fetched.clear()
+            after(receipts, Path(home))
+            self.assertEqual(len(sent), 1)
+            self.assertEqual({p[2] for p in fetched if p[:2] == ("issue", "get")}, {"c", "d"})
+            issues["c"]["status"] = "in_review"
+            comments["c"] = [{"author_id": "w", "content": "larger work"}]
+            after(receipts, Path(home))
+            self.assertEqual(len(sent), 2)
+            self.assertIn("R-3: larger work", sent[1][2]["text"])
+            self.assertEqual(oct((Path(home) / "notified.json").stat().st_mode & 0o777), "0o600")
+
+    def test_notifier_failure_keeps_issues_unannounced_and_overflow_is_not_lost(self):
+        issues = {str(i): {"id": str(i), "identifier": f"R-{i}", "status": "in_review"} for i in range(25)}
+        cli = lambda *parts: (issues[parts[2]] if parts[:2] == ("issue", "get")
+                              else [{"author_id": "w", "content": "owner decision"}])  # noqa: E731
+        sent = []
+        broken = [True]
+
+        def google(*parts, params=None, body=None):
+            if broken[0]:
+                raise RuntimeError("down")
+            sent.append(body["text"])
+
+        receipts = {k: {"issue_id": k, "payload_hash": "x"} for k in issues}
+        after = chat_intake.notifier({**CONFIG, "notify_space": "spaces/mine", "worker_agent_id": "w"}, google, cli)
+        with tempfile.TemporaryDirectory() as home:
+            with self.assertRaises(RuntimeError):
+                after(receipts, Path(home))
+            self.assertFalse((Path(home) / "notified.json").exists())
+            broken[0] = False
+            after(receipts, Path(home))
+            self.assertIn("and 5 more", sent[0])
+            after(receipts, Path(home))
+            self.assertEqual(len(sent), 2)
+            self.assertNotIn("and", sent[1].split("\n", 1)[1].replace("and 0", ""))
+            after(receipts, Path(home))
+            self.assertEqual(len(sent), 2)
+        self.assertIsNone(chat_intake.notifier(CONFIG, google, cli))
+
     def test_first_dm_and_nanosecond_boundaries(self):
         google = Google(messages={"spaces/dm": [
             message("spaces/dm", "old", time="2025-12-31T23:59:59.999999999Z"),
@@ -245,8 +331,11 @@ class ChatDiscoveryTests(unittest.TestCase):
             with patch.object(chat_intake, "now", return_value=datetime(2026, 1, 1, tzinfo=timezone.utc)):
                 run_intake("chat", config, state, google, native, chat_intake.discover, seed=True)
             self.assertFalse(native.calls)
+            hooked = []
             self.assertEqual(
-                run_intake("chat", config, state, google, native, chat_intake.discover, apply=True)["admitted"], 1)
+                run_intake("chat", config, state, google, native, chat_intake.discover, apply=True,
+                           after=lambda receipts, directory: hooked.append((len(receipts), directory)))["admitted"], 1)
+            self.assertEqual(hooked, [(1, state)])
             self.assertIn("spaces/dm/messages/request", native.issues[0]["description"])
             self.assertNotIn("question?", native.issues[0]["description"])
             native.calls.clear()

@@ -319,6 +319,19 @@ class SetupTest(unittest.TestCase):
         chat = json.loads((self.home / "correspondence-config" / "chat.json").read_text())
         self.assertIs(chat["all_group_mentions"], True)
 
+    def test_notify_space_must_be_a_chat_space_and_reaches_the_chat_scan_config(self):
+        self.config["google"]["chat_notify_space"] = "https://example.invalid/room"
+        self.config_path.write_text(json.dumps(self.config))
+        with self.assertRaises(ralph_setup.Blocker):
+            self.run_setup()
+        self.config["google"]["chat_notify_space"] = "spaces/mine"
+        self.config_path.write_text(json.dumps(self.config))
+        self.run_setup()
+        chat = json.loads((self.home / "correspondence-config" / "chat.json").read_text())
+        gmail = json.loads((self.home / "correspondence-config" / "gmail.json").read_text())
+        self.assertEqual(chat["notify_space"], "spaces/mine")
+        self.assertNotIn("notify_space", gmail)
+
     def test_chat_replies_requires_an_explicit_boolean(self):
         for value in (True, False, "true", 1, None):
             with self.subTest(value=value):
