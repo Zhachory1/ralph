@@ -46,6 +46,9 @@ class GitHub:
         self.events = [[{"id": 55, "event": "review_requested", "created_at": "2026-01-01T00:00:00Z",
                          "requested_reviewer": {"login": "reviewer"}}]]
         self.reviews = [[]]
+        self.inline = [[]]
+        self.comments = [[]]
+        self.head_commit = {"commit": {"committer": {"date": "2026-01-01T00:00:00Z"}}}
 
     def __call__(self, endpoint, *, paginate=False, query=None):
         self.calls.append((endpoint, paginate, query))
@@ -57,6 +60,12 @@ class GitHub:
             return deepcopy(self.events)
         if endpoint == "repos/owner/repo/pulls/7/reviews":
             return deepcopy(self.reviews)
+        if endpoint == "repos/owner/repo/pulls/7/comments":
+            return deepcopy(self.inline)
+        if endpoint == "repos/owner/repo/issues/7/comments":
+            return deepcopy(self.comments)
+        if endpoint == "repos/owner/repo/commits/head":
+            return deepcopy(self.head_commit)
         if endpoint == "repos/owner/repo/pulls/7":
             return deepcopy(self.pull)
         raise AssertionError(endpoint)
@@ -830,6 +839,25 @@ class PollTest(unittest.TestCase):
         self.assertIsNotNone(poll.fresh(self.gh, {**SCOPE, "review_cooldown_minutes": 0}, "owner/repo", 7))
         self.gh.reviews = [[review("a", stamp(31))]]
         self.assertIsNotNone(poll.fresh(self.gh, SCOPE, "owner/repo", 7))
+
+    def test_existing_comment_without_a_new_head_is_skipped(self):
+        def inline(commit, user="reviewer"):
+            return {"user": {"login": user}, "commit_id": commit}
+        def comment(at, user="reviewer"):
+            return {"user": {"login": user}, "created_at": at}
+        self.assertIsNotNone(poll.fresh(self.gh, SCOPE, "owner/repo", 7))
+        self.gh.inline = [[inline("older"), inline("head", user="someone-else")]]
+        self.assertIsNotNone(poll.fresh(self.gh, SCOPE, "owner/repo", 7))
+        self.gh.inline = [[inline("older"), inline("head", user="Reviewer")]]
+        self.assertIsNone(poll.fresh(self.gh, SCOPE, "owner/repo", 7))
+        self.gh.inline = [[]]
+        self.gh.comments = [[comment("2025-12-31T23:59:59Z"), comment("2026-02-01T00:00:00Z", "someone-else")]]
+        self.assertIsNotNone(poll.fresh(self.gh, SCOPE, "owner/repo", 7))
+        self.gh.comments = [[comment("2026-01-01T00:00:01Z", "Reviewer")]]
+        self.assertIsNone(poll.fresh(self.gh, SCOPE, "owner/repo", 7))
+        self.gh.comments = [[comment("not-a-time")]]
+        with self.assertRaises(ValueError):
+            poll.fresh(self.gh, SCOPE, "owner/repo", 7)
 
     def test_review_restraint_scope_keys_are_optional_and_bounded(self):
         poll.validate_scope({**SCOPE, "max_reviews_per_pr": 1, "review_cooldown_minutes": 0})

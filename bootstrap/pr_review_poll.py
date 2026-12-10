@@ -248,6 +248,34 @@ def review_history(gh, repo, number, login):
             and ((r.get("user") or {}).get("login") or "").lower() == login.lower()]
 
 
+def commented_on_head(gh, repo, number, login, head):
+    """True when the account already commented on this head: an inline comment on it, or a
+    conversation comment made after the head commit. Formal reviews are covered by review_history."""
+    def own(endpoint):
+        pages = gh(endpoint, paginate=True)
+        if not isinstance(pages, list) or any(not isinstance(p, list) for p in pages):
+            raise ValueError("invalid pull request comments")
+        return [c for page in pages for c in page if isinstance(c, dict)
+                and ((c.get("user") or {}).get("login") or "").lower() == login.lower()]
+    if any(c.get("commit_id") == head for c in own(f"repos/{repo}/pulls/{number}/comments")):
+        return True
+    conversation = own(f"repos/{repo}/issues/{number}/comments")
+    if not conversation:
+        return False
+    commit = gh(f"repos/{repo}/commits/{head}")
+    committed = (((commit or {}).get("commit") or {}).get("committer") or {}).get("date")
+    if not isinstance(committed, str) or not committed.endswith("Z"):
+        raise ValueError("invalid head commit time")
+    cutoff = datetime.fromisoformat(committed[:-1] + "+00:00")
+    for comment in conversation:
+        at = comment.get("created_at")
+        if not isinstance(at, str) or not at.endswith("Z"):
+            raise ValueError("invalid comment time")
+        if datetime.fromisoformat(at[:-1] + "+00:00") >= cutoff:
+            return True
+    return False
+
+
 def too_many_or_too_soon(scope, history, head):
     """True when the account already reviewed this head, hit the per-PR cap, or reviewed too recently."""
     if any(commit == head for commit, _ in history):
@@ -288,7 +316,8 @@ def fresh(gh, scope, repo, number, reviewed=frozenset()):
             or not isinstance(base_sha, str) or not base_sha or url.lower() != expected_url.lower()):
         raise ValueError("invalid pull request identity")
     if (any(f"{repo.lower()}#{number}@{head[:k].lower()}" in reviewed for k in (8, 40))
-            or too_many_or_too_soon(scope, review_history(gh, repo, number, scope["review_target"]), head)):
+            or too_many_or_too_soon(scope, review_history(gh, repo, number, scope["review_target"]), head)
+            or commented_on_head(gh, repo, number, scope["review_target"], head)):
         return None
     added, removed, who = (("assigned", "unassigned", "assignee") if assigned else
                            ("review_requested", "review_request_removed", "requested_reviewer"))
