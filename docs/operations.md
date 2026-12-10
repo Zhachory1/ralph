@@ -167,6 +167,38 @@ auto-load directories; loading them does not install login items. If setup
 reports that an existing role, launcher or plist differs, inspect that record
 instead of replacing it or resetting any intake state.
 
+## Start on boot and self-heal
+
+The scan jobs above stay outside the login auto-load directories on purpose, so
+something has to load them after a reboot. `bootstrap/ralph_startup.py` installs
+the one deliberate login item for that, plus a keep-awake agent:
+
+```sh
+python3 -m bootstrap.ralph_startup --repo "$PWD" --load
+```
+
+`--repo` must be the checkout the Compose stack was created from; a different
+path changes the Compose project directory. Without `--load` it only writes
+`~/.local/bin/ralph-startup` and two LaunchAgents, so you can review them.
+
+- `com.zhach.ralph-startup` runs `ralph-startup` at login and every 10 minutes.
+  It starts Colima, the Multica and Hindsight containers, the Multica daemon,
+  then loads any of the four scan jobs that are not loaded. Every step skips what
+  is already running, and runs never overlap. Its log is
+  `~/.local/state/ralph-startup.log`.
+- `com.zhach.ralph-caffeinate` keeps the host awake, since a sleeping host
+  misses scan ticks.
+- To stop the watchdog restarting things on purpose, create
+  `~/.local/state/ralph-startup.paused` and remove it to resume. Booting out a
+  scan job alone is undone within 10 minutes without it.
+
+State lives in the Postgres and Hindsight volumes and the scan-state directories,
+and the containers use `unless-stopped`, so a reboot loses none of it. A run that
+was in flight when the host went down depends on Multica's own recovery; check it
+with the recovery rules below rather than assuming it resumed. Launch agents run
+only after a login, so a host with FileVault or no auto-login waits at the login
+screen after a reboot.
+
 ## Code-only discovery controls
 
 The [assigned-review](../compose/MULTICA.md#code-only-assigned-review-discovery)
