@@ -271,6 +271,7 @@ class IntegrationsTest(unittest.TestCase):
                          GOOGLE["email"])
         self.assertEqual(native.env[result["roles"]["chat_triage"]]["RALPH_CORRESPONDENCE_CHAT_USER"], GOOGLE["chat_user"])
         self.assertEqual(native.env[result["roles"]["chat_triage"]]["RALPH_CHAT_SPACE_IDS"], "[]")
+        self.assertEqual(native.env[result["roles"]["chat_triage"]]["RALPH_CHAT_ALL_GROUP_MENTIONS"], "false")
         for role in ("correspondence", "chat_triage"):
             self.assertEqual(native.env[result["roles"][role]]["RALPH_CHAT_CONFIG_DIR"], GOOGLE["chat_dir"])
             self.assertEqual(native.env[result["roles"][role]]["RALPH_CORRESPONDENCE_CHAT_USER"], GOOGLE["chat_user"])

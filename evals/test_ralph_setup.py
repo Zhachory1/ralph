@@ -308,6 +308,17 @@ class SetupTest(unittest.TestCase):
         _, _, integrations = self.run_setup()
         self.assertEqual(integrations.call_args.args[4]["chat_spaces"], [])
 
+    def test_all_group_mentions_is_a_boolean_that_reaches_the_chat_scan_config(self):
+        self.config["google"]["chat_all_group_mentions"] = "yes"
+        self.config_path.write_text(json.dumps(self.config))
+        with self.assertRaises(ralph_setup.Blocker):
+            self.run_setup()
+        self.config["google"]["chat_all_group_mentions"] = True
+        self.config_path.write_text(json.dumps(self.config))
+        self.run_setup()
+        chat = json.loads((self.home / "correspondence-config" / "chat.json").read_text())
+        self.assertIs(chat["all_group_mentions"], True)
+
     def test_chat_replies_requires_an_explicit_boolean(self):
         for value in (True, False, "true", 1, None):
             with self.subTest(value=value):

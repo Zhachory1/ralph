@@ -23,10 +23,13 @@ CHAT_POLICY = """
 For Chat, use RALPH_CHAT_CONFIG_DIR and verify gws auth status matches
 RALPH_CORRESPONDENCE_EMAIL. For the source space, fetch the membership using
 that email and verify it is JOINED, HUMAN, and matches
-RALPH_CORRESPONDENCE_CHAT_USER. Only human DMs and owner mentions in group spaces
-listed in RALPH_CHAT_SPACE_IDS are in scope for reading and acting on incoming
-messages; verify the exact assigned source. Do not discover or poll other messages
-or accounts. Before every gws command
+RALPH_CORRESPONDENCE_CHAT_USER. Only human DMs and real owner mentions in group
+spaces are in scope for reading and acting on incoming messages. A group message
+is in scope only when it has a USER_MENTION annotation of type MENTION naming
+RALPH_CORRESPONDENCE_CHAT_USER, in a space listed in RALPH_CHAT_SPACE_IDS or, when
+RALPH_CHAT_ALL_GROUP_MENTIONS is exactly `true`, in any joined group space. Plain
+text names, @all and team mentions do not qualify; verify the exact assigned source.
+Do not discover or poll other messages or accounts. Before every gws command
 clear GOOGLE_WORKSPACE_CLI_* and GOOGLE_APPLICATION_CREDENTIALS overrides, set
 GOOGLE_WORKSPACE_CLI_CONFIG_DIR to the configured directory, and run from / only
 if /.env does not exist, including a symlink. Stop on any identity or scope mismatch.
@@ -156,6 +159,7 @@ def expected_env(role, google, label):
         env.update({"RALPH_CHAT_CONFIG_DIR": google["chat_dir"],
                     "RALPH_CORRESPONDENCE_CHAT_USER": google["chat_user"],
                     "RALPH_CHAT_SPACE_IDS": json.dumps(google["chat_spaces"], separators=(",", ":")),
+                    "RALPH_CHAT_ALL_GROUP_MENTIONS": "true" if google.get("chat_all_group_mentions") is True else "false",
                     "RALPH_CHAT_REPLIES": "true" if google.get("chat_replies") is True else "false"})
     return env
 

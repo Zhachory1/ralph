@@ -443,7 +443,11 @@ Keep the configuration in an owner-only absolute file outside Git:
 
 Use an existing joined space or accepted DM to verify the configured Chat
 user ID on every scan. An empty `selected_spaces` list means human DMs only;
-entries add real owner mentions from those group spaces. Keep Chat state
+entries add real owner mentions from those group spaces. Set
+`"all_group_mentions": true` (setup: `google.chat_all_group_mentions`) to accept
+real owner mentions from every joined group space instead. Only an `@`-mention
+of the owner qualifies; `@all` and team mentions do not. Quiet spaces are
+skipped using their last-active time, so a scan lists only spaces with new activity. Keep Chat state
 separate from Gmail state.
 
 Pause the old model-driven Chat intake and reconcile existing work before

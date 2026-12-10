@@ -10,6 +10,7 @@ MESSAGE = re.compile(r"spaces/[A-Za-z0-9_-]{1,128}/messages/[A-Za-z0-9_.-]{1,256
 TIMESTAMP = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?Z")
 COMMON = {"workspace_id", "owner_user_id", "worker_agent_id", "owner_email", "google_config_dir"}
 ACKS = {"thanks", "thanks!", "thank you", "thank you!", "ok", "ok!", "okay", "okay!", "👍"}
+IDLE_MARGIN = timedelta(minutes=10)
 MAX_PAGES = 100
 MAX_ITEMS = 10000
 
@@ -36,8 +37,10 @@ def instant(value):
 
 
 def validate_config(config):
+    required = COMMON | {"owner_chat_user", "identity_space", "selected_spaces"}
     if (not isinstance(config, dict)
-            or set(config) != COMMON | {"owner_chat_user", "identity_space", "selected_spaces"}
+            or set(config) not in (required, required | {"all_group_mentions"})
+            or type(config.get("all_group_mentions", False)) is not bool
             or not isinstance(config["owner_chat_user"], str)
             or not USER.fullmatch(config["owner_chat_user"])
             or not isinstance(config["identity_space"], str)
@@ -69,6 +72,14 @@ def pages(google, parts, key, params):
         tokens.add(token)
         params = {**params, "pageToken": token}
     raise ValueError("Chat page limit exceeded")
+
+
+def idle_since(last_active, lower):
+    # The margin tolerates a lagging lastActiveTime so a quiet-looking space is never skipped past a new message.
+    try:
+        return instant(last_active)[0] < lower[0] - IDLE_MARGIN
+    except ValueError:
+        return False
 
 
 def mentioned(message, owner):
@@ -127,22 +138,27 @@ def discover(google, config, cursor):
     upper = stamp(now().astimezone(timezone.utc).replace(microsecond=0) - timedelta(seconds=60))
     upper_instant = instant(upper)
     spaces = pages(google, ("chat", "spaces", "list"), "spaces", {"pageSize": 100})
-    found = {}
+    found, active = {}, {}
     for space in spaces:
         if (not isinstance(space, dict) or not isinstance(space.get("name"), str)
                 or not SPACE.fullmatch(space["name"]) or space["name"] in found
                 or not isinstance(space.get("spaceType"), str)):
             raise ValueError("invalid Chat space")
         found[space["name"]] = space["spaceType"]
+        active[space["name"]] = space.get("lastActiveTime")
     if any(found.get(s) not in ("SPACE", "GROUP_CHAT") for s in config["selected_spaces"]):
         raise ValueError("configured Chat group unavailable")
 
     updated, sources, seen = dict(previous), [], set()
     for space, kind in found.items():
-        if kind != "DIRECT_MESSAGE" and space not in config["selected_spaces"]:
+        if (kind != "DIRECT_MESSAGE" and space not in config["selected_spaces"]
+                and config.get("all_group_mentions") is not True):
             continue
         lower = instant(previous.get(space, cursor["activation_at"]))
         if lower >= upper_instant:
+            continue
+        if kind != "DIRECT_MESSAGE" and idle_since(active[space], lower):
+            updated[space] = upper
             continue
         lower_filter = stamp(lower[0] - timedelta(seconds=1))
         params = {"parent": space, "pageSize": 100,

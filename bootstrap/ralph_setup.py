@@ -69,8 +69,9 @@ def checked_config(path):
     google = config["google"]
     google_required = {"email", "chat_user", "gmail_dir", "chat_dir", "chat_spaces"}
     if (not isinstance(google, dict) or not google_required <= google.keys()
-            or google.keys() - google_required - {"chat_replies", "identity_space"}
+            or google.keys() - google_required - {"chat_replies", "identity_space", "chat_all_group_mentions"}
             or type(google.get("chat_replies", False)) is not bool
+            or type(google.get("chat_all_group_mentions", False)) is not bool
             or ("identity_space" in google
                 and (not isinstance(google["identity_space"], str) or not google["identity_space"].strip()))
             or any(not isinstance(google[k], str) or not google[k].strip()
@@ -206,6 +207,8 @@ def prepare_correspondence(home, config, workspace, owner, integrated, environme
     chat = {**common, "worker_agent_id": roles["chat_triage"],
             "google_config_dir": google["chat_dir"], "owner_chat_user": google["chat_user"],
             "identity_space": integrated["identity_space"], "selected_spaces": google["chat_spaces"]}
+    if google.get("chat_all_group_mentions") is True:
+        chat["all_group_mentions"] = True
     validate_gmail(gmail)
     validate_common(chat)
     validate_chat(chat)
