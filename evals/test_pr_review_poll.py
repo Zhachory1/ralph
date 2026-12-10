@@ -1,6 +1,7 @@
 """Offline regression tests for assigned-review intake."""
 
 from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 from contextlib import redirect_stderr, redirect_stdout
 import fcntl
 from io import StringIO
@@ -799,6 +800,44 @@ class PollTest(unittest.TestCase):
                                   "assignee": {"login": "reviewer"}})
         with self.assertRaisesRegex(ValueError, "ambiguous review request generation"):
             poll.fresh(self.gh, scope, "owner/repo", 7)
+
+    def test_own_pull_requests_are_skipped_quietly_in_search_and_never_admitted(self):
+        scope = {**SCOPE, "authors": [], "all_authors": True}
+        for login in ("reviewer", "Publisher"):
+            with self.subTest(login=login):
+                self.gh.search[0]["items"][0]["user"]["login"] = login
+                self.assertEqual(poll.candidates(self.gh, scope), [])
+        self.gh.pull["user"]["login"] = "Reviewer"
+        self.assertIsNone(poll.fresh(self.gh, scope, "owner/repo", 7))
+        self.gh.pull["user"]["login"] = "author"
+        self.assertIsNotNone(poll.fresh(self.gh, scope, "owner/repo", 7))
+
+    def test_reviews_per_pr_are_capped_and_new_heads_wait_for_a_cooldown(self):
+        def review(commit, at, user="reviewer", state="COMMENTED"):
+            return {"state": state, "user": {"login": user}, "commit_id": commit, "submitted_at": at}
+        stamp = lambda minutes: (datetime.now(timezone.utc) - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        old = stamp(600)
+        self.gh.reviews = [[review("a", old), review("b", old)]]
+        self.assertIsNotNone(poll.fresh(self.gh, SCOPE, "owner/repo", 7))
+        self.gh.reviews = [[review("a", old), review("b", old), review("c", old)]]
+        self.assertIsNone(poll.fresh(self.gh, SCOPE, "owner/repo", 7))
+        self.assertIsNotNone(poll.fresh(self.gh, {**SCOPE, "max_reviews_per_pr": 4}, "owner/repo", 7))
+        self.gh.reviews = [[review("a", old), review("b", old, state="PENDING"),
+                            review("c", old, user="someone-else")]]
+        self.assertIsNotNone(poll.fresh(self.gh, SCOPE, "owner/repo", 7))
+        self.gh.reviews = [[review("a", stamp(5))]]
+        self.assertIsNone(poll.fresh(self.gh, SCOPE, "owner/repo", 7))
+        self.assertIsNotNone(poll.fresh(self.gh, {**SCOPE, "review_cooldown_minutes": 0}, "owner/repo", 7))
+        self.gh.reviews = [[review("a", stamp(31))]]
+        self.assertIsNotNone(poll.fresh(self.gh, SCOPE, "owner/repo", 7))
+
+    def test_review_restraint_scope_keys_are_optional_and_bounded(self):
+        poll.validate_scope({**SCOPE, "max_reviews_per_pr": 1, "review_cooldown_minutes": 0})
+        for patch in ({"max_reviews_per_pr": 0}, {"max_reviews_per_pr": 51}, {"max_reviews_per_pr": True},
+                      {"review_cooldown_minutes": -1}, {"review_cooldown_minutes": 1441},
+                      {"review_cooldown_minutes": "30"}):
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                poll.validate_scope({**SCOPE, **patch})
 
     def test_head_already_reviewed_by_the_account_is_skipped(self):
         self.assertIsNotNone(poll.fresh(self.gh, SCOPE, "owner/repo", 7))
