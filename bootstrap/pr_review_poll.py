@@ -22,6 +22,8 @@ REPO = re.compile(r"[A-Za-z0-9_.-]{1,100}")
 REVIEWED = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]{0,9}@(?:[0-9a-f]{8}|[0-9a-f]{40})")
 SIGNALS = ("review-requested", "assigned")
 DEFAULT_MAX_AGE_DAYS = 7
+DEFAULT_MAX_REVIEWS_PER_PR = 3
+DEFAULT_REVIEW_COOLDOWN_MINUTES = 30
 
 
 def parse_pr(url):
@@ -76,11 +78,17 @@ def validate_scope(scope):
         owner, name = value.split("/")
         return login(owner) and (name == "*" or (name not in (".", "..") and REPO.fullmatch(name) is not None))
 
-    if not isinstance(scope, dict) or not keys <= set(scope) <= keys | {"signal", "max_age_days"}:
+    optional = {"signal", "max_age_days", "max_reviews_per_pr", "review_cooldown_minutes"}
+    if not isinstance(scope, dict) or not keys <= set(scope) <= keys | optional:
         raise ValueError("invalid scope keys")
     age = scope.get("max_age_days", DEFAULT_MAX_AGE_DAYS)
     if scope.get("signal", SIGNALS[0]) not in SIGNALS or type(age) is not int or not 0 <= age <= 90:
         raise ValueError("invalid scope signal or age")
+    cap = scope.get("max_reviews_per_pr", DEFAULT_MAX_REVIEWS_PER_PR)
+    cooldown = scope.get("review_cooldown_minutes", DEFAULT_REVIEW_COOLDOWN_MINUTES)
+    if (type(cap) is not int or not 1 <= cap <= 50
+            or type(cooldown) is not int or not 0 <= cooldown <= 1440):
+        raise ValueError("invalid review cap or cooldown")
     if (not login(scope["review_target"]) or not login(scope["publisher_login"])
             or type(scope["publisher_id"]) is not int or scope["publisher_id"] <= 0
             or scope["delivery"] not in ("report-only", "post")):
@@ -179,6 +187,8 @@ def candidates(gh, scope):
                         raise ValueError("duplicate GitHub search result")
                     seen.add(item["id"])
                     name = "/".join(parts[1:])
+                    if is_own(scope, item["user"]["login"]):
+                        continue
                     if not valid_candidate(scope, name, item["user"]["login"]):
                         raise ValueError("out-of-scope search result")
                     value = (name, item["number"])
@@ -225,13 +235,35 @@ def load_reviewed(state_dir):
     return frozenset(e.lower() for e in entries)
 
 
-def reviewed_head(gh, repo, number, login, head):
+def is_own(scope, author):
+    return (author or "").lower() in (scope["review_target"].lower(), scope["publisher_login"].lower())
+
+
+def review_history(gh, repo, number, login):
     pages = gh(f"repos/{repo}/pulls/{number}/reviews", paginate=True)
     if not isinstance(pages, list) or any(not isinstance(p, list) for p in pages):
         raise ValueError("invalid pull request reviews")
-    return any(isinstance(r, dict) and r.get("state") != "PENDING" and r.get("commit_id") == head
-               and ((r.get("user") or {}).get("login") or "").lower() == login.lower()
-               for page in pages for r in page)
+    return [(r.get("commit_id"), r.get("submitted_at")) for page in pages for r in page
+            if isinstance(r, dict) and r.get("state") != "PENDING"
+            and ((r.get("user") or {}).get("login") or "").lower() == login.lower()]
+
+
+def too_many_or_too_soon(scope, history, head):
+    """True when the account already reviewed this head, hit the per-PR cap, or reviewed too recently."""
+    if any(commit == head for commit, _ in history):
+        return True
+    if len(history) >= scope.get("max_reviews_per_pr", DEFAULT_MAX_REVIEWS_PER_PR):
+        return True
+    cooldown = scope.get("review_cooldown_minutes", DEFAULT_REVIEW_COOLDOWN_MINUTES)
+    times = []
+    for _, at in history:
+        if isinstance(at, str) and at.endswith("Z"):
+            try:
+                times.append(datetime.fromisoformat(at[:-1] + "+00:00"))
+            except ValueError:
+                pass
+    return bool(cooldown and times
+                and datetime.now(timezone.utc) - max(times) < timedelta(minutes=cooldown))
 
 
 def fresh(gh, scope, repo, number, reviewed=frozenset()):
@@ -240,6 +272,7 @@ def fresh(gh, scope, repo, number, reviewed=frozenset()):
     stable_repo = base["repo"]
     author = pull["user"]["login"]
     if (pull["number"] != number or stable_repo["full_name"].lower() != repo.lower()
+            or is_own(scope, author)
             or not valid_candidate(scope, stable_repo["full_name"], author)):
         return None
     assigned = scope.get("signal") == "assigned"
@@ -255,7 +288,7 @@ def fresh(gh, scope, repo, number, reviewed=frozenset()):
             or not isinstance(base_sha, str) or not base_sha or url.lower() != expected_url.lower()):
         raise ValueError("invalid pull request identity")
     if (any(f"{repo.lower()}#{number}@{head[:k].lower()}" in reviewed for k in (8, 40))
-            or reviewed_head(gh, repo, number, scope["review_target"], head)):
+            or too_many_or_too_soon(scope, review_history(gh, repo, number, scope["review_target"]), head)):
         return None
     added, removed, who = (("assigned", "unassigned", "assignee") if assigned else
                            ("review_requested", "review_request_removed", "requested_reviewer"))

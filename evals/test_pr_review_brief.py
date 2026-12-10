@@ -40,6 +40,23 @@ class PrReviewBriefTest(unittest.TestCase):
         self.assertIn("do not block on it", text)
         self.assertIn("which lenses ran", text)
 
+    def test_only_p1_findings_block_and_everything_else_is_labelled_non_blocking(self):
+        text = brief()
+        for phrase in ("Blocking means P1 only", "incorrect behavior, data loss or corruption, a security hole "
+                       "or a production incident", "Request changes (event `REQUEST_CHANGES`) only for a P1 finding",
+                       "non-blocking", "Non-blocking heading", "do not change the verdict",
+                       "if there is no P1 finding, approve", "only if you verify it against the code"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_never_post_twice_on_one_head_and_never_review_the_publishers_own_pr(self):
+        text = brief()
+        for phrase in ("list the publisher's existing reviews on this PR",
+                       "already covers the exact head you reviewed, post nothing",
+                       "Never review a PR authored by the publisher account"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
     def test_existing_owner_rules_are_kept(self):
         text = brief()
         for phrase in ("submit a GitHub review with event `APPROVE`", "A comment saying there are no blockers",
