@@ -142,5 +142,14 @@ class NativeComposeTest(unittest.TestCase):
                          "https://multica.example.com,http://localhost:3001,http://127.0.0.1:3001")
         self.assertEqual(public["MULTICA_DAEMON_SERVER_URL"], "http://localhost:8081")
 
+    def test_email_settings_are_optional_and_pass_through_to_the_backend(self):
+        off = self.render_backend()
+        self.assertEqual(off["RESEND_API_KEY"], "")
+        self.assertEqual(off["RESEND_FROM_EMAIL"], "noreply@multica.ai")
+        on = self.render_backend(RESEND_API_KEY="re_example_not_a_real_key",
+                                 RESEND_FROM_EMAIL="Ralph <noreply@example.invalid>")
+        self.assertEqual(on["RESEND_API_KEY"], "re_example_not_a_real_key")
+        self.assertEqual(on["RESEND_FROM_EMAIL"], "Ralph <noreply@example.invalid>")
+
 if __name__ == "__main__":
     unittest.main()
