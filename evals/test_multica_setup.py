@@ -119,5 +119,37 @@ class NativeComposeTest(unittest.TestCase):
         self.assertEqual(len(config["volumes"]), 2)
 
 
+    def render_backend(self, **extra):
+        env = dict(os.environ, MULTICA_DB_PASSWORD="example-not-a-real-password",
+                   MULTICA_JWT_SECRET="example-not-a-real-jwt-secret", **extra)
+        result = subprocess.run(
+            ["docker", "compose", "--env-file", os.devnull,
+             "-f", str(ROOT / "compose/multica.yaml"), "config", "--format", "json"],
+            env=env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)["services"]["backend"]["environment"]
+
+    def test_public_url_is_optional_and_adds_its_origin_without_dropping_localhost(self):
+        local = self.render_backend()
+        self.assertEqual(local["FRONTEND_ORIGIN"], "http://localhost:3001")
+        self.assertEqual(local["MULTICA_APP_URL"], "http://localhost:3001")
+        self.assertEqual(local["CORS_ALLOWED_ORIGINS"], "http://localhost:3001,http://127.0.0.1:3001")
+        public = self.render_backend(MULTICA_PUBLIC_URL="https://multica.example.com")
+        self.assertEqual(public["FRONTEND_ORIGIN"], "https://multica.example.com")
+        self.assertEqual(public["MULTICA_APP_URL"], "https://multica.example.com")
+        self.assertEqual(public["CORS_ALLOWED_ORIGINS"],
+                         "https://multica.example.com,http://localhost:3001,http://127.0.0.1:3001")
+        self.assertEqual(public["MULTICA_DAEMON_SERVER_URL"], "http://localhost:8081")
+
+    def test_email_settings_are_optional_and_pass_through_to_the_backend(self):
+        off = self.render_backend()
+        self.assertEqual(off["RESEND_API_KEY"], "")
+        self.assertEqual(off["RESEND_FROM_EMAIL"], "noreply@multica.ai")
+        on = self.render_backend(RESEND_API_KEY="re_example_not_a_real_key",
+                                 RESEND_FROM_EMAIL="Ralph <noreply@example.invalid>")
+        self.assertEqual(on["RESEND_API_KEY"], "re_example_not_a_real_key")
+        self.assertEqual(on["RESEND_FROM_EMAIL"], "Ralph <noreply@example.invalid>")
+
 if __name__ == "__main__":
     unittest.main()
