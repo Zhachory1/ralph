@@ -17,8 +17,37 @@ They grant no tools, credentials, publishing rights, or spend authority.
   workflow, not just the current stage.
 - Keep one writer per change. Preserve unrelated work and resume from saved
   artifacts rather than duplicating another role's completed task.
-- Record the artifact revision and next status/wakeup before handing off. A
-  finished run alone does not move an issue or schedule future execution.
+
+## Handoff and closeout
+
+1. **Send:** On the work issue, name the authoritative brief (link and revision
+   when available), destination repository and expected delivery form (such as
+   a pushed commit or PR), receiving agent or workflow role, and exact return
+   issue and thread (issue ID plus parent comment ID, or explicitly top-level).
+   For non-repo work, state the equivalent destination, form, and stable
+   artifact identifier to return. Record the next status or saved wakeup.
+2. **Receive:** Before starting, read the full authoritative brief and reconcile
+   the handoff with the current issue and delivery instructions. If they conflict
+   or required details are missing, confirm the intended delivery with the
+   authorized owner before proceeding. An attachment on a child issue is not a
+   substitute for an explicitly requested repo delivery.
+3. **Close:** First verify that the intended recipient can retrieve the exact
+   artifact at the stated destination. Read the remote ref/PR and head SHA, or
+   read back the equivalent document revision, attachment, or published result.
+   Then post one result or blocker in the named return thread, with the exact
+   revision or PR link (or equivalent artifact ID), verification, and the next
+   decision or action. Read back the comment in the named return thread and
+   retain its ID with the artifact reference in the work issue's handoff brief.
+   On a same-issue return, the posted comment itself is that record; don't post
+   a second acknowledgement just to repeat its ID.
+
+If either receipt is missing, do not advance or mark the handoff complete.
+Report the blocker in the named return thread if reachable and keep the work
+open. Reconcile uncertain writes by reading back before retrying. A local-only
+artifact, a child-only comment when the return thread is elsewhere, and a
+finished run do not satisfy closeout. Use the existing status handoff or one
+authorized targeted notification when needed; don't add a mention or wakeup
+that duplicates a dispatch. Keep all required owner approvals.
 
 ## Engineering and operational standards
 
