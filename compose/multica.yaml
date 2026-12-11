@@ -32,6 +32,8 @@ services:
       CORS_ALLOWED_ORIGINS: ${MULTICA_PUBLIC_URL:+${MULTICA_PUBLIC_URL},}http://localhost:${MULTICA_WEB_PORT:-3001},http://127.0.0.1:${MULTICA_WEB_PORT:-3001}
       MULTICA_APP_URL: ${MULTICA_PUBLIC_URL:-http://localhost:${MULTICA_WEB_PORT:-3001}}
       MULTICA_DAEMON_SERVER_URL: http://localhost:${MULTICA_API_PORT:-8081}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      RESEND_FROM_EMAIL: ${RESEND_FROM_EMAIL:-noreply@multica.ai}
       DO_NOT_TRACK: "true"
       ANALYTICS_DISABLED: "true"
     volumes:

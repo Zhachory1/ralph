@@ -149,8 +149,13 @@ docker compose --env-file "$HOME/.local/share/ralph-multica/stack.env" \
 It becomes `FRONTEND_ORIGIN` and `MULTICA_APP_URL` and is added to
 `CORS_ALLOWED_ORIGINS`; the localhost origins stay allowed. Unset, nothing changes
 and the containers are not recreated. The native CLI profile and the host daemon
-keep their `localhost` URLs. Without an email provider, sign-in codes still appear
-only in the backend log, so remote sign-in needs the owner to read them there.
+keep their `localhost` URLs.
+
+Without an email provider, sign-in codes appear only in the backend log, so remote
+sign-in needs the owner to read them there. To have codes emailed instead, add
+`RESEND_API_KEY` and `RESEND_FROM_EMAIL` (a sender on a domain verified in Resend)
+to `stack.env`, which stays owner-only, and recreate the backend. A send-only key is
+enough. With the key unset the backend keeps logging the codes.
 
 To reach Hindsight from another machine, publish its gateway port the same way.
 Every request already needs the reader or writer bearer token; see
