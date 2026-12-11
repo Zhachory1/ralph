@@ -93,6 +93,11 @@ GOOGLE_WORKSPACE_CLI_CONFIG_DIR=/absolute/private/gws-chat \
 Use an account and scopes your workplace allows. Google's compose scope also
 permits sending; Ralph's Gmail worker uses it only to create drafts.
 
+Run `gws` with `HOME`, `USER` and `LOGNAME` set, as setup and the scans do. `gws`
+derives the key for its encrypted credentials from them, and it deletes a profile
+it cannot decrypt, so a command started with `env -i` wipes the sign-in. Agent
+briefs say to clear only the Google overrides.
+
 ## Start
 
 Prerequisites: Docker Compose, Python 3, and the native Multica v0.14.0 CLI.
