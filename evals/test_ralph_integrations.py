@@ -121,6 +121,20 @@ class IntegrationsTest(unittest.TestCase):
             self.assertIn(outcome, brief)
         self.assertIn("Only routine replies may go to Correspondence", brief)
 
+    def test_agents_are_told_to_keep_the_user_environment_when_running_gws(self):
+        # gws derives its credential key from HOME, USER and LOGNAME and deletes a profile it cannot decrypt.
+        texts = {
+            "chat_triage": ralph_integrations.instructions("chat_triage"),
+            "correspondence": ralph_integrations.instructions("correspondence"),
+            "gws-shared skill": (ralph_integrations.ROOT / "agents/portable/gws-shared/SKILL.md").read_text(),
+        }
+        for name, text in texts.items():
+            flat = " ".join(text.split())
+            with self.subTest(name=name):
+                self.assertIn("keep HOME, USER and LOGNAME", flat)
+                self.assertIn("never use `env -i`", flat)
+                self.assertIn("deletes a profile it cannot decrypt", flat)
+
     def test_requires_manual_update_without_overwriting_concurrent_triage_edit(self):
         provider, native = Provider(), Native()
         result = prepare_integrations(native, provider, WORKSPACE, RUNTIME, GOOGLE)

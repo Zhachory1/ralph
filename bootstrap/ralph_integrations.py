@@ -30,9 +30,11 @@ RALPH_CORRESPONDENCE_CHAT_USER, in a space listed in RALPH_CHAT_SPACE_IDS or, wh
 RALPH_CHAT_ALL_GROUP_MENTIONS is exactly `true`, in any joined group space. Plain
 text names, @all and team mentions do not qualify; verify the exact assigned source.
 Do not discover or poll other messages or accounts. Before every gws command
-clear GOOGLE_WORKSPACE_CLI_* and GOOGLE_APPLICATION_CREDENTIALS overrides, set
-GOOGLE_WORKSPACE_CLI_CONFIG_DIR to the configured directory, and run from / only
-if /.env does not exist, including a symlink. Stop on any identity or scope mismatch.
+clear only the GOOGLE_WORKSPACE_CLI_* and GOOGLE_APPLICATION_CREDENTIALS overrides,
+set GOOGLE_WORKSPACE_CLI_CONFIG_DIR to the configured directory, and run from / only
+if /.env does not exist, including a symlink. When clearing overrides, keep HOME,
+USER and LOGNAME set and never use `env -i`: gws derives its credential key from
+them and deletes a profile it cannot decrypt. Stop on any identity or scope mismatch.
 """
 
 CHAT_SEND_NOTE = """
