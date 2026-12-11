@@ -1,0 +1,1410 @@
+diff --git a/apps/docs/content/docs/cli.fr.mdx b/apps/docs/content/docs/cli.fr.mdx
+index 2939b034ab0177612c95002094948ac8de23fa92..cfa0b3eb70779d2d496707ed50cfd164d19e7449 100644
+--- a/apps/docs/content/docs/cli.fr.mdx
++++ b/apps/docs/content/docs/cli.fr.mdx
+@@ -153,6 +153,12 @@ Si une tâche ouverte portant le même titre (sans tenir compte de la casse ni d
+ 
+ Pour livrer plusieurs PR successives, utilisez `issue create --title "..." --pr-auto-complete off` ou `issue update <id> --pr-auto-complete off` pour conserver le statut de cette tâche après fusion. `--pr-auto-complete on` rétablit la règle de l'espace de travail au prochain événement PR. `issue pull-requests <id>` affiche le réglage de la tâche, celui de l'espace de travail, le statut cible et la décision, même sans PR liée. Si aucune PR ne peut se lier aux tâches de l'espace de travail, une ligne `Auto-link` en donne la raison : aucune [intégration GitHub](/github-integration) ni aucun [fournisseur Git auto-hébergé](/vcs-integration) n'est connecté, ou la liaison automatique est désactivée dans les paramètres de l'espace de travail. Les serveurs compatibles enregistrent le réglage dans la transaction de création ; les anciens reçoivent un PUT supplémentaire. En cas d'échec, le CLI indique l'ID créé et la commande update à réessayer : ne répétez pas create.
+ 
++### Commentaires fournis par un agent
++
++Avec une session membre, utilisez `multica issue comment add-agent-supplied MUL-123 --request-id <uuid> --content-stdin`. L’historique indique la source et le membre authentifié. Le commentaire ne lance ni ne pilote d’exécution, ne rouvre pas le fil et ne déclenche pas d’attente d’approbation. Rechargez le ticket pour actualiser l’historique.
++
++Pour répondre, ajoutez `--parent <uuid> --expected-parent-revision <révision>` à partir de `issue comment list --full --output json`. Le commentaire parent doit appartenir au ticket et son fil doit être ouvert. `--expected-issue-revision` permet de vérifier aussi la révision du ticket. Pour retrouver l’identifiant du commentaire, relancez avec le même UUID et les mêmes entrées. Sur un ancien serveur, la commande échoue sans repli sur `issue comment add`.
++
+ ### Mises à jour groupées
+ 
+ Appliquez la même modification à plusieurs tâches, ou fournissez une clé de tâche ou un UUID par ligne avec `--ids-stdin` :
+diff --git a/apps/docs/content/docs/cli.ja.mdx b/apps/docs/content/docs/cli.ja.mdx
+index 1eff781f8068d73718671cdfe1dfa17a217e8383..fce71a8bc74dde95e6e001a86a77ddf4129ac82c 100644
+--- a/apps/docs/content/docs/cli.ja.mdx
++++ b/apps/docs/content/docs/cli.ja.mdx
+@@ -153,6 +153,12 @@ multica issue comment add MUL-123 --content-file note.md --steer-active
+ 
+ 複数の PR を順番に作成するタスクでは、`issue create --title "..." --pr-auto-complete off` または `issue update <id> --pr-auto-complete off` で、マージ時も状態を維持できます。`--pr-auto-complete on` はワークスペースのルールを復元し、次の PR イベントから有効になります。`issue pull-requests <id>` は、PR が未関連付けでもタスクとワークスペースの設定、移行先の状態、判定結果を表示します。PR をワークスペースのタスクに関連付けられない場合は、`Auto-link` 行で理由を示します（[GitHub 連携](/github-integration)も[セルフホスト Git ホスティング](/vcs-integration)も接続されていない、またはワークスペース設定で自動関連付けがオフ）。対応サーバーは作成トランザクション内で設定を保存し、旧サーバーには追加の PUT を送ります。失敗時は作成済み ID と再試行用の update コマンドが表示されるため、create を繰り返さないでください。
+ 
++### エージェント提供のコメント
++
++メンバーのセッションで `multica issue comment add-agent-supplied MUL-123 --request-id <uuid> --content-stdin` を使います。履歴に提供元と認証済みメンバーが表示されます。実行の開始や介入、スレッドの再開、承認待機の解除は行いません。開いている履歴に表示するには issue を再読み込みしてください。
++
++返信には `issue comment list --full --output json` で取得した `--parent <uuid> --expected-parent-revision <revision>` を指定します。親コメントは同じ issue の未解決スレッドに属している必要があります。issue 自体の変更を検出するには `--expected-issue-revision` も指定します。同じ UUID と入力で再試行すると元のコメント ID が返ります。未対応のサーバーでは失敗し、`issue comment add` に切り替わることはありません。
++
+ ### 一括更新
+ 
+ 複数のタスクに同じ変更を適用できます。`--ids-stdin` ではタスク番号または UUID を標準入力から1行ずつ読み取ります。
+diff --git a/apps/docs/content/docs/cli.ko.mdx b/apps/docs/content/docs/cli.ko.mdx
+index 5c3fbc8e3f77744faf3e82bc13ab0c185d9cc2ed..00d3bbf7465d52d7748f93d7a4fadf3478027ba7 100644
+--- a/apps/docs/content/docs/cli.ko.mdx
++++ b/apps/docs/content/docs/cli.ko.mdx
+@@ -153,6 +153,12 @@ multica issue comment add MUL-123 --content-file note.md --steer-active
+ 
+ 여러 PR을 순서대로 만드는 태스크는 `issue create --title "..." --pr-auto-complete off` 또는 `issue update <id> --pr-auto-complete off`로 병합 후에도 상태를 유지할 수 있습니다. `--pr-auto-complete on`으로 워크스페이스 규칙을 복원하면 다음 PR 이벤트부터 적용됩니다. `issue pull-requests <id>`는 연결된 PR이 없어도 태스크 설정, 워크스페이스 설정, 대상 상태와 판단 결과를 표시합니다. PR을 워크스페이스의 태스크에 연결할 수 없으면 `Auto-link` 줄에 이유를 표시합니다. [GitHub 연동](/github-integration)과 [자체 호스팅 Git 코드 호스팅](/vcs-integration)이 모두 연결되지 않았거나, 워크스페이스 설정에서 자동 연결이 꺼진 경우입니다. 지원 서버는 생성 트랜잭션 안에서 설정을 저장하고, 이전 서버에는 추가 PUT을 보냅니다. 실패하면 생성된 태스크 ID와 재시도할 update 명령이 표시되므로 create를 반복하지 마세요.
+ 
++### 에이전트 제공 댓글
++
++멤버 세션에서 `multica issue comment add-agent-supplied MUL-123 --request-id <uuid> --content-stdin`을 사용합니다. 이슈 기록에는 출처와 인증된 멤버가 표시됩니다. 실행을 시작하거나 조정하지 않으며, 스레드를 다시 열거나 승인 대기를 충족하지 않습니다. 이미 열려 있는 기록에 표시하려면 이슈를 새로고침하세요.
++
++답글에는 `issue comment list --full --output json`에서 확인한 `--parent <uuid> --expected-parent-revision <revision>`이 필요합니다. 상위 댓글은 같은 이슈의 열린 스레드에 속해야 합니다. 이슈의 변경도 확인하려면 `--expected-issue-revision`을 추가하세요. 같은 UUID와 입력으로 다시 시도하면 원래 댓글 ID를 돌려줍니다. 이전 서버에서는 실패하며 `issue comment add`로 대체하지 않습니다.
++
+ ### 일괄 업데이트
+ 
+ 여러 태스크에 같은 변경을 적용합니다. `--ids-stdin`을 사용하면 표준 입력에서 태스크 번호나 UUID를 한 줄씩 읽을 수 있습니다.
+diff --git a/apps/docs/content/docs/cli.mdx b/apps/docs/content/docs/cli.mdx
+index acc8d6df77cba6490c54442644f1ec4f0ea242f2..87282120307acad072f25a7e06a3751afa041780 100644
+--- a/apps/docs/content/docs/cli.mdx
++++ b/apps/docs/content/docs/cli.mdx
+@@ -153,6 +153,14 @@ If an open issue with the same title (case-insensitive, extra spaces ignored) al
+ 
+ For sequential PR delivery, use `issue create --title "..." --pr-auto-complete off` or `issue update <id> --pr-auto-complete off` to keep that issue's status when PRs merge. Use `--pr-auto-complete on` to restore the workspace rule; this takes effect at the next PR event. `issue pull-requests <id>` shows the issue override, workspace setting, target status, and decision state, even with no linked PRs. When no PR can link to the workspace's issues, it adds an `Auto-link` line with the reason: no [GitHub App](/github-integration) or [self-hosted Git provider](/vcs-integration) is connected, or auto-linking is turned off in workspace settings. Supported servers save the creation override atomically; older servers receive a follow-up PUT. If that fails, the CLI reports the created issue ID and an update command to retry, so do not repeat the create.
+ 
++### Agent-supplied issue history
++
++Use `multica issue comment add-agent-supplied MUL-123 --request-id <uuid> --content-stdin` with a member session. The issue history identifies the source and the authenticated member. The comment does not start or steer runs, reopen the thread, or satisfy an approval wakeup. Reload the issue to see it in an already-open timeline.
++
++For a reply, add `--parent <uuid> --expected-parent-revision <revision>` using the current comment revision from `issue comment list --full --output json`. The parent must belong to the issue and its thread must be open. Add `--expected-issue-revision <revision>` to guard against a change to the issue itself. Retry with the same UUID, body and preconditions to recover the original comment ID. Reusing a UUID with changed inputs is rejected.
++
++This command requires a supporting server. On older servers it fails without falling back to `issue comment add`.
++
+ ### Batch updates
+ 
+ Apply the same change to several issues, or pass one issue key or UUID per line with `--ids-stdin`:
+diff --git a/apps/docs/content/docs/cli.pt-BR.mdx b/apps/docs/content/docs/cli.pt-BR.mdx
+index d6342acc14f2f4d39d52f7304eb8d50289103532..9501d7e975b2af54f99224e03a3e57c1a3d54423 100644
+--- a/apps/docs/content/docs/cli.pt-BR.mdx
++++ b/apps/docs/content/docs/cli.pt-BR.mdx
+@@ -153,6 +153,12 @@ Se já existir uma tarefa aberta com o mesmo título (sem distinção entre mai
+ 
+ Para entrega sequencial de PRs, use `issue create --title "..." --pr-auto-complete off` ou `issue update <id> --pr-auto-complete off` para manter o status da tarefa quando PRs fizerem merge. Use `--pr-auto-complete on` para restaurar a regra do espaço de trabalho; a mudança vale no próximo evento de PR. `issue pull-requests <id>` exibe a substituição da tarefa, a configuração do espaço de trabalho, o status de destino e o estado da decisão, mesmo sem PRs vinculados. Quando nenhum PR pode se vincular às tarefas do espaço de trabalho, uma linha `Auto-link` informa o motivo: nenhuma [integração com GitHub](/github-integration) nem [provedor Git auto-hospedado](/vcs-integration) está conectado, ou a vinculação automática está desativada nas configurações do espaço de trabalho. Servidores suportados salvam a substituição na criação atomicamente; servidores mais antigos recebem um PUT em seguida. Se isso falhar, a CLI informa o ID da tarefa criada e um comando `update` para tentar novamente — portanto não repita o `create`.
+ 
++### Comentários fornecidos por agentes
++
++Em uma sessão de membro, use `multica issue comment add-agent-supplied MUL-123 --request-id <uuid> --content-stdin`. O histórico mostra a origem e o membro autenticado. O comentário não inicia nem direciona execuções, não reabre a conversa e não atende a uma espera de aprovação. Recarregue a tarefa para atualizar o histórico já aberto.
++
++Para responder, use `--parent <uuid> --expected-parent-revision <revisão>` com os dados de `issue comment list --full --output json`. O comentário pai deve pertencer à mesma tarefa e a conversa deve estar aberta. Use também `--expected-issue-revision` para verificar a revisão da tarefa. Repetir com o mesmo UUID e os mesmos dados retorna o ID original. Em servidores antigos, o comando falha sem recorrer a `issue comment add`.
++
+ ### Atualizações em lote
+ 
+ Aplique a mesma alteração a várias tarefas, ou passe uma chave de tarefa ou UUID por linha com `--ids-stdin`:
+diff --git a/apps/docs/content/docs/cli.zh-Hant.mdx b/apps/docs/content/docs/cli.zh-Hant.mdx
+index 1107e7129323630f58a536668d67e5e2aa98c61d..e4df7c3950899a9db0a28cda1aa8667b9ff80d7e 100644
+--- a/apps/docs/content/docs/cli.zh-Hant.mdx
++++ b/apps/docs/content/docs/cli.zh-Hant.mdx
+@@ -153,6 +153,12 @@ multica issue comment add MUL-123 --content-file note.md --steer-active
+ 
+ 一個任務要依次提交多個 PR 時，用 `issue create --title "..." --pr-auto-complete off` 或 `issue update <id> --pr-auto-complete off`，讓這個任務在 PR 合併後保持原狀態。用 `--pr-auto-complete on` 恢復工作區規則，從下一次 PR 事件起生效。`issue pull-requests <id>` 會顯示任務開關、工作區開關、目標狀態和判斷結果，沒有關聯 PR 時也會顯示。如果 PR 無法關聯到工作區的任務，會多一行 `Auto-link` 說明原因：既沒有連接 [GitHub 整合](/github-integration)，也沒有連接[自託管 Git 程式碼託管](/vcs-integration)，或者工作區設定裡關閉了自動關聯。支援該欄位的伺服器會在建立交易內儲存開關；舊伺服器會補呼叫一次 PUT，失敗時 CLI 會提供已建立的任務 ID 和重試用的 update 命令，請勿重複建立。
+ 
++### 智慧體提供的留言
++
++使用成員工作階段執行 `multica issue comment add-agent-supplied MUL-123 --request-id <uuid> --content-stdin`。任務歷史會顯示留言來源和已驗證的成員。留言不會啟動或介入執行、重新開啟討論串，也不會解除核准等待。若歷史已開啟，請重新載入任務。
++
++回覆時，從 `issue comment list --full --output json` 取得 `--parent <uuid> --expected-parent-revision <revision>`。父留言必須屬於相同任務且討論串仍開啟。可加上 `--expected-issue-revision` 檢查任務版本。用相同 UUID 和輸入重試會傳回原留言 ID。舊版伺服器會拒絕此操作，不會改用 `issue comment add`。
++
+ ### 批次更新
+ 
+ 把相同修改套用到多條任務，也可用 `--ids-stdin` 從標準輸入逐行讀取任務編號或 UUID：
+diff --git a/apps/docs/content/docs/cli.zh.mdx b/apps/docs/content/docs/cli.zh.mdx
+index 0a245109bf05c351f4d86acda56ab660325e7e4f..7c16381dfefcbf9dd295cd3276d93f99c3c85189 100644
+--- a/apps/docs/content/docs/cli.zh.mdx
++++ b/apps/docs/content/docs/cli.zh.mdx
+@@ -153,6 +153,12 @@ multica issue comment add MUL-123 --content-file note.md --steer-active
+ 
+ 一个任务要依次提交多个 PR 时，用 `issue create --title "..." --pr-auto-complete off` 或 `issue update <id> --pr-auto-complete off`，让这个任务在 PR 合并后保持原状态。用 `--pr-auto-complete on` 恢复工作区规则，从下一次 PR 事件起生效。`issue pull-requests <id>` 会显示任务开关、工作区开关、目标状态和判断结果，没有关联 PR 时也会显示。如果 PR 无法关联到工作区的任务，会多一行 `Auto-link` 说明原因：既没有连接 [GitHub 集成](/github-integration)，也没有连接[自托管 Git 代码托管](/vcs-integration)，或者工作区设置里关闭了自动关联。支持该字段的服务端会在创建事务内保存开关；旧服务端会补调一次 PUT，失败时 CLI 会给出已创建的任务 ID 和重试用的 update 命令，请勿重复创建。
+ 
++### 智能体提供的评论
++
++使用成员会话运行 `multica issue comment add-agent-supplied MUL-123 --request-id <uuid> --content-stdin`。任务历史会显示评论来源和已认证的成员。评论不会启动或介入运行、重新打开讨论串，也不会解除审批等待。若历史已打开，请重新加载任务。
++
++回复时，从 `issue comment list --full --output json` 获取 `--parent <uuid> --expected-parent-revision <revision>`。父评论必须属于同一任务，且讨论串仍处于打开状态。可加上 `--expected-issue-revision` 检查任务版本。用同一 UUID 和输入重试会返回原评论 ID。旧版服务器会拒绝该操作，不会改用 `issue comment add`。
++
+ ### 批量更新
+ 
+ 把相同修改应用到多条任务，也可用 `--ids-stdin` 从标准输入逐行读取任务编号或 UUID：
+diff --git a/packages/views/issues/components/comment-card.tsx b/packages/views/issues/components/comment-card.tsx
+index 4e4327023091672a743ff675a5998eaaef26f626..25f20b2438f2642b52774656a421ab0468969069 100644
+--- a/packages/views/issues/components/comment-card.tsx
++++ b/packages/views/issues/components/comment-card.tsx
+@@ -949,7 +949,8 @@ function CommentRow({
+   // A message that steered a run is part of that run's input: it cannot be
+   // rewritten, and it cannot be removed while a turn is still receiving it.
+   const receipts = commentSupplementReceipts(entry);
+-  const canEditEntry = receipts.length === 0 && (isOwn || (canModerate && entry.actor_type === "member"));
++  const canEditEntry = entry.actor_source !== "agent_supplied" && receipts.length === 0
++    && (isOwn || (canModerate && entry.actor_type === "member"));
+   const canDeleteEntry = !receipts.some(isSupplementInFlight) && (isOwn || canModerate);
+   const [confirmDelete, setConfirmDelete] = useState(false);
+   // Right-click on the comment opens its ⋯ menu at the cursor; links, images
+@@ -1468,7 +1469,8 @@ function CommentCardImpl({
+ 
+   const isOwn = entry.actor_type === "member" && entry.actor_id === currentUserId;
+   const receipts = commentSupplementReceipts(entry);
+-  const canEditEntry = receipts.length === 0 && (isOwn || (canModerate && entry.actor_type === "member"));
++  const canEditEntry = entry.actor_source !== "agent_supplied" && receipts.length === 0
++    && (isOwn || (canModerate && entry.actor_type === "member"));
+   const canDeleteEntry = !receipts.some(isSupplementInFlight) && (isOwn || canModerate);
+   const [confirmDelete, setConfirmDelete] = useState(false);
+   const rowMenu = useRowMenu();
+diff --git a/packages/views/issues/components/comment-mcp-badge.test.tsx b/packages/views/issues/components/comment-mcp-badge.test.tsx
+index 7c711e879041535c6e42fa16bdd8597f6a1bff80..892ca03d4e1c33e5e1e25ff62922d2e36df2bd16 100644
+--- a/packages/views/issues/components/comment-mcp-badge.test.tsx
++++ b/packages/views/issues/components/comment-mcp-badge.test.tsx
+@@ -42,7 +42,7 @@ describe("CommentMcpBadge", () => {
+     roleState.role = "member";
+   });
+ 
+-  it("renders nothing when actor_source is absent or not mcp", () => {
++  it("renders nothing for a direct comment", () => {
+     const { container } = renderWithI18n(
+       <CommentMcpBadge
+         entry={{ id: "c-1", actor_type: "member", actor_id: "u-1" }}
+@@ -52,6 +52,17 @@ describe("CommentMcpBadge", () => {
+     expect(container.firstChild).toBeNull();
+   });
+ 
++  it("identifies agent-supplied history without implying a verified agent", () => {
++    renderWithI18n(
++      <CommentMcpBadge
++        entry={{ id: "c-1", actor_type: "member", actor_id: "u-1", actor_source: "agent_supplied" }}
++        currentUserId="u-1"
++      />,
++    );
++    expect(screen.getByText("Agent-supplied")).toBeVisible();
++    expect(screen.queryByRole("link")).not.toBeInTheDocument();
++  });
++
+   it("renders a clickable link to MCP logs for the comment author", () => {
+     renderWithI18n(
+       <CommentMcpBadge
+diff --git a/packages/views/issues/components/comment-mcp-badge.tsx b/packages/views/issues/components/comment-mcp-badge.tsx
+index a269c7afa0ca3247b1880cece8d29c8b080f572b..fc4d6f67d90e285a8cd1543ed10ca06edca0ac82 100644
+--- a/packages/views/issues/components/comment-mcp-badge.tsx
++++ b/packages/views/issues/components/comment-mcp-badge.tsx
+@@ -27,10 +27,23 @@ type CommentMcpBadgeProps = {
+  * author can also click through to the matching entry in Settings -> Multica MCP -> Logs.
+  */
+ export function CommentMcpBadge(props: CommentMcpBadgeProps) {
++  if (props.entry.actor_source === "agent_supplied") {
++    return <AgentSuppliedBadge className={props.className} />;
++  }
+   if (props.entry.actor_source !== "mcp") return null;
+   return <CommentMcpBadgeInner {...props} />;
+ }
+ 
++function AgentSuppliedBadge({ className }: { className?: string }) {
++  const { t } = useT("issues");
++  return (
++    <span className={cn(BADGE_CLASS, className)}>
++      <Plug className="size-3 shrink-0" aria-hidden="true" />
++      <span className="truncate">{t(($) => $.comment.agent_supplied)}</span>
++    </span>
++  );
++}
++
+ function CommentMcpBadgeInner({
+   entry,
+   currentUserId,
+diff --git a/packages/views/locales/en/issues.json b/packages/views/locales/en/issues.json
+index 5766cd98d4bf3dfcdb49372821d7ec7633cfad84..0da96c0f46e4158a7ce088bd476635cfd6ab7470 100644
+--- a/packages/views/locales/en/issues.json
++++ b/packages/views/locales/en/issues.json
+@@ -930,6 +930,7 @@
+     "sending": "Sending...",
+     "retry_send": "Retry",
+     "discard_failed": "Discard",
++    "agent_supplied": "Agent-supplied",
+     "mcp_source": {
+       "badge": "via MCP",
+       "badge_with_client": "via MCP · {{client}}",
+diff --git a/packages/views/locales/es/issues.json b/packages/views/locales/es/issues.json
+index e92a0d02eea86f572ebee4f02cd5d6eac7c1490b..bcf2fe25606106ab253564a8a657ba1a327a9906 100644
+--- a/packages/views/locales/es/issues.json
++++ b/packages/views/locales/es/issues.json
+@@ -909,6 +909,7 @@
+     "sending": "Enviando...",
+     "retry_send": "Reintentar",
+     "discard_failed": "Descartar",
++    "agent_supplied": "Aportado por un agente",
+     "mcp_source": {
+       "badge": "vía MCP",
+       "badge_with_client": "vía MCP · {{client}}",
+diff --git a/packages/views/locales/fr/issues.json b/packages/views/locales/fr/issues.json
+index 736e725e816a27118abe9050ffbb048a55224a0c..80f32bb5bd211bcc843b5a35b2e1a264af4ea1af 100644
+--- a/packages/views/locales/fr/issues.json
++++ b/packages/views/locales/fr/issues.json
+@@ -930,6 +930,7 @@
+     "sending": "Envoi...",
+     "retry_send": "Réessayer",
+     "discard_failed": "Supprimer",
++    "agent_supplied": "Fourni par un agent",
+     "mcp_source": {
+       "badge": "via MCP",
+       "badge_with_client": "via MCP · {{client}}",
+diff --git a/packages/views/locales/ja/issues.json b/packages/views/locales/ja/issues.json
+index 8d552592f362e056e53f691eaf105206133426ac..5d86ae8d2adb201c7ed97f96ec9b6cac068d7e40 100644
+--- a/packages/views/locales/ja/issues.json
++++ b/packages/views/locales/ja/issues.json
+@@ -902,6 +902,7 @@
+     "sending": "送信中...",
+     "retry_send": "再試行",
+     "discard_failed": "破棄",
++    "agent_supplied": "エージェント提供",
+     "mcp_source": {
+       "badge": "via MCP",
+       "badge_with_client": "via MCP · {{client}}",
+diff --git a/packages/views/locales/ko/issues.json b/packages/views/locales/ko/issues.json
+index 085732a33f92fe151bcc929cec5ae9c737dec8c9..af87b3bc83cde3df341db141e874155cddb95cc7 100644
+--- a/packages/views/locales/ko/issues.json
++++ b/packages/views/locales/ko/issues.json
+@@ -902,6 +902,7 @@
+     "sending": "전송 중...",
+     "retry_send": "다시 시도",
+     "discard_failed": "삭제",
++    "agent_supplied": "에이전트 제공",
+     "mcp_source": {
+       "badge": "via MCP",
+       "badge_with_client": "via MCP · {{client}}",
+diff --git a/packages/views/locales/pt-BR/issues.json b/packages/views/locales/pt-BR/issues.json
+index ee6ef366aa01785f2add537ee5789df584c8ad42..7f36f688b6242416fbd79089121347ff18871e04 100644
+--- a/packages/views/locales/pt-BR/issues.json
++++ b/packages/views/locales/pt-BR/issues.json
+@@ -930,6 +930,7 @@
+     "sending": "Enviando...",
+     "retry_send": "Tentar novamente",
+     "discard_failed": "Descartar",
++    "agent_supplied": "Fornecido por um agente",
+     "mcp_source": {
+       "badge": "via MCP",
+       "badge_with_client": "via MCP · {{client}}",
+diff --git a/packages/views/locales/ru/issues.json b/packages/views/locales/ru/issues.json
+index 09476d0d74739de2d109975d556c83372524b712..60892380285ab4badf6b2501e3c04a6f4ff69e45 100644
+--- a/packages/views/locales/ru/issues.json
++++ b/packages/views/locales/ru/issues.json
+@@ -985,6 +985,7 @@
+     "sending": "Отправка...",
+     "retry_send": "Повторить",
+     "discard_failed": "Удалить",
++    "agent_supplied": "От агента",
+     "mcp_source": {
+       "badge": "через MCP",
+       "badge_with_client": "через MCP · {{client}}",
+diff --git a/packages/views/locales/zh-Hans/issues.json b/packages/views/locales/zh-Hans/issues.json
+index 7acffd502d3188422b162251c2a2a3ba0fa90a56..416aa07051b5334f0ebbf50e2b4728636c7ec919 100644
+--- a/packages/views/locales/zh-Hans/issues.json
++++ b/packages/views/locales/zh-Hans/issues.json
+@@ -902,6 +902,7 @@
+     "sending": "发送中...",
+     "retry_send": "重试",
+     "discard_failed": "放弃",
++    "agent_supplied": "智能体提供",
+     "mcp_source": {
+       "badge": "via MCP",
+       "badge_with_client": "via MCP · {{client}}",
+diff --git a/packages/views/locales/zh-Hant/issues.json b/packages/views/locales/zh-Hant/issues.json
+index a794884e0f583f3f449ec92ede000f5633a1078e..611b9809e5ea479b4934f5d5074ee9a28fd10e3d 100644
+--- a/packages/views/locales/zh-Hant/issues.json
++++ b/packages/views/locales/zh-Hant/issues.json
+@@ -902,6 +902,7 @@
+     "sending": "傳送中...",
+     "retry_send": "重試",
+     "discard_failed": "捨棄",
++    "agent_supplied": "智慧體提供",
+     "mcp_source": {
+       "badge": "via MCP",
+       "badge_with_client": "via MCP · {{client}}",
+diff --git a/server/cmd/multica/cmd_issue.go b/server/cmd/multica/cmd_issue.go
+index 96ed5af9596c446a042dce7d81a5b73552114f35..d604339106a31579c4bb45153cd17004f83dfc12 100644
+--- a/server/cmd/multica/cmd_issue.go
++++ b/server/cmd/multica/cmd_issue.go
+@@ -689,6 +689,7 @@ func init() {
+ 
+ 	issueCommentCmd.AddCommand(issueCommentListCmd)
+ 	issueCommentCmd.AddCommand(issueCommentAddCmd)
++	issueCommentCmd.AddCommand(issueCommentAddAgentSuppliedCmd)
+ 	issueCommentCmd.AddCommand(issueCommentUpdateCmd)
+ 	issueCommentCmd.AddCommand(issueCommentDeleteCmd)
+ 	issueCommentCmd.AddCommand(issueCommentResolveCmd)
+@@ -3055,10 +3056,14 @@ func runIssueCommentList(cmd *cobra.Command, args []string) error {
+ 		if parentID == "" {
+ 			parentID = "—"
+ 		}
++		author := actors.actor(strVal(c, "author_type"), strVal(c, "author_id"))
++		if strVal(c, "actor_source") == "agent_supplied" {
++			author += " (agent-supplied)"
++		}
+ 		rows = append(rows, []string{
+ 			strVal(c, "id"),
+ 			parentID,
+-			actors.actor(strVal(c, "author_type"), strVal(c, "author_id")),
++			author,
+ 			strVal(c, "type"),
+ 			content,
+ 			created,
+diff --git a/server/cmd/multica/cmd_issue_comment_agent_supplied.go b/server/cmd/multica/cmd_issue_comment_agent_supplied.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..1fd5b96653e70d7879ca227508b1d34ef37fa26a
+--- /dev/null
++++ b/server/cmd/multica/cmd_issue_comment_agent_supplied.go
+@@ -0,0 +1,106 @@
++package main
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"net/http"
++	"strings"
++	"unicode/utf8"
++
++	"github.com/multica-ai/multica/server/internal/cli"
++	"github.com/multica-ai/multica/server/internal/fieldlimit"
++	"github.com/spf13/cobra"
++)
++
++var issueCommentAddAgentSuppliedCmd = &cobra.Command{
++	Use:   "add-agent-supplied <issue-id>",
++	Short: "Record an agent-supplied comment without dispatching work",
++	Long: "Record text in issue history using your member session, marked as agent-supplied. " +
++		"This does not wake or steer agents, count as direct member input, or reopen a thread. " +
++		"Pass a request UUID and use the same UUID and inputs when retrying. " +
++		"Replies require the parent comment's current revision and an open thread. " +
++		"Requires a server that supports this operation; there is no fallback to comment add.",
++	Args: exactArgs(1),
++	RunE: runIssueCommentAddAgentSupplied,
++}
++
++func init() {
++	flags := issueCommentAddAgentSuppliedCmd.Flags()
++	flags.String("content", "", "Comment text")
++	flags.Bool("content-stdin", false, "Read comment text from stdin")
++	flags.String("content-file", "", "Read comment text from a UTF-8 file in the working directory")
++	flags.Bool("allow-external-file", false, "Allow --content-file outside the working directory")
++	flags.String("request-id", "", "Client-generated request UUID (required)")
++	flags.String("parent", "", "Parent comment UUID for a reply")
++	flags.Int64("expected-parent-revision", 0, "Positive parent revision required for a reply")
++	flags.Int64("expected-issue-revision", 0, "Optional issue revision to guard against a concurrent issue change")
++	flags.String("output", "json", "Output format: json")
++}
++
++func runIssueCommentAddAgentSupplied(cmd *cobra.Command, args []string) error {
++	output, _ := cmd.Flags().GetString("output")
++	if output != "json" {
++		return errors.New("add-agent-supplied only supports --output json")
++	}
++	requestID, _ := cmd.Flags().GetString("request-id")
++	parentID, _ := cmd.Flags().GetString("parent")
++	parentRevision, _ := cmd.Flags().GetInt64("expected-parent-revision")
++	issueRevision, _ := cmd.Flags().GetInt64("expected-issue-revision")
++	if !uuidRegexp.MatchString(requestID) {
++		return errors.New("--request-id must be a UUID")
++	}
++	if (parentID != "" && (!uuidRegexp.MatchString(parentID) || parentRevision <= 0)) ||
++		(parentID == "" && parentRevision != 0) {
++		return errors.New("a reply requires --parent <UUID> and a positive --expected-parent-revision")
++	}
++	if issueRevision < 0 {
++		return errors.New("--expected-issue-revision must be positive when supplied")
++	}
++	content, hasContent, err := resolveTextFlag(cmd, "content")
++	if err != nil {
++		return err
++	}
++	if !hasContent || strings.TrimSpace(content) == "" || !utf8.ValidString(content) || strings.ContainsRune(content, 0) {
++		return errors.New("nonempty UTF-8 content without NUL bytes is required")
++	}
++	if err := fieldlimit.CheckCommentContent(content, ""); err != nil {
++		return err
++	}
++	if err := guardLocalPathLinks(content, "comment body", "Remove the local link; agent-supplied comments do not support attachments."); err != nil {
++		return err
++	}
++	client, err := newAPIClient(cmd)
++	if err != nil {
++		return err
++	}
++	client.HTTPClient.CheckRedirect = func(*http.Request, []*http.Request) error {
++		return errors.New("agent-supplied comment endpoint redirected; refusing to follow")
++	}
++	ctx, cancel := context.WithTimeout(cmd.Context(), cli.APITimeout())
++	defer cancel()
++	issue, err := resolveIssueRef(ctx, client, args[0])
++	if err != nil {
++		return fmt.Errorf("resolve issue: %w", err)
++	}
++	body := map[string]any{
++		"content": content, "parent_id": parentID,
++		"expected_parent_revision": parentRevision, "expected_issue_revision": issueRevision,
++	}
++	var result map[string]any
++	headers, err := client.PostJSONWithHeaders(ctx, "/api/issues/"+issue.ID+"/comments/agent-supplied",
++		body, map[string]string{"Idempotency-Key": requestID}, &result)
++	if err != nil {
++		var httpErr *cli.HTTPError
++		if errors.As(err, &httpErr) && (httpErr.StatusCode == http.StatusNotFound || httpErr.StatusCode == http.StatusMethodNotAllowed) {
++			return fmt.Errorf("agent-supplied comment operation unavailable or issue not accessible: %w", err)
++		}
++		return fmt.Errorf("record agent-supplied comment: %w", err)
++	}
++	id, _ := result["id"].(string)
++	if !uuidRegexp.MatchString(id) || result["actor_source"] != "agent_supplied" || result["issue_id"] != issue.ID {
++		return errors.New("server did not return a valid agent-supplied comment receipt; delivery is unconfirmed")
++	}
++	result["replayed"] = headers.Get("Idempotent-Replayed") == "true"
++	return cli.PrintJSON(cmd.OutOrStdout(), result)
++}
+diff --git a/server/cmd/multica/cmd_issue_comment_agent_supplied_test.go b/server/cmd/multica/cmd_issue_comment_agent_supplied_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..17f77fa4fe6de924834b0c4aabc5af7fffe96c22
+--- /dev/null
++++ b/server/cmd/multica/cmd_issue_comment_agent_supplied_test.go
+@@ -0,0 +1,47 @@
++package main
++
++import (
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"sync/atomic"
++	"testing"
++)
++
++func TestAgentSuppliedCommentCLIHasNoLegacyWriteFallback(t *testing.T) {
++	const issueID = "11111111-1111-4111-8111-111111111111"
++	const requestID = "22222222-2222-4222-8222-222222222222"
++	var requests atomic.Int32
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		requests.Add(1)
++		if r.Method != http.MethodPost || r.URL.Path != "/api/issues/"+issueID+"/comments/agent-supplied" {
++			t.Errorf("unexpected legacy-server request: %s %s", r.Method, r.URL.Path)
++		}
++		if r.Header.Get("Idempotency-Key") != requestID {
++			t.Error("missing request receipt key")
++		}
++		http.NotFound(w, r)
++	}))
++	defer server.Close()
++	setCLITestServerEnv(t, server.URL)
++
++	cmd := issueCommentAddAgentSuppliedCmd
++	cmd.SetContext(t.Context())
++	t.Cleanup(func() {
++		cmd.SetContext(nil)
++		for _, name := range []string{"request-id", "content"} {
++			flag := cmd.Flags().Lookup(name)
++			_ = flag.Value.Set(flag.DefValue)
++			flag.Changed = false
++		}
++	})
++	_ = cmd.Flags().Set("request-id", requestID)
++	_ = cmd.Flags().Set("content", "approved")
++	err := cmd.RunE(cmd, []string{issueID})
++	if err == nil || !strings.Contains(err.Error(), "operation unavailable") {
++		t.Fatalf("old-server result: %v", err)
++	}
++	if n := requests.Load(); n != 1 {
++		t.Fatalf("requests: got %d, want one dedicated route and no fallback", n)
++	}
++}
+diff --git a/server/cmd/server/comment_agent_supplied_test.go b/server/cmd/server/comment_agent_supplied_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..e5e0a952163d66550d7ac1c7ee0eed982ca52c18
+--- /dev/null
++++ b/server/cmd/server/comment_agent_supplied_test.go
+@@ -0,0 +1,178 @@
++package main
++
++import (
++	"bytes"
++	"encoding/json"
++	"fmt"
++	"io"
++	"net/http"
++	"os"
++	"os/exec"
++	"strconv"
++	"strings"
++	"testing"
++
++	"github.com/google/uuid"
++)
++
++func TestAgentSuppliedCommentThroughRouter(t *testing.T) {
++	issue := createIssue(t, "Agent-supplied history")
++	foreignIssue := createIssue(t, "Other issue")
++	t.Cleanup(func() {
++		for _, id := range []string{issue, foreignIssue} {
++			clearTasks(t, id)
++			authRequest(t, http.MethodDelete, "/api/issues/"+id, nil).Body.Close()
++		}
++	})
++	agent := getAgentID(t)
++	parent := postComment(t, issue, "What is the threshold?", nil)
++	foreignParent := postComment(t, foreignIssue, "Different question", nil)
++	ctx := t.Context()
++	var parentRevision, issueRevision int64
++	if err := testPool.QueryRow(ctx, `SELECT revision FROM comment WHERE id=$1`, parent).Scan(&parentRevision); err != nil {
++		t.Fatal(err)
++	}
++	if err := testPool.QueryRow(ctx, `SELECT revision FROM issue WHERE id=$1`, issue).Scan(&issueRevision); err != nil {
++		t.Fatal(err)
++	}
++	path := "/api/issues/" + issue + "/comments"
++	count := func(query string, args ...any) int {
++		t.Helper()
++		var n int
++		if err := testPool.QueryRow(ctx, query, args...).Scan(&n); err != nil {
++			t.Fatal(err)
++		}
++		return n
++	}
++	// An explicit approval wait and an unfiltered wait would both take the
++	// request if this were an ordinary member comment.
++	ruleIDs := make([]string, 0, 2)
++	for _, ownerOnly := range []bool{true, false} {
++		rule := map[string]any{"kind": "event", "mode": "once", "agent_id": agent,
++			"event_types": []string{"comment.created", "comment.unresolved", "issue.updated"}, "instruction": "Wait for approval"}
++		if ownerOnly {
++			rule["filter_actor_type"] = "member"
++			rule["filter_actor_id"] = testUserID
++		}
++		res := authRequest(t, http.MethodPost, "/api/issues/"+issue+"/wakeups", rule)
++		if res.StatusCode != http.StatusCreated {
++			body, _ := io.ReadAll(res.Body)
++			res.Body.Close()
++			t.Fatalf("arm wait: %d %s", res.StatusCode, body)
++		}
++		var saved struct{ ID string }
++		readJSON(t, res, &saved)
++		ruleIDs = append(ruleIDs, saved.ID)
++	}
++	receiptCount := func() int {
++		return count(`SELECT count(*) FROM issue_wakeup_receipt WHERE wakeup_id::text=ANY($1)`, ruleIDs)
++	}
++	body := map[string]any{
++		"content":   fmt.Sprintf("Approved [@Agent](mention://agent/%s)", agent),
++		"parent_id": parent, "expected_parent_revision": parentRevision, "expected_issue_revision": issueRevision,
++	}
++	post := func(key, workspace, token string, input map[string]any, status int) map[string]any {
++		t.Helper()
++		data, err := json.Marshal(input)
++		if err != nil {
++			t.Fatal(err)
++		}
++		req, err := http.NewRequestWithContext(ctx, http.MethodPost, testServer.URL+path+"/agent-supplied", bytes.NewReader(data))
++		if err != nil {
++			t.Fatal(err)
++		}
++		req.Header.Set("Content-Type", "application/json")
++		req.Header.Set("Authorization", "Bearer "+token)
++		req.Header.Set("X-Workspace-ID", workspace)
++		req.Header.Set("Idempotency-Key", key)
++		res, err := http.DefaultClient.Do(req)
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer res.Body.Close()
++		if res.StatusCode != status {
++			out, _ := io.ReadAll(res.Body)
++			t.Fatalf("agent-supplied write: got %d, want %d: %s", res.StatusCode, status, out)
++		}
++		var got map[string]any
++		if status == http.StatusCreated || status == http.StatusOK {
++			if err := json.NewDecoder(res.Body).Decode(&got); err != nil {
++				t.Fatal(err)
++			}
++			got["replayed"] = res.Header.Get("Idempotent-Replayed") == "true"
++		}
++		return got
++	}
++	key := uuid.NewString()
++	write := func(replay bool) map[string]any {
++		t.Helper()
++		// An explicitly built CLI can be tested against the same real router
++		// and disposable database, without installing or starting a daemon.
++		if binary := os.Getenv("MULTICA_TEST_COMMENT_CLI"); binary != "" {
++			cmd := exec.CommandContext(ctx, binary, "issue", "comment", "add-agent-supplied", issue,
++				"--content-stdin", "--request-id", key, "--parent", parent,
++				"--expected-parent-revision", strconv.FormatInt(parentRevision, 10),
++				"--expected-issue-revision", strconv.FormatInt(issueRevision, 10))
++			cmd.Dir = t.TempDir()
++			cmd.Env = []string{"HOME=" + t.TempDir(), "MULTICA_SERVER_URL=" + testServer.URL,
++				"MULTICA_WORKSPACE_ID=" + testWorkspaceID, "MULTICA_TOKEN=" + testToken}
++			cmd.Stdin = strings.NewReader(body["content"].(string))
++			var stderr bytes.Buffer
++			cmd.Stderr = &stderr
++			data, err := cmd.Output()
++			if err != nil {
++				t.Fatalf("agent-supplied CLI: %v: %s", err, stderr.String())
++			}
++			var got map[string]any
++			if err := json.Unmarshal(data, &got); err != nil {
++				t.Fatal(err)
++			}
++			return got
++		}
++		status := http.StatusCreated
++		if replay {
++			status = http.StatusOK
++		}
++		return post(key, testWorkspaceID, testToken, body, status)
++	}
++
++	post(uuid.NewString(), testWorkspaceID, testToken, map[string]any{
++		"content": "wrong issue", "parent_id": foreignParent, "expected_parent_revision": 1,
++	}, http.StatusConflict)
++	post(uuid.NewString(), testWorkspaceID, testToken, map[string]any{
++		"content": "stale parent", "parent_id": parent, "expected_parent_revision": parentRevision + 1,
++	}, http.StatusConflict)
++	post(uuid.NewString(), uuid.NewString(), testToken, body, http.StatusNotFound)
++	first, replay := write(false), write(true)
++	if first["id"] == "" || first["id"] == nil || first["id"] != replay["id"] ||
++		first["replayed"] != false || replay["replayed"] != true || first["parent_id"] != parent ||
++		first["actor_source"] != "agent_supplied" || first["author_type"] != "member" || first["author_id"] != testUserID {
++		t.Fatalf("bad history receipts: first=%v replay=%v", first, replay)
++	}
++	post(key, testWorkspaceID, testToken, map[string]any{"content": "different"}, http.StatusUnprocessableEntity)
++
++	var comments []map[string]any
++	readJSON(t, authRequest(t, http.MethodGet, path, nil), &comments)
++	if len(comments) != 2 || comments[1]["id"] != first["id"] || comments[1]["actor_source"] != "agent_supplied" {
++		t.Fatalf("history must contain the parent and one agent-supplied reply: %v", comments)
++	}
++	if n := receiptCount(); n != 0 {
++		t.Fatalf("agent-supplied comment captured %d wakeup receipts", n)
++	}
++	if n := count(`SELECT count(*) FROM agent_task_queue WHERE issue_id=$1`, issue); n != 0 {
++		t.Fatalf("agent-supplied comment created %d tasks", n)
++	}
++	if n := count(`SELECT count(*) FROM issue WHERE id=$1 AND revision=$2`, issue, issueRevision); n != 1 {
++		t.Fatal("agent-supplied comment modified the issue")
++	}
++
++	direct := postComment(t, issue, "Approved", &parent)
++	if n := receiptCount(); n != 2 {
++		t.Fatalf("direct owner reply must fire both waits; got %d receipts", n)
++	}
++	if n := count(`SELECT count(*) FROM issue_wakeup_receipt WHERE wakeup_id::text=ANY($1)
++		AND payload->>'actor_type'='member' AND payload->>'actor_id'=$2 AND payload->>'comment_id'=$3`,
++		ruleIDs, testUserID, direct); n != 2 {
++		t.Fatalf("approval waits got wrong actor or comment: %d matching receipts", n)
++	}
++}
+diff --git a/server/cmd/server/router.go b/server/cmd/server/router.go
+index 879a8ac498e07356df0a77cfb9bc28383884fbae..744293cf083b05c0758fdddb19d55bc66ba5f668 100644
+--- a/server/cmd/server/router.go
++++ b/server/cmd/server/router.go
+@@ -2465,6 +2465,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
+ 					r.Delete("/", h.DeleteIssue)
+ 					r.Post("/comments/trigger-preview", h.PreviewCommentTriggers)
+ 					r.Post("/comments", h.CreateComment)
++					r.Post("/comments/agent-supplied", h.CreateAgentSuppliedComment)
+ 					r.Get("/comments/idempotent", h.LookupIdempotentComment)
+ 					r.Get("/comments", h.ListComments)
+ 					r.Get("/pinned-comments", h.ListPinnedComments)
+diff --git a/server/internal/handler/comment.go b/server/internal/handler/comment.go
+index 709eb499ec1ae7e9b0a69e694892deed8d1789b0..5781159b498646cf72572b34debe9f0da4eac6ce 100644
+--- a/server/internal/handler/comment.go
++++ b/server/internal/handler/comment.go
+@@ -3203,7 +3203,7 @@ func (h *Handler) routeThreadRootOwners(ctx context.Context, issue db.Issue, par
+ }
+ 
+ func (h *Handler) routeConversationOwnersForRoot(ctx context.Context, issue db.Issue, root db.Comment, memberID string, opts commentTriggerComputeOptions) ([]commentAgentTrigger, bool) {
+-	if !root.ID.Valid || root.AuthorType != "member" {
++	if !root.ID.Valid || root.AuthorType != "member" || root.ActorSource.String == agentSuppliedCommentSource {
+ 		return nil, false
+ 	}
+ 	if trigger, hasExplicitOwner, ok := h.routeFirstExplicitRootMentionOwner(ctx, issue, root, memberID, opts); hasExplicitOwner {
+@@ -3720,6 +3720,10 @@ func (h *Handler) UpdateComment(w http.ResponseWriter, r *http.Request) {
+ 		writeError(w, http.StatusForbidden, "only comment author or admin can edit")
+ 		return
+ 	}
++	if existing.ActorSource.String == agentSuppliedCommentSource {
++		writeError(w, http.StatusConflict, "agent-supplied comments cannot be edited")
++		return
++	}
+ 
+ 	var req struct {
+ 		Content          string    `json:"content"`
+diff --git a/server/internal/handler/comment_agent_supplied.go b/server/internal/handler/comment_agent_supplied.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..c48a4e961f2bacf814fdec080c2c3bb0fa5f6ff0
+--- /dev/null
++++ b/server/internal/handler/comment_agent_supplied.go
+@@ -0,0 +1,149 @@
++package handler
++
++import (
++	"crypto/sha256"
++	"encoding/json"
++	"errors"
++	"log/slog"
++	"net/http"
++	"strings"
++
++	"github.com/go-chi/chi/v5"
++	"github.com/jackc/pgx/v5"
++	"github.com/jackc/pgx/v5/pgtype"
++	"github.com/multica-ai/multica/server/internal/fieldlimit"
++	db "github.com/multica-ai/multica/server/pkg/db/generated"
++	"github.com/multica-ai/multica/server/pkg/dbid"
++)
++
++const agentSuppliedCommentSource = "agent_supplied"
++
++// CreateAgentSuppliedComment is a separate member-session capability. It must
++// not share ordinary comment creation's issue touch, realtime/plugin event,
++// thread reopen, routing, or task-supplement code.
++func (h *Handler) CreateAgentSuppliedComment(w http.ResponseWriter, r *http.Request) {
++	issue, ok := h.loadIssueForUser(w, r, chi.URLParam(r, "id"))
++	if !ok {
++		return
++	}
++	userID, ok := requireUserID(w, r)
++	if !ok {
++		return
++	}
++	workspaceID := uuidToString(issue.WorkspaceID)
++	actorType, _ := h.resolveActor(r, userID, workspaceID)
++	if actorType != "member" {
++		writeError(w, http.StatusForbidden, "agent-supplied comments require a member session")
++		return
++	}
++
++	var req struct {
++		Content                string `json:"content"`
++		ParentID               string `json:"parent_id"`
++		ExpectedParentRevision int64  `json:"expected_parent_revision"`
++		ExpectedIssueRevision  int64  `json:"expected_issue_revision"`
++	}
++	if !decodeCommentRequest(w, r, &req) {
++		return
++	}
++	if strings.TrimSpace(req.Content) == "" || sanitizeNullBytes(req.Content) != req.Content {
++		writeError(w, http.StatusBadRequest, "nonempty UTF-8 content without NUL bytes is required")
++		return
++	}
++	if writeIfFieldTooLong(w, fieldlimit.CheckCommentContent(req.Content, "")) ||
++		h.refuseGuestMention(w, r, workspaceID, userID, actorType, req.Content) {
++		return
++	}
++	if (req.ParentID != "" && req.ExpectedParentRevision <= 0) ||
++		(req.ParentID == "" && req.ExpectedParentRevision != 0) || req.ExpectedIssueRevision < 0 {
++		writeError(w, http.StatusBadRequest, "a reply requires parent_id and a positive expected_parent_revision; expected_issue_revision is optional")
++		return
++	}
++
++	var parentID pgtype.UUID
++	if req.ParentID != "" {
++		parentID, ok = parseUUIDOrBadRequest(w, req.ParentID, "parent_id")
++		if !ok {
++			return
++		}
++		req.ParentID = uuidToString(parentID)
++	}
++	key, ok := parseUUIDOrBadRequest(w, r.Header.Get(commentIdempotencyKeyHeader), commentIdempotencyKeyHeader)
++	if !ok {
++		return
++	}
++	authorID := parseUUID(userID)
++	payload, _ := json.Marshal(req)
++	fingerprint := sha256.Sum256(payload)
++	idem := &commentIdempotency{
++		key: db.GetCommentIdempotencyReceiptParams{
++			WorkspaceID: issue.WorkspaceID, ActorType: agentSuppliedCommentSource,
++			ActorID: authorID, IdempotencyKey: uuidToString(key),
++		},
++		issueID: issue.ID, fingerprint: fingerprint[:], issueRevision: issue.Revision,
++	}
++
++	ctx := r.Context()
++	commentID := dbid.NewV7()
++	created, err := wakeupWrite(h, r, func(q *db.Queries) (db.Comment, error) {
++		// Claim first so an identical retry cannot race a new comment. The
++		// enclosing transaction rolls the claim back on any failed precondition.
++		if err := idem.claim(ctx, q, commentID); err != nil {
++			return db.Comment{}, err
++		}
++		if _, err := q.LockIssueForWrite(ctx, db.LockIssueForWriteParams{ID: issue.ID, WorkspaceID: issue.WorkspaceID}); err != nil {
++			return db.Comment{}, err
++		}
++		current, err := q.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{ID: issue.ID, WorkspaceID: issue.WorkspaceID})
++		if err != nil {
++			return db.Comment{}, err
++		}
++		if current.ProjectID != issue.ProjectID {
++			return db.Comment{}, pgx.ErrNoRows
++		}
++		if req.ExpectedIssueRevision != 0 && current.Revision != req.ExpectedIssueRevision {
++			return db.Comment{}, errAgentSuppliedTargetChanged
++		}
++		if parentID.Valid {
++			rows, err := q.LockAgentSuppliedReplyThread(ctx, db.LockAgentSuppliedReplyThreadParams{
++				ParentID: parentID, IssueID: issue.ID, WorkspaceID: issue.WorkspaceID,
++			})
++			if err != nil {
++				return db.Comment{}, err
++			}
++			var currentParent bool
++			for _, row := range rows {
++				if row.ResolvedAt.Valid || (!row.ParentID.Valid && row.DeletedAt.Valid) {
++					return db.Comment{}, errAgentSuppliedTargetChanged
++				}
++				if row.ID == parentID && !row.DeletedAt.Valid && row.Revision == req.ExpectedParentRevision {
++					currentParent = true
++				}
++			}
++			if !currentParent {
++				return db.Comment{}, errAgentSuppliedTargetChanged
++			}
++		}
++		return q.CreateAgentSuppliedComment(ctx, db.CreateAgentSuppliedCommentParams{
++			ID: commentID, IssueID: issue.ID, WorkspaceID: issue.WorkspaceID,
++			AuthorID: authorID, ParentID: parentID, Content: req.Content,
++		})
++	})
++	switch {
++	case errors.Is(err, errCommentIdempotencyClaimed):
++		if !h.replayIdempotentComment(w, r, idem) {
++			writeError(w, http.StatusConflict, "could not read the existing agent-supplied comment receipt")
++		}
++	case errors.Is(err, errAgentSuppliedTargetChanged):
++		writeError(w, http.StatusConflict, "issue revision or open parent thread changed")
++	case errors.Is(err, pgx.ErrNoRows):
++		writeError(w, http.StatusNotFound, "issue not found")
++	case err != nil:
++		slog.Warn("create agent-supplied comment failed", "issue_id", uuidToString(issue.ID), "error", err)
++		writeError(w, http.StatusInternalServerError, "failed to create agent-supplied comment")
++	default:
++		writeJSON(w, http.StatusCreated, commentToResponse(created, nil, nil))
++	}
++}
++
++var errAgentSuppliedTargetChanged = errors.New("agent-supplied comment target changed")
+diff --git a/server/internal/handler/comment_agent_supplied_test.go b/server/internal/handler/comment_agent_supplied_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..d0145e0ead21fc9e933e127d9d0ec9edeadcfc4e
+--- /dev/null
++++ b/server/internal/handler/comment_agent_supplied_test.go
+@@ -0,0 +1,177 @@
++package handler
++
++import (
++	"context"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"testing"
++	"time"
++
++	"github.com/google/uuid"
++	"github.com/multica-ai/multica/server/internal/service"
++	"github.com/multica-ai/multica/server/internal/testutil"
++)
++
++func waitForAgentSuppliedWriteLock(t *testing.T, ctx context.Context, pid uint32, done <-chan *httptest.ResponseRecorder) {
++	t.Helper()
++	for {
++		var blocked bool
++		err := testPool.QueryRow(ctx, `SELECT EXISTS (
++			SELECT 1 FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid)))`, pid).Scan(&blocked)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if blocked {
++			return
++		}
++		select {
++		case w := <-done:
++			t.Fatalf("write bypassed the lock: %d %s", w.Code, w.Body.String())
++		case <-time.After(10 * time.Millisecond):
++		}
++	}
++}
++
++func startAgentSuppliedWrite(ctx context.Context, issue string, input map[string]any) <-chan *httptest.ResponseRecorder {
++	req := withURLParam(idempotentCommentRequest(issue, uuid.NewString(), input).WithContext(ctx), "id", issue)
++	done := make(chan *httptest.ResponseRecorder, 1)
++	go func() {
++		w := httptest.NewRecorder()
++		testHandler.CreateAgentSuppliedComment(w, req)
++		done <- w
++	}()
++	return done
++}
++
++func TestAgentSuppliedReplyWaitsForConcurrentThreadResolution(t *testing.T) {
++	issue := dbfx.Issue(t, "Concurrent thread resolution")
++	parent := dbfx.Comment(t, issue, "Which threshold?")
++	sibling := dbfx.Comment(t, issue, "A separate reply", testutil.Cols{"parent_id": parent})
++	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
++	defer cancel()
++	tx, err := testPool.Begin(ctx)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer tx.Rollback(ctx)
++	if _, err := tx.Exec(ctx, `UPDATE comment SET resolved_at=now(), resolved_by_type='member',
++		resolved_by_id=$2, revision=revision+1 WHERE id=$1`, sibling, testUserID); err != nil {
++		t.Fatal(err)
++	}
++	done := startAgentSuppliedWrite(ctx, issue, map[string]any{
++		"content": "Minimum 10", "parent_id": parent, "expected_parent_revision": 1,
++	})
++	waitForAgentSuppliedWriteLock(t, ctx, tx.Conn().PgConn().PID(), done)
++	if err := tx.Commit(ctx); err != nil {
++		t.Fatal(err)
++	}
++	select {
++	case w := <-done:
++		if w.Code != http.StatusConflict {
++			t.Fatalf("write after resolution: %d %s", w.Code, w.Body.String())
++		}
++	case <-ctx.Done():
++		t.Fatal(ctx.Err())
++	}
++	if n := dbfx.Count(t, `SELECT count(*) FROM comment WHERE issue_id=$1`, issue); n != 2 {
++		t.Fatalf("resolved thread gained a comment: %d rows", n)
++	}
++	if n := dbfx.Count(t, `SELECT count(*) FROM comment_idempotency_receipt WHERE issue_id=$1`, issue); n != 0 {
++		t.Fatalf("rejected reply saved %d receipts", n)
++	}
++}
++
++func TestAgentSuppliedCommentDuringWakeupRegistration(t *testing.T) {
++	issue := dbfx.Issue(t, "Concurrent approval wait")
++	agent := dbfx.Agent(t, "Agent waiting for approval", testRuntimeID)
++	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
++	defer cancel()
++	tx, err := testPool.Begin(ctx)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer tx.Rollback(ctx)
++	// Registration holds the issue lock through commit. Force the write
++	// request to start while the rule is still invisible to other sessions.
++	if _, err := tx.Exec(ctx, `SELECT id FROM issue WHERE id=$1 FOR UPDATE`, issue); err != nil {
++		t.Fatal(err)
++	}
++	var wakeup string
++	err = tx.QueryRow(ctx, `INSERT INTO issue_wakeup
++		(id,workspace_id,issue_id,agent_id,created_by,instruction,kind,mode,event_types,filter_actor_type,filter_actor_id)
++		VALUES (gen_random_uuid(),$1,$2,$3,$4,'wait for approval','event','once',ARRAY['comment.created'],'member',$4)
++		RETURNING id`, testWorkspaceID, issue, agent, testUserID).Scan(&wakeup)
++	if err != nil {
++		t.Fatal(err)
++	}
++	dbfx.Cleanup(t, "DELETE FROM issue_wakeup WHERE id=$1", wakeup)
++	dbfx.Cleanup(t, "DELETE FROM issue_wakeup_receipt WHERE wakeup_id=$1", wakeup)
++	dbfx.Cleanup(t, "DELETE FROM comment_idempotency_receipt WHERE issue_id=$1", issue)
++	dbfx.Cleanup(t, "DELETE FROM agent_task_queue WHERE issue_id=$1", issue)
++	done := startAgentSuppliedWrite(ctx, issue, map[string]any{"content": "Approved"})
++	waitForAgentSuppliedWriteLock(t, ctx, tx.Conn().PgConn().PID(), done)
++	if err := tx.Commit(ctx); err != nil {
++		t.Fatal(err)
++	}
++	select {
++	case w := <-done:
++		if w.Code != http.StatusCreated {
++			t.Fatalf("write after registration: %d %s", w.Code, w.Body.String())
++		}
++	case <-ctx.Done():
++		t.Fatal(ctx.Err())
++	}
++	if n := dbfx.Count(t, `SELECT count(*) FROM issue_wakeup_receipt WHERE wakeup_id=$1`, wakeup); n != 0 {
++		t.Fatalf("agent-supplied comment captured %d approval receipts", n)
++	}
++	wakeups := service.IssueWakeupService{Tasks: testHandler.TaskService}
++	if err := wakeups.TickWorkspaces(ctx, parseUUID(testWorkspaceID)); err != nil {
++		t.Fatal(err)
++	}
++	if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id=$1`, issue); n != 0 {
++		t.Fatalf("agent-supplied comment started %d runs", n)
++	}
++	testutil.Call(t, testHandler.CreateComment, idempotentCommentRequest(issue, "", map[string]any{"content": "Approved"})).Want(http.StatusCreated)
++	if err := wakeups.TickWorkspaces(ctx, parseUUID(testWorkspaceID)); err != nil {
++		t.Fatal(err)
++	}
++	if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id=$1 AND context->>'wakeup_id'=$2`, issue, wakeup); n != 1 {
++		t.Fatalf("direct owner comment should activate the wait once, got %d runs", n)
++	}
++}
++
++func TestAgentSuppliedReplyDoesNotReplayOnRunCompletion(t *testing.T) {
++	agent := dbfx.Agent(t, "Agent-supplied history recipient", testRuntimeID)
++	issue := dbfx.Issue(t, "Agent run completes while a reply arrives", testutil.Cols{
++		"status": "in_progress", "assignee_type": "agent", "assignee_id": agent,
++	})
++	parent := dbfx.Comment(t, issue, "Which threshold?", testutil.Cols{
++		"author_type": "agent", "author_id": agent,
++	})
++	var task string
++	dbfx.QueryRow(t, `INSERT INTO agent_task_queue
++		(agent_id,runtime_id,issue_id,trigger_comment_id,comment_thread_id,delivered_comment_ids,status,priority,created_at,started_at)
++		VALUES ($1,$2,$3,$4,$4,ARRAY[$4::uuid],'running',0,now()-interval '2 minutes',now()-interval '1 minute')
++		RETURNING id`, agent, testRuntimeID, issue, parent).Scan(&task)
++	dbfx.Cleanup(t, "DELETE FROM agent_task_queue WHERE issue_id=$1", issue)
++	key := uuid.NewString()
++	dbfx.Cleanup(t, "DELETE FROM comment_idempotency_receipt WHERE issue_id=$1", issue)
++	input := map[string]any{
++		"content":   fmt.Sprintf("Minimum 10 [@Agent](mention://agent/%s)", agent),
++		"parent_id": parent, "expected_parent_revision": 1,
++	}
++	testutil.Call(t, testHandler.CreateAgentSuppliedComment, idempotentCommentRequest(issue, key, input)).Want(http.StatusCreated)
++	if w := completeTaskViaHandler(t, task, "done"); w.Code != http.StatusOK {
++		t.Fatalf("complete task: %d %s", w.Code, w.Body.String())
++	}
++	// The new reply existed inside the run's reconciliation window and
++	// explicitly named the completing agent.
++	testutil.Call(t, testHandler.CreateAgentSuppliedComment, idempotentCommentRequest(issue, key, input)).Want(http.StatusOK)
++	if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id=$1`, issue); n != 1 {
++		t.Fatalf("completion replay created work: %d task rows (expected original only)", n)
++	}
++	if n := dbfx.Count(t, `SELECT count(*) FROM task_supplement WHERE task_id=$1`, task); n != 0 {
++		t.Fatalf("agent-supplied comment produced %d steering receipts", n)
++	}
++}
+diff --git a/server/internal/handler/comment_idempotency.go b/server/internal/handler/comment_idempotency.go
+index 87559e7492086b16b7f2557da4e3080cfd032259..852560915d50e89eaf4ac1fb0232464dfcf70d45 100644
+--- a/server/internal/handler/comment_idempotency.go
++++ b/server/internal/handler/comment_idempotency.go
+@@ -127,7 +127,11 @@ func (h *Handler) replayIdempotentComment(w http.ResponseWriter, r *http.Request
+ 		return true
+ 	}
+ 	if !bytes.Equal(receipt.RequestFingerprint, c.fingerprint) || uuidToString(receipt.IssueID) != uuidToString(c.issueID) {
+-		writeError(w, http.StatusUnprocessableEntity, "Idempotency-Key was already used for a comment on a different issue, thread or type")
++		message := "Idempotency-Key was already used for a comment on a different issue, thread or type"
++		if c.key.ActorType == agentSuppliedCommentSource {
++			message = "Idempotency-Key was already used with a different agent-supplied comment request"
++		}
++		writeError(w, http.StatusUnprocessableEntity, message)
+ 		return true
+ 	}
+ 	comment, err := h.Queries.GetComment(r.Context(), receipt.CommentID)
+@@ -144,7 +148,9 @@ func (h *Handler) replayIdempotentComment(w http.ResponseWriter, r *http.Request
+ 	}
+ 	grouped := h.groupAttachments(r, []pgtype.UUID{comment.ID})
+ 	resp := commentToResponse(comment, nil, grouped[uuidToString(comment.ID)])
+-	resp.IssueRevision = c.issueRevision
++	if c.key.ActorType != agentSuppliedCommentSource {
++		resp.IssueRevision = c.issueRevision
++	}
+ 	slog.Info("comment create replayed", append(logger.RequestAttrs(r), "comment_id", uuidToString(comment.ID), "issue_id", uuidToString(comment.IssueID))...)
+ 	w.Header().Set(commentIdempotencyReplayedHeader, "true")
+ 	writeJSON(w, http.StatusOK, resp)
+diff --git a/server/internal/middleware/guest.go b/server/internal/middleware/guest.go
+index a1e9443c77e07b506e0f80d01c0ef65ffe415514..5f6d07b5f65d65b39d55d6a625e2997887874317 100644
+--- a/server/internal/middleware/guest.go
++++ b/server/internal/middleware/guest.go
+@@ -49,6 +49,7 @@ var guestRoutes = compileGuestRoutes([]string{
+ 
+ 	// Commenting, reacting and following.
+ 	"POST /api/issues/*/comments",
++	"POST /api/issues/*/comments/agent-supplied",
+ 	"POST /api/issues/*/reactions",
+ 	"DELETE /api/issues/*/reactions",
+ 	"POST /api/issues/*/subscribe",
+diff --git a/server/migrations/814_agent_supplied_comment_wakeup.down.sql b/server/migrations/814_agent_supplied_comment_wakeup.down.sql
+new file mode 100644
+index 0000000000000000000000000000000000000000..a021f8696012b3fef692b7c856ee57d06463811a
+--- /dev/null
++++ b/server/migrations/814_agent_supplied_comment_wakeup.down.sql
+@@ -0,0 +1,14 @@
++-- Do not re-enable wakeups for existing agent-supplied history.
++DO $$
++BEGIN
++    IF EXISTS (SELECT 1 FROM comment WHERE actor_source = 'agent_supplied')
++       OR EXISTS (SELECT 1 FROM comment_idempotency_receipt WHERE actor_type = 'agent_supplied') THEN
++        RAISE EXCEPTION 'cannot remove agent-supplied comment wakeup protection while its history or receipts exist';
++    END IF;
++END $$;
++DROP FUNCTION insert_agent_supplied_comment(uuid, uuid, uuid, uuid, text, uuid);
++DROP TRIGGER capture_comment_wakeup_insert ON comment;
++DROP TRIGGER capture_comment_wakeup_update ON comment;
++DROP TRIGGER capture_comment_wakeup_delete ON comment;
++CREATE TRIGGER capture_comment_wakeup AFTER INSERT OR UPDATE OR DELETE ON comment
++    FOR EACH ROW EXECUTE FUNCTION capture_comment_wakeup();
+diff --git a/server/migrations/814_agent_supplied_comment_wakeup.up.sql b/server/migrations/814_agent_supplied_comment_wakeup.up.sql
+new file mode 100644
+index 0000000000000000000000000000000000000000..7281def221d72c4aae6c5c8d75b202708add8789
+--- /dev/null
++++ b/server/migrations/814_agent_supplied_comment_wakeup.up.sql
+@@ -0,0 +1,26 @@
++-- Agent-supplied history is never an input to event wakeups (including
++-- unfiltered and direct-member approval waits), even on later deletion.
++DROP TRIGGER capture_comment_wakeup ON comment;
++CREATE TRIGGER capture_comment_wakeup_insert AFTER INSERT ON comment
++    FOR EACH ROW WHEN (NEW.actor_source IS DISTINCT FROM 'agent_supplied')
++    EXECUTE FUNCTION capture_comment_wakeup();
++CREATE TRIGGER capture_comment_wakeup_update AFTER UPDATE ON comment
++    FOR EACH ROW WHEN (OLD.actor_source IS DISTINCT FROM 'agent_supplied'
++                   AND NEW.actor_source IS DISTINCT FROM 'agent_supplied')
++    EXECUTE FUNCTION capture_comment_wakeup();
++CREATE TRIGGER capture_comment_wakeup_delete AFTER DELETE ON comment
++    FOR EACH ROW WHEN (OLD.actor_source IS DISTINCT FROM 'agent_supplied')
++    EXECUTE FUNCTION capture_comment_wakeup();
++
++-- Keeping the dedicated insert in this migration makes a newer server on a
++-- pre-migration database fail before writing a comment with wakeups enabled.
++CREATE FUNCTION insert_agent_supplied_comment(
++    p_id uuid, p_issue_id uuid, p_workspace_id uuid, p_author_id uuid, p_content text, p_parent_id uuid
++) RETURNS SETOF comment LANGUAGE sql AS $$
++    INSERT INTO comment (id, issue_id, workspace_id, author_type, author_id, content, type, parent_id, actor_source)
++    SELECT p_id, i.id, i.workspace_id, 'member', p_author_id, p_content,
++           'comment', p_parent_id, 'agent_supplied'
++    FROM issue i
++    WHERE i.id = p_issue_id AND i.workspace_id = p_workspace_id
++    RETURNING *;
++$$;
+diff --git a/server/pkg/db/generated/comment.sql.go b/server/pkg/db/generated/comment.sql.go
+index 34c9e8b92264ee03b6d9303c9214b3dda83047c8..61f134525a0fb00fb48c7be1ab8296dbada2c6cf 100644
+--- a/server/pkg/db/generated/comment.sql.go
++++ b/server/pkg/db/generated/comment.sql.go
+@@ -243,6 +243,64 @@ func (q *Queries) CountNewCommentsSince(ctx context.Context, arg CountNewComment
+ 	return count, err
+ }
+ 
++const createAgentSuppliedComment = `-- name: CreateAgentSuppliedComment :one
++SELECT c.id, c.issue_id, c.author_type, c.author_id, c.content, c.type, c.created_at, c.updated_at, c.parent_id, c.workspace_id, c.resolved_at, c.resolved_by_type, c.resolved_by_id, c.source_task_id, c.quick_action_id, c.via_plugin_id, c.revision, c.recovery_settled_at, c.deleted_at, c.suppressed_agent_ids, c.pinned_at, c.pinned_by_type, c.pinned_by_id, c.actor_source, c.actor_source_label FROM insert_agent_supplied_comment(
++    $1::uuid, $2::uuid, $3::uuid,
++    $4::uuid, $5::text, $6::uuid
++) c
++`
++
++type CreateAgentSuppliedCommentParams struct {
++	ID          pgtype.UUID `json:"id"`
++	IssueID     pgtype.UUID `json:"issue_id"`
++	WorkspaceID pgtype.UUID `json:"workspace_id"`
++	AuthorID    pgtype.UUID `json:"author_id"`
++	Content     string      `json:"content"`
++	ParentID    pgtype.UUID `json:"parent_id"`
++}
++
++// The caller holds the scoped issue lock. Do not touch issue activity or
++// revision: this insert is history only.
++func (q *Queries) CreateAgentSuppliedComment(ctx context.Context, arg CreateAgentSuppliedCommentParams) (Comment, error) {
++	row := q.db.QueryRow(ctx, createAgentSuppliedComment,
++		arg.ID,
++		arg.IssueID,
++		arg.WorkspaceID,
++		arg.AuthorID,
++		arg.Content,
++		arg.ParentID,
++	)
++	var i Comment
++	err := row.Scan(
++		&i.ID,
++		&i.IssueID,
++		&i.AuthorType,
++		&i.AuthorID,
++		&i.Content,
++		&i.Type,
++		&i.CreatedAt,
++		&i.UpdatedAt,
++		&i.ParentID,
++		&i.WorkspaceID,
++		&i.ResolvedAt,
++		&i.ResolvedByType,
++		&i.ResolvedByID,
++		&i.SourceTaskID,
++		&i.QuickActionID,
++		&i.ViaPluginID,
++		&i.Revision,
++		&i.RecoverySettledAt,
++		&i.DeletedAt,
++		&i.SuppressedAgentIds,
++		&i.PinnedAt,
++		&i.PinnedByType,
++		&i.PinnedByID,
++		&i.ActorSource,
++		&i.ActorSourceLabel,
++	)
++	return i, err
++}
++
+ const createComment = `-- name: CreateComment :one
+ WITH touched_issue AS (
+     UPDATE issue SET
+@@ -627,6 +685,7 @@ const getLatestMemberCommentForIssueSince = `-- name: GetLatestMemberCommentForI
+ SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, pinned_at, pinned_by_type, pinned_by_id, actor_source, actor_source_label FROM comment
+ WHERE issue_id = $1
+   AND author_type = 'member'
++  AND actor_source IS DISTINCT FROM 'agent_supplied'
+   AND created_at > $2
+   AND deleted_at IS NULL
+ ORDER BY created_at DESC
+@@ -1570,6 +1629,7 @@ WHERE c.issue_id = $1
+        )))
+   -- A deleted comment is no longer input, even when replies keep its row.
+   AND c.deleted_at IS NULL
++  AND c.actor_source IS DISTINCT FROM 'agent_supplied'
+   -- A member comment that steered this agent's running turn belongs to that
+   -- turn, regardless of delivery status: failed delivery must not become an
+   -- automatic new run, because the member sees the failure and can retry or
+@@ -2226,6 +2286,69 @@ func (q *Queries) ListThreadMemberAuthors(ctx context.Context, arg ListThreadMem
+ 	return items, nil
+ }
+ 
++const lockAgentSuppliedReplyThread = `-- name: LockAgentSuppliedReplyThread :many
++WITH RECURSIVE ancestors AS (
++    SELECT id, parent_id FROM comment
++    WHERE comment.id = $1::uuid
++      AND comment.issue_id = $2 AND comment.workspace_id = $3
++    UNION
++    SELECT p.id, p.parent_id FROM comment p JOIN ancestors a ON p.id = a.parent_id
++    WHERE p.issue_id = $2 AND p.workspace_id = $3
++), thread AS (
++    SELECT id FROM ancestors WHERE parent_id IS NULL
++    UNION
++    SELECT c.id FROM comment c JOIN thread t ON c.parent_id = t.id
++    WHERE c.issue_id = $2 AND c.workspace_id = $3
++)
++SELECT c.id, c.revision, c.resolved_at, c.deleted_at, c.parent_id
++FROM comment c JOIN thread t ON c.id = t.id
++ORDER BY c.id
++FOR SHARE OF c
++`
++
++type LockAgentSuppliedReplyThreadParams struct {
++	ParentID    pgtype.UUID `json:"parent_id"`
++	IssueID     pgtype.UUID `json:"issue_id"`
++	WorkspaceID pgtype.UUID `json:"workspace_id"`
++}
++
++type LockAgentSuppliedReplyThreadRow struct {
++	ID         pgtype.UUID        `json:"id"`
++	Revision   int64              `json:"revision"`
++	ResolvedAt pgtype.Timestamptz `json:"resolved_at"`
++	DeletedAt  pgtype.Timestamptz `json:"deleted_at"`
++	ParentID   pgtype.UUID        `json:"parent_id"`
++}
++
++// The issue write lock freezes insert/delete on this issue. Lock every row
++// in the thread because a resolution can live on any descendant. LockRows
++// returns the current row after waiting on an edit or resolution in flight.
++func (q *Queries) LockAgentSuppliedReplyThread(ctx context.Context, arg LockAgentSuppliedReplyThreadParams) ([]LockAgentSuppliedReplyThreadRow, error) {
++	rows, err := q.db.Query(ctx, lockAgentSuppliedReplyThread, arg.ParentID, arg.IssueID, arg.WorkspaceID)
++	if err != nil {
++		return nil, err
++	}
++	defer rows.Close()
++	items := []LockAgentSuppliedReplyThreadRow{}
++	for rows.Next() {
++		var i LockAgentSuppliedReplyThreadRow
++		if err := rows.Scan(
++			&i.ID,
++			&i.Revision,
++			&i.ResolvedAt,
++			&i.DeletedAt,
++			&i.ParentID,
++		); err != nil {
++			return nil, err
++		}
++		items = append(items, i)
++	}
++	if err := rows.Err(); err != nil {
++		return nil, err
++	}
++	return items, nil
++}
++
+ const lockCommentAncestorPath = `-- name: LockCommentAncestorPath :many
+ WITH RECURSIVE ancestor_ids AS (
+   SELECT c.id, c.parent_id, 1::integer AS depth, ARRAY[c.id]::uuid[] AS visited_ids
+diff --git a/server/pkg/db/generated/comment_idempotency.sql.go b/server/pkg/db/generated/comment_idempotency.sql.go
+index 31ceadc913013bac68b13848f4ea641af2e9c8cd..39d6b3d03cfc448a9b7a98ac8f9401d1aa06d3c7 100644
+--- a/server/pkg/db/generated/comment_idempotency.sql.go
++++ b/server/pkg/db/generated/comment_idempotency.sql.go
+@@ -53,6 +53,7 @@ DELETE FROM comment_idempotency_receipt
+ WHERE ctid = ANY(ARRAY(
+     SELECT r.ctid FROM comment_idempotency_receipt r
+     WHERE r.created_at < $1::timestamptz
++      AND r.actor_type <> 'agent_supplied'
+     ORDER BY r.created_at
+     LIMIT $2::int
+ ))
+@@ -63,8 +64,8 @@ type DeleteCommentIdempotencyReceiptsBeforeParams struct {
+ 	BatchSize int32              `json:"batch_size"`
+ }
+ 
+-// Bounded retention sweep. Receipts only need to outlive a client's retry
+-// window, so old rows are deleted in batches instead of kept forever.
++// Ordinary receipts have a bounded retry window. Keep agent-supplied
++// receipts until workspace deletion, including for deleted comments.
+ func (q *Queries) DeleteCommentIdempotencyReceiptsBefore(ctx context.Context, arg DeleteCommentIdempotencyReceiptsBeforeParams) (int64, error) {
+ 	result, err := q.db.Exec(ctx, deleteCommentIdempotencyReceiptsBefore, arg.Before, arg.BatchSize)
+ 	if err != nil {
+diff --git a/server/pkg/db/queries/comment.sql b/server/pkg/db/queries/comment.sql
+index 17f9a3dcd8e9ee4e525800f8781d825a8128ed16..35319531bcdeb04813c8dbacc5961a2630f6dcc0 100644
+--- a/server/pkg/db/queries/comment.sql
++++ b/server/pkg/db/queries/comment.sql
+@@ -398,6 +398,7 @@ WHERE c.issue_id = @issue_id
+ SELECT * FROM comment
+ WHERE issue_id = @issue_id
+   AND author_type = 'member'
++  AND actor_source IS DISTINCT FROM 'agent_supplied'
+   AND created_at > @since
+   AND deleted_at IS NULL
+ ORDER BY created_at DESC
+@@ -443,6 +444,7 @@ WHERE c.issue_id = @issue_id
+        )))
+   -- A deleted comment is no longer input, even when replies keep its row.
+   AND c.deleted_at IS NULL
++  AND c.actor_source IS DISTINCT FROM 'agent_supplied'
+   -- A member comment that steered this agent's running turn belongs to that
+   -- turn, regardless of delivery status: failed delivery must not become an
+   -- automatic new run, because the member sees the failure and can retry or
+@@ -553,6 +555,36 @@ SELECT inserted_comment.*, touched_issue.revision AS issue_revision,
+ FROM inserted_comment
+ JOIN touched_issue ON touched_issue.id = inserted_comment.issue_id;
+ 
++-- name: CreateAgentSuppliedComment :one
++-- The caller holds the scoped issue lock. Do not touch issue activity or
++-- revision: this insert is history only.
++SELECT c.* FROM insert_agent_supplied_comment(
++    sqlc.arg(id)::uuid, sqlc.arg(issue_id)::uuid, sqlc.arg(workspace_id)::uuid,
++    sqlc.arg(author_id)::uuid, sqlc.arg(content)::text, sqlc.narg(parent_id)::uuid
++) c;
++
++-- name: LockAgentSuppliedReplyThread :many
++-- The issue write lock freezes insert/delete on this issue. Lock every row
++-- in the thread because a resolution can live on any descendant. LockRows
++-- returns the current row after waiting on an edit or resolution in flight.
++WITH RECURSIVE ancestors AS (
++    SELECT id, parent_id FROM comment
++    WHERE comment.id = sqlc.arg(parent_id)::uuid
++      AND comment.issue_id = sqlc.arg(issue_id) AND comment.workspace_id = sqlc.arg(workspace_id)
++    UNION
++    SELECT p.id, p.parent_id FROM comment p JOIN ancestors a ON p.id = a.parent_id
++    WHERE p.issue_id = sqlc.arg(issue_id) AND p.workspace_id = sqlc.arg(workspace_id)
++), thread AS (
++    SELECT id FROM ancestors WHERE parent_id IS NULL
++    UNION
++    SELECT c.id FROM comment c JOIN thread t ON c.parent_id = t.id
++    WHERE c.issue_id = sqlc.arg(issue_id) AND c.workspace_id = sqlc.arg(workspace_id)
++)
++SELECT c.id, c.revision, c.resolved_at, c.deleted_at, c.parent_id
++FROM comment c JOIN thread t ON c.id = t.id
++ORDER BY c.id
++FOR SHARE OF c;
++
+ -- name: GetDelegatedFailureRecoveryComment :one
+ -- The failed task row is locked by the caller before this lookup/insert pair,
+ -- making (source issue, failed task) a durable idempotency key without a new
+diff --git a/server/pkg/db/queries/comment_idempotency.sql b/server/pkg/db/queries/comment_idempotency.sql
+index fddd14433b36f3f7b920a9bcac51c855d2a613ed..50416190f2dc0b217e851afeae5910442d50eae7 100644
+--- a/server/pkg/db/queries/comment_idempotency.sql
++++ b/server/pkg/db/queries/comment_idempotency.sql
+@@ -13,12 +13,13 @@ INSERT INTO comment_idempotency_receipt (
+ ON CONFLICT (workspace_id, actor_type, actor_id, idempotency_key) DO NOTHING;
+ 
+ -- name: DeleteCommentIdempotencyReceiptsBefore :execrows
+--- Bounded retention sweep. Receipts only need to outlive a client's retry
+--- window, so old rows are deleted in batches instead of kept forever.
++-- Ordinary receipts have a bounded retry window. Keep agent-supplied
++-- receipts until workspace deletion, including for deleted comments.
+ DELETE FROM comment_idempotency_receipt
+ WHERE ctid = ANY(ARRAY(
+     SELECT r.ctid FROM comment_idempotency_receipt r
+     WHERE r.created_at < sqlc.arg(before)::timestamptz
++      AND r.actor_type <> 'agent_supplied'
+     ORDER BY r.created_at
+     LIMIT sqlc.arg(batch_size)::int
+ ));
