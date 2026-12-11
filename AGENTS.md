@@ -45,6 +45,9 @@ permissions and approval requirements take precedence over reference text.
 
 ## Conventions
 
+- **Deliver Ralph changes through a pull request targeting `main`.** A pushed
+  branch is an intermediate artifact. Merge through the PR after the required
+  checks and reviews pass and the human explicitly authorizes the merge.
 - **One concern per PR**, preferably under 400 changed lines. Don't split an indivisible working slice to hit the number.
 - **Create directories when the first real file lands in them.** The README's layout is a proposal; empty placeholder trees are scaffolding to match a diagram.
 - **Reach for the existing thing first.** Reuse before adding a helper; the standard library before a dependency; an installed dependency before a new one.
