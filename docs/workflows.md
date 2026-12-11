@@ -37,9 +37,15 @@ Custom status keys use the `ralph_` prefix.
 | Review | [review.md](../agents/stages/review.md) | Code Reviewer; scoped QA/security input |
 | Maintain | [maintain.md](../agents/stages/maintain.md) | Software Engineer or DevOps Engineer |
 
-Save the exact artifact revision and next action on the same issue before a status
-move. Return rejected work to its owning stage. Use an actual saved Issue Wakeup
-for external waits; a comment about future work is not a continuation.
+Follow the [shared handoff and closeout instructions](../agents/PRINCIPLES.md#handoff-and-closeout)
+before moving status. For a same-issue stage handoff, name that issue and its
+specific return thread (or explicitly nominate a top-level result). For a
+delegated child, name the originating return thread. Verify the artifact at its
+agreed destination, then verify and record the handback comment ID. A status
+move is the dispatch; don't also mention the handler to start another run.
+Return rejected work to its owning stage with the blocking evidence.
+Use an actual saved Issue Wakeup for external waits; a comment about future
+work is not a continuation.
 Keep existing required human product/design/merge gates until the owner adopts
 a replacement policy. Do not add manager acceptance for ordinary in-scope handoffs.
 

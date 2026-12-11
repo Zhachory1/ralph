@@ -17,6 +17,13 @@ flowchart LR
 ```
 
 The handler saves evidence and updates issue status to hand off.
+The shared handoff instructions reach the core roles through the importer's
+agent `instructions` field. Multica 0.14 workflow steps configure the handler,
+instructions, and next/back routes. The native issue update checks workflow
+membership and routing but does not verify repository artifacts or a return
+comment before persisting the status and dispatching the next handler.
+The two-receipt check is the outgoing agent's responsibility before the status
+write or terminal result; a direct status edit can bypass it.
 [The importer](../bootstrap/multica_import.py) creates native workspace records;
 it creates no schedules. Assigned-review and maintenance discovery use
 standard-library host pollers and native Multica issue admission, not LLM scans

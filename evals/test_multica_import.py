@@ -109,6 +109,20 @@ class ImportTest(unittest.TestCase):
         multica_import.import_workspace(cli, "ws", "rt")
         self.assertEqual(len(cli.writes), first)
 
+    def test_core_roles_receive_handoff_and_closeout_instructions(self):
+        cli = FakeCLI()
+        multica_import.import_workspace(cli, "ws", "rt")
+
+        for agent in cli.agents:
+            with self.subTest(agent=agent["name"]):
+                instructions = agent["instructions"]
+                self.assertIn("## Handoff and closeout", instructions)
+                self.assertIn("exact return", instructions)
+                self.assertIn("read the full authoritative brief", instructions)
+                self.assertIn("verify that the intended recipient can retrieve", instructions)
+                self.assertIn("Read back the comment in the named return thread", instructions)
+                self.assertIn("If either receipt is missing, do not advance", instructions)
+
     def test_public_archive_excludes_uninventoried_files_and_rejects_drift(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()

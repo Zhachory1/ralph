@@ -308,6 +308,25 @@ expiry, then resume the same issue from saved evidence. Reconcile uncertain
 external writes before retrying; do not blindly resend, duplicate the writer,
 reset attempt bounds, or treat manual recovery as an end-to-end pass.
 
+## Roll out and verify handoff instructions
+
+New core agents receive the shared handoff instructions on import. For an
+existing workspace, get owner approval, then merge the new section from
+[`agents/PRINCIPLES.md`](../agents/PRINCIPLES.md#handoff-and-closeout) into the
+stored instructions of each affected core agent. Preserve role-specific edits
+and read back the instructions. The importer rejects differing existing
+instructions rather than overwriting them; rerunning setup alone does not
+roll out this change. To roll it back, remove the section from the affected
+agents, preserving other edits and saved receipts.
+
+For an authorized test, use a synthetic brief with an explicit destination and
+return thread. Verify that the agent advances only after the exact artifact is
+retrievable and the comment ID is visible in the designated thread. Repeat with
+the artifact missing and with a retrievable artifact but no confirmed return
+comment: in each case the outgoing agent should report the blocker and leave
+the transition unwritten. Import tests establish instruction delivery only;
+Multica does not reject a status write for missing receipts.
+
 ## Money and private material
 
 Preserve the existing email project's $50 lifetime hard stop and previously
