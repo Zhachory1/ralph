@@ -306,10 +306,11 @@ one organization, which is searched with a single `org:` query. `delivery` accep
 All keys above are required. Two optional keys are also accepted:
 `signal` (`review-requested`, the default, or `assigned` to select PRs assigned to
 `review_target`) and `max_age_days` (default 7; `0` turns the recency filter off).
-`max_reviews_per_pr` (default 3) and `review_cooldown_minutes` (default 30; `0` turns it
-off) limit how often one PR is re-reviewed: once the account has that many reviews on a
-PR, or its latest review is newer than the cooldown, a new head waits. PRs authored by
-`review_target` or `publisher_login` are never reviewed.
+`max_reviews_per_pr` (default 3) blocks new heads once the account reaches that
+many reviews on a PR. `review_cooldown_minutes` (default 30) delays a new-head
+review until that many minutes after the last review. Set either to `0` to
+disable that limit. PRs authored by `review_target` or `publisher_login` are
+never reviewed.
 Only PRs updated within that window are searched. A PR whose current head the
 `review_target` account has already reviewed on GitHub is skipped, as is a PR where
 that account already left an inline comment on the head or a conversation comment

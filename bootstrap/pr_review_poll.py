@@ -89,7 +89,7 @@ def validate_scope(scope):
         raise ValueError("invalid scope signal or age")
     cap = scope.get("max_reviews_per_pr", DEFAULT_MAX_REVIEWS_PER_PR)
     cooldown = scope.get("review_cooldown_minutes", DEFAULT_REVIEW_COOLDOWN_MINUTES)
-    if (type(cap) is not int or not 1 <= cap <= 50
+    if (type(cap) is not int or not 0 <= cap <= 50
             or type(cooldown) is not int or not 0 <= cooldown <= 1440):
         raise ValueError("invalid review cap or cooldown")
     if (not login(scope["review_target"]) or not login(scope["publisher_login"])
@@ -283,7 +283,8 @@ def too_many_or_too_soon(scope, history, head):
     """True when the account already reviewed this head, hit the per-PR cap, or reviewed too recently."""
     if any(commit == head for commit, _ in history):
         return True
-    if len(history) >= scope.get("max_reviews_per_pr", DEFAULT_MAX_REVIEWS_PER_PR):
+    cap = scope.get("max_reviews_per_pr", DEFAULT_MAX_REVIEWS_PER_PR)
+    if cap and len(history) >= cap:
         return True
     cooldown = scope.get("review_cooldown_minutes", DEFAULT_REVIEW_COOLDOWN_MINUTES)
     times = []

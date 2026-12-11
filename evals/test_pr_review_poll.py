@@ -876,11 +876,16 @@ class PollTest(unittest.TestCase):
         self.gh.reviews = [[review("a", old), review("b", old), review("c", old)]]
         self.assertIsNone(poll.fresh(self.gh, SCOPE, "owner/repo", 7))
         self.assertIsNotNone(poll.fresh(self.gh, {**SCOPE, "max_reviews_per_pr": 4}, "owner/repo", 7))
+        uncapped = {**SCOPE, "max_reviews_per_pr": 0}
+        self.assertIsNotNone(poll.fresh(self.gh, uncapped, "owner/repo", 7))
+        self.gh.reviews[0].append(review("head", old))
+        self.assertIsNone(poll.fresh(self.gh, uncapped, "owner/repo", 7))
         self.gh.reviews = [[review("a", old), review("b", old, state="PENDING"),
                             review("c", old, user="someone-else")]]
         self.assertIsNotNone(poll.fresh(self.gh, SCOPE, "owner/repo", 7))
         self.gh.reviews = [[review("a", stamp(5))]]
         self.assertIsNone(poll.fresh(self.gh, SCOPE, "owner/repo", 7))
+        self.assertIsNone(poll.fresh(self.gh, uncapped, "owner/repo", 7))
         self.assertIsNotNone(poll.fresh(self.gh, {**SCOPE, "review_cooldown_minutes": 0}, "owner/repo", 7))
         self.gh.reviews = [[review("a", stamp(31))]]
         self.assertIsNotNone(poll.fresh(self.gh, SCOPE, "owner/repo", 7))
@@ -906,7 +911,8 @@ class PollTest(unittest.TestCase):
 
     def test_review_restraint_scope_keys_are_optional_and_bounded(self):
         poll.validate_scope({**SCOPE, "max_reviews_per_pr": 1, "review_cooldown_minutes": 0})
-        for patch in ({"max_reviews_per_pr": 0}, {"max_reviews_per_pr": 51}, {"max_reviews_per_pr": True},
+        poll.validate_scope({**SCOPE, "max_reviews_per_pr": 0})
+        for patch in ({"max_reviews_per_pr": -1}, {"max_reviews_per_pr": 51}, {"max_reviews_per_pr": True},
                       {"review_cooldown_minutes": -1}, {"review_cooldown_minutes": 1441},
                       {"review_cooldown_minutes": "30"}):
             with self.subTest(patch=patch), self.assertRaises(ValueError):

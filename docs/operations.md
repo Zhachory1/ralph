@@ -222,6 +222,8 @@ a schedule. Keep the historical review Autopilot paused/disabled.
 Only one host/installation may admit work for this scope.
 The host must be online: launchd interval ticks missed during sleep do not queue
 catch-up scans. Each subsequent scan reconciles current eligible state.
+Set `max_reviews_per_pr` to `0` in the private review config to disable the
+per-PR cap. The cooldown and same-head deduplication still apply.
 
 Both jobs use the same `pr-review-state` directory: its legacy name now covers
 both PR intake flows. Do not split their lock/intent across independent state
