@@ -163,6 +163,16 @@ class PollTest(unittest.TestCase):
         return poll.scan(deepcopy(SCOPE), "ws", "rt", state_dir or self.temp.name,
                          self.gh, self.native, apply=apply, pr=pr, **kwargs)
 
+    def test_stop_reason_names_the_check_but_not_command_output(self):
+        self.assertEqual(poll.stop_reason(ValueError("ambiguous prepared update")),
+                         "ambiguous prepared update")
+        failed = subprocess.CalledProcessError(1, ["/opt/bin/gh", "api", "private-arg"],
+                                               output="private-out", stderr="private-err")
+        self.assertEqual(poll.stop_reason(failed), "gh exited 1")
+        self.assertEqual(poll.stop_reason(subprocess.CalledProcessError(2, ["/private/cli"])),
+                         "command exited 2")
+        self.assertEqual(poll.stop_reason(KeyError("private-key")), "KeyError")
+
     def test_targeted_url_validation(self):
         self.assertEqual(poll.parse_pr("https://GITHUB.COM/Owner/Repo/pull/7"), ("Owner/Repo", 7))
         self.assertEqual(poll.parse_pr(URL.replace("/7", "/2147483647"))[1], 2147483647)

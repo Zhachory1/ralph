@@ -611,6 +611,16 @@ def history_digest(runs):
                                      ensure_ascii=True).encode()).hexdigest()
 
 
+def stop_reason(error):
+    # Command output and other exception text can carry private data; name only the failed check.
+    if isinstance(error, subprocess.CalledProcessError):
+        name = "gh" if Path(error.cmd[0]).name == "gh" else "command"
+        return f"{name} exited {error.returncode}"
+    if type(error) is ValueError:
+        return str(error)
+    return type(error).__name__
+
+
 def resume_prepared(cli, issue, workspace, agent, intent, intent_path, found, evidence,
                     marker, expected, completion_brief, apply):
     data = intent["data"]
@@ -885,8 +895,9 @@ def main():
         scope = load_scope(args.config)
         print(json.dumps(scan(scope, args.workspace, args.runtime, args.state_dir,
                               gh, cli, apply=args.apply, pr=args.pr, lock_wait=LOCK_WAIT_SECONDS)))
-    except Exception:
-        print("Review intake stopped; inspect native state before retrying.", file=sys.stderr)
+    except Exception as error:
+        print(f"Review intake stopped ({stop_reason(error)}); inspect native state before retrying.",
+              file=sys.stderr)
         return 1
     return 0
 

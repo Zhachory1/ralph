@@ -86,6 +86,27 @@ class JobsTest(unittest.TestCase):
         self.assertTrue(path.is_symlink())
         self.assertEqual(other.read_text(), "keep")
 
+    def test_failed_scan_appends_bounded_private_error_log(self):
+        log = self.records / "pr-review.log"
+        ok = [sys.executable, "-c", "import sys; print('{\"candidates\":0}'); "
+              "print('success noise', file=sys.stderr)"]
+        self.assertEqual(ralph_jobs.record_scan(self.home, "pr-review", ok), 0)
+        self.assertFalse(log.exists())
+        failure = [sys.executable, "-c", "import sys; print('stdout data'); "
+                   "print('Review intake stopped (ambiguous prepared update).', file=sys.stderr); "
+                   "raise SystemExit(1)"]
+        self.assertEqual(ralph_jobs.record_scan(self.home, "pr-review", failure), 1)
+        self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+        text = log.read_text()
+        self.assertRegex(text, r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ exit 1: "
+                               r"Review intake stopped \(ambiguous prepared update\)\.")
+        self.assertNotIn("stdout data", text)
+        noisy = [sys.executable, "-c", "import sys; sys.stderr.write('x' * 5000); raise SystemExit(2)"]
+        for _ in range(20):
+            self.assertEqual(ralph_jobs.record_scan(self.home, "pr-review", noisy), 2)
+        self.assertLessEqual(log.stat().st_size, ralph_jobs.LOG_LIMIT)
+        self.assertTrue(log.read_text().endswith("\n"))
+
     def test_write_failure_preserves_scan_exit(self):
         command = [sys.executable, "-c", "raise SystemExit(3)"]
         with patch.object(ralph_jobs.os, "replace", side_effect=OSError), patch("sys.stderr"):
