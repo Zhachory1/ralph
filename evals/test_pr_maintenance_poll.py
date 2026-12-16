@@ -1119,6 +1119,28 @@ class MaintenanceTest(unittest.TestCase):
                 self.assertEqual(intent.read_bytes(), before)
                 self.assertEqual(len(self.native.writes), 2)
 
+    def test_prepared_update_for_closed_pull_is_dropped_without_dispatch(self):
+        for merged in (True, False):
+            with self.subTest(merged=merged), tempfile.TemporaryDirectory() as directory:
+                self.native, self.gh = Native(), GitHub()
+                self.gh.comments = [self.comment()]
+                self.scan(state_dir=directory)
+                self.native.runs = [deepcopy(ASSIGNMENT)]
+                self.gh.comments.append({**self.comment("New feedback"), "id": 51})
+                self.native.fail_update = True
+                with self.assertRaises(RuntimeError):
+                    self.scan(state_dir=directory)
+                self.native.fail_update = False
+                intent = Path(directory, "intent.json")
+                before = intent.read_bytes()
+                self.gh.search[0].update(total_count=0, items=[])
+                self.gh.pull.update(state="closed", merged=merged)
+                self.assertEqual(self.scan(False, state_dir=directory)["candidates"], 0)
+                self.assertEqual(intent.read_bytes(), before)
+                self.assertEqual(self.scan(state_dir=directory)["updated"], 0)
+                self.assertFalse(intent.exists())
+                self.assertEqual(len(self.native.writes), 2)
+
     def test_prepared_recovery_dispatch_failure_is_not_retried(self):
         self.gh.comments = [self.comment()]
         self.scan()
