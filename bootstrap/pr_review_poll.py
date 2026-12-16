@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 MARKER = re.compile(r"<!-- ralph-review-admission:(.*?) -->")
 LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}")
 REPO = re.compile(r"[A-Za-z0-9_.-]{1,100}")
+SAFE_REASON = re.compile(r"[A-Za-z0-9 ,;/_().-]{1,120}")
 REVIEWED = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]{0,9}@(?:[0-9a-f]{8}|[0-9a-f]{40})")
 SIGNALS = ("review-requested", "assigned")
 DEFAULT_MAX_AGE_DAYS = 7
@@ -616,7 +617,9 @@ def stop_reason(error):
     if isinstance(error, subprocess.CalledProcessError):
         name = "gh" if Path(error.cmd[0]).name == "gh" else "command"
         return f"{name} exited {error.returncode}"
-    if type(error) is ValueError:
+    # Library ValueErrors quote their input after a colon or in quotes; this
+    # module's own checks are short plain phrases.
+    if type(error) is ValueError and SAFE_REASON.fullmatch(str(error)):
         return str(error)
     return type(error).__name__
 

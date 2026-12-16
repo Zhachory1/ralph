@@ -90,22 +90,39 @@ class JobsTest(unittest.TestCase):
         log = self.records / "pr-review.log"
         ok = [sys.executable, "-c", "import sys; print('{\"candidates\":0}'); "
               "print('success noise', file=sys.stderr)"]
-        self.assertEqual(ralph_jobs.record_scan(self.home, "pr-review", ok), 0)
+        with patch("sys.stderr"):
+            self.assertEqual(ralph_jobs.record_scan(self.home, "pr-review", ok), 0)
         self.assertFalse(log.exists())
         failure = [sys.executable, "-c", "import sys; print('stdout data'); "
                    "print('Review intake stopped (ambiguous prepared update).', file=sys.stderr); "
-                   "raise SystemExit(1)"]
-        self.assertEqual(ralph_jobs.record_scan(self.home, "pr-review", failure), 1)
+                   "print('second line', file=sys.stderr); raise SystemExit(1)"]
+        with patch("sys.stderr"):
+            self.assertEqual(ralph_jobs.record_scan(self.home, "pr-review", failure), 1)
         self.assertEqual(log.stat().st_mode & 0o777, 0o600)
         text = log.read_text()
-        self.assertRegex(text, r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ exit 1: "
-                               r"Review intake stopped \(ambiguous prepared update\)\.")
+        self.assertRegex(text, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ exit 1: "
+                               r"Review intake stopped \(ambiguous prepared update\)\. \| second line\n$")
         self.assertNotIn("stdout data", text)
         noisy = [sys.executable, "-c", "import sys; sys.stderr.write('x' * 5000); raise SystemExit(2)"]
-        for _ in range(20):
-            self.assertEqual(ralph_jobs.record_scan(self.home, "pr-review", noisy), 2)
+        with patch("sys.stderr"):
+            for _ in range(20):
+                self.assertEqual(ralph_jobs.record_scan(self.home, "pr-review", noisy), 2)
         self.assertLessEqual(log.stat().st_size, ralph_jobs.LOG_LIMIT)
-        self.assertTrue(log.read_text().endswith("\n"))
+        self.assertTrue(all(" exit 2: " in line for line in log.read_text().splitlines()))
+        with patch("sys.stderr"):
+            self.assertEqual(ralph_jobs.record_scan(
+                self.home, "gmail", [str(self.home / "missing-command")]), 127)
+        self.assertIn("exit 127: scan command could not start",
+                      (self.records / "gmail.log").read_text())
+
+    def test_unsafe_scan_log_is_not_followed_and_keeps_exit(self):
+        other = self.home / "other"
+        other.write_text("keep")
+        (self.records / "chat.log").symlink_to(other)
+        with patch("sys.stderr"):
+            self.assertEqual(ralph_jobs.record_scan(
+                self.home, "chat", [sys.executable, "-c", "raise SystemExit(5)"]), 5)
+        self.assertEqual(other.read_text(), "keep")
 
     def test_write_failure_preserves_scan_exit(self):
         command = [sys.executable, "-c", "raise SystemExit(3)"]

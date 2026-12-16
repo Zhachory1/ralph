@@ -172,6 +172,10 @@ class PollTest(unittest.TestCase):
         self.assertEqual(poll.stop_reason(subprocess.CalledProcessError(2, ["/private/cli"])),
                          "command exited 2")
         self.assertEqual(poll.stop_reason(KeyError("private-key")), "KeyError")
+        for library in ("int", "fromisoformat"):
+            with self.subTest(library=library), self.assertRaises(ValueError) as raised:
+                int("private-value") if library == "int" else datetime.fromisoformat("private")
+            self.assertEqual(poll.stop_reason(raised.exception), "ValueError")
 
     def test_targeted_url_validation(self):
         self.assertEqual(poll.parse_pr("https://GITHUB.COM/Owner/Repo/pull/7"), ("Owner/Repo", 7))

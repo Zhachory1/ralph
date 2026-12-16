@@ -91,8 +91,9 @@ def append_log(home, job, code, error):
     # launchd discards the jobs' stderr, so keep failures where an operator can read them.
     path = record_path(home, job).with_suffix(".log")
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    text = error[-LOG_LIMIT // 8:].decode("utf-8", "replace").strip() or "no error output"
-    content = f"{now} exit {code}: {text}\n".encode()
+    text = " | ".join(line.strip() for line in error[-LOG_LIMIT // 8:]
+                      .decode("utf-8", "replace").splitlines() if line.strip())
+    content = f"{now} exit {code}: {text or 'no error output'}\n".encode()
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
@@ -103,7 +104,8 @@ def append_log(home, job, code, error):
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
                     or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
                 raise ValueError("unsafe scan log file")
-            content = file.read() + content
+            file.seek(max(0, info.st_size - LOG_LIMIT))
+            content = file.read(LOG_LIMIT) + content
     if len(content) > LOG_LIMIT:
         content = content[-LOG_LIMIT:]
         content = content[content.find(b"\n") + 1:]
@@ -127,6 +129,8 @@ def record_scan(home, job, command):
     else:
         code = result.returncode
         error = result.stderr
+        sys.stderr.buffer.write(error)
+        sys.stderr.flush()
     try:
         values = {}
         if code == 0:
