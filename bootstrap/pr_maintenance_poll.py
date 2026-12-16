@@ -519,7 +519,7 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False, pr=None, lo
                         or [ref for ref in raw["feedback_refs"] if ref.get("token") in data["delta"]]
                            != data["feedback_refs"]):
                     raise ValueError("ambiguous prepared snapshot")
-                if not common.closed_prepared_pull(gh, intent, found):
+                if not common.closed_prepared_pull(gh, intent, found, issue):
                     common.resume_prepared(cli, issue, workspace, agent, intent, intent_path, found,
                                            lambda repo, number: snapshot(gh, scope, repo, number),
                                            managed, raw, COMPLETION_BRIEF, apply)
