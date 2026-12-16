@@ -234,7 +234,11 @@ write, wait for in-flight requests to settle and reconcile native identity,
 fingerprint and run evidence. An empty read is not permission to resend.
 An update saved before dispatch can resume only if its native marker, owner,
 run history, and fresh provider evidence still match and there is no active
-run or saved wait. Once dispatch may have started, reconcile the run rather
+run or saved wait. If its pull request has since been merged, a full applied
+scan discards that update without dispatching and continues; a preview or a
+targeted `--pr` run leaves it in place. A closed but unmerged pull request
+still blocks, because a reopen at the same head would otherwise read as
+already handled. Once dispatch may have started, reconcile the run rather
 than resending. Do not delete an unresolved intent to force another admission.
 
 Unloading host discovery stops new admissions, not review workers already
