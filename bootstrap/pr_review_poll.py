@@ -611,10 +611,14 @@ def history_digest(runs):
                                      ensure_ascii=True).encode()).hexdigest()
 
 
-def closed_prepared_pull(gh, intent, found):
-    # A prepared update has not dispatched a run yet, so a closed or merged pull
-    # request leaves nothing to resume; the intent would otherwise block every scan.
+def closed_prepared_pull(gh, intent, found, issue):
+    # A prepared update has not dispatched a run yet, so a merged pull request leaves
+    # nothing to resume; the intent would otherwise block every scan. A closed but
+    # unmerged one stays blocked: its marker is already written, so a reopen at the
+    # same head would read as handled and silently lose the review.
     url = intent["data"]["url"]
+    if issue["id"] != intent.get("issue_id"):
+        return False
     if any(f"https://github.com/{repo}/pull/{number}".lower() == url.lower()
            for repo, number in found):
         return False
@@ -622,7 +626,7 @@ def closed_prepared_pull(gh, intent, found):
     pull = gh(f"repos/{repo}/pulls/{number}")
     if pull.get("html_url", "").lower() != url.lower():
         raise ValueError("invalid pull request identity")
-    return pull.get("state") == "closed"
+    return pull.get("state") == "closed" and pull.get("merged") is True
 
 
 def resume_prepared(cli, issue, workspace, agent, intent, intent_path, found, evidence,
@@ -739,7 +743,7 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False, pr=None, lo
                 if apply:
                     intent_path.unlink()
             elif (intent["kind"] == "update" and intent["phase"] == "prepared"
-                    and closed_prepared_pull(gh, intent, found)):
+                    and closed_prepared_pull(gh, intent, found, issue)):
                 if apply:
                     intent_path.unlink()
             elif intent["kind"] == "update" and intent["phase"] == "prepared":

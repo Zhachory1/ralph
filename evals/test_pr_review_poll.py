@@ -1152,9 +1152,8 @@ class PollTest(unittest.TestCase):
                 self.assertEqual(intent.read_bytes(), before)
                 self.assertEqual(len(self.native.writes), 2)
 
-    def test_prepared_update_for_closed_pull_is_dropped_without_dispatch(self):
-        for merged in (True, False):
-            with self.subTest(merged=merged), tempfile.TemporaryDirectory() as directory:
+    def test_prepared_update_for_merged_pull_is_dropped_without_dispatch(self):
+        with tempfile.TemporaryDirectory() as directory:
                 self.native, self.gh = Native(), GitHub()
                 self.scan(state_dir=directory)
                 self.native.runs = [deepcopy(ASSIGNMENT)]
@@ -1166,11 +1165,34 @@ class PollTest(unittest.TestCase):
                 intent = Path(directory, "intent.json")
                 before = intent.read_bytes()
                 self.gh.search[0].update(total_count=0, items=[])
-                self.gh.pull.update(state="closed", merged=merged)
+                self.gh.pull.update(state="closed", merged=True)
                 self.assertEqual(self.scan(False, state_dir=directory)["candidates"], 0)
                 self.assertEqual(intent.read_bytes(), before)
                 self.assertEqual(self.scan(state_dir=directory)["updated"], 0)
                 self.assertFalse(intent.exists())
+                self.assertEqual(len(self.native.writes), 2)
+
+    def test_prepared_update_for_unmerged_or_unproven_pull_stays_protected(self):
+        for variant in ("closed_unmerged", "identity", "targeted"):
+            with self.subTest(variant=variant), tempfile.TemporaryDirectory() as directory:
+                self.native, self.gh = Native(), GitHub()
+                self.scan(state_dir=directory)
+                self.native.runs = [deepcopy(ASSIGNMENT)]
+                self.gh.pull["head"]["sha"] = "newhead"
+                self.native.fail_update = True
+                with self.assertRaises(RuntimeError):
+                    self.scan(state_dir=directory)
+                self.native.fail_update = False
+                intent = Path(directory, "intent.json")
+                before = intent.read_bytes()
+                self.gh.pull.update(state="closed", merged=variant != "closed_unmerged")
+                if variant != "targeted":
+                    self.gh.search[0].update(total_count=0, items=[])
+                if variant == "identity":
+                    self.gh.pull["html_url"] = URL.replace("/7", "/8")
+                with self.assertRaises(ValueError):
+                    self.scan(state_dir=directory, pr=URL if variant == "targeted" else None)
+                self.assertEqual(intent.read_bytes(), before)
                 self.assertEqual(len(self.native.writes), 2)
 
     def test_prepared_recovery_dispatch_failure_is_not_retried(self):
