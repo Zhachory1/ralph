@@ -611,6 +611,20 @@ def history_digest(runs):
                                      ensure_ascii=True).encode()).hexdigest()
 
 
+def closed_prepared_pull(gh, intent, found):
+    # A prepared update has not dispatched a run yet, so a closed or merged pull
+    # request leaves nothing to resume; the intent would otherwise block every scan.
+    url = intent["data"]["url"]
+    if any(f"https://github.com/{repo}/pull/{number}".lower() == url.lower()
+           for repo, number in found):
+        return False
+    repo, number = parse_pr(url)
+    pull = gh(f"repos/{repo}/pulls/{number}")
+    if pull.get("html_url", "").lower() != url.lower():
+        raise ValueError("invalid pull request identity")
+    return pull.get("state") == "closed"
+
+
 def resume_prepared(cli, issue, workspace, agent, intent, intent_path, found, evidence,
                     marker, expected, completion_brief, apply):
     data = intent["data"]
@@ -722,6 +736,10 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False, pr=None, lo
             if intent["kind"] == "create":
                 if not assignment_source(cli("issue", "runs", issue["id"]), issue["id"], agent):
                     raise ValueError("created issue has no proven assignment run")
+                if apply:
+                    intent_path.unlink()
+            elif (intent["kind"] == "update" and intent["phase"] == "prepared"
+                    and closed_prepared_pull(gh, intent, found)):
                 if apply:
                     intent_path.unlink()
             elif intent["kind"] == "update" and intent["phase"] == "prepared":

@@ -519,14 +519,15 @@ def scan(scope, workspace, runtime, state_dir, gh, cli, apply=False, pr=None, lo
                         or [ref for ref in raw["feedback_refs"] if ref.get("token") in data["delta"]]
                            != data["feedback_refs"]):
                     raise ValueError("ambiguous prepared snapshot")
-                common.resume_prepared(cli, issue, workspace, agent, intent, intent_path, found,
-                                       lambda repo, number: snapshot(gh, scope, repo, number),
-                                       managed, raw, COMPLETION_BRIEF, apply)
-                result = {"candidates": len(found), "created": 0, "updated": int(apply),
-                          "deferred": 0, "unchanged": 0}
-                if target and common.issue_receipt(issue):
-                    result["issue"] = common.issue_receipt(issue)
-                return result
+                if not common.closed_prepared_pull(gh, intent, found):
+                    common.resume_prepared(cli, issue, workspace, agent, intent, intent_path, found,
+                                           lambda repo, number: snapshot(gh, scope, repo, number),
+                                           managed, raw, COMPLETION_BRIEF, apply)
+                    result = {"candidates": len(found), "created": 0, "updated": int(apply),
+                              "deferred": 0, "unchanged": 0}
+                    if target and common.issue_receipt(issue):
+                        result["issue"] = common.issue_receipt(issue)
+                    return result
             elif intent["kind"] == "update" and intent["phase"] == "dispatching":
                 runs = cli("issue", "runs", issue["id"])
                 newer = [r for r in runs if r.get("id") not in intent["prior_runs"]
