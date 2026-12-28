@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 MARKER = re.compile(r"<!-- ralph-review-admission:(.*?) -->")
 LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}")
 REPO = re.compile(r"[A-Za-z0-9_.-]{1,100}")
+SAFE_REASON = re.compile(r"[A-Za-z0-9 ,;/_().-]{1,120}")
 REVIEWED = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]{0,9}@(?:[0-9a-f]{8}|[0-9a-f]{40})")
 SIGNALS = ("review-requested", "assigned")
 DEFAULT_MAX_AGE_DAYS = 7
@@ -611,6 +612,18 @@ def history_digest(runs):
                                      ensure_ascii=True).encode()).hexdigest()
 
 
+def stop_reason(error):
+    # Command output and other exception text can carry private data; name only the failed check.
+    if isinstance(error, subprocess.CalledProcessError):
+        name = "gh" if Path(error.cmd[0]).name == "gh" else "command"
+        return f"{name} exited {error.returncode}"
+    # Library ValueErrors quote their input after a colon or in quotes; this
+    # module's own checks are short plain phrases.
+    if type(error) is ValueError and SAFE_REASON.fullmatch(str(error)):
+        return str(error)
+    return type(error).__name__
+
+
 def resume_prepared(cli, issue, workspace, agent, intent, intent_path, found, evidence,
                     marker, expected, completion_brief, apply):
     data = intent["data"]
@@ -885,8 +898,9 @@ def main():
         scope = load_scope(args.config)
         print(json.dumps(scan(scope, args.workspace, args.runtime, args.state_dir,
                               gh, cli, apply=args.apply, pr=args.pr, lock_wait=LOCK_WAIT_SECONDS)))
-    except Exception:
-        print("Review intake stopped; inspect native state before retrying.", file=sys.stderr)
+    except Exception as error:
+        print(f"Review intake stopped ({stop_reason(error)}); inspect native state before retrying.",
+              file=sys.stderr)
         return 1
     return 0
 

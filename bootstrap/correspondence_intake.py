@@ -10,7 +10,8 @@ import stat
 import subprocess
 import sys
 
-from bootstrap.pr_review_poll import assignment_source, load_scope, native_issues, save_intent, state_guard
+from bootstrap.pr_review_poll import (assignment_source, load_scope, native_issues, save_intent,
+                                      state_guard, stop_reason)
 
 
 ROLES = {"gmail": "Correspondence Agent", "chat": "Chat Message Triage Agent"}
@@ -235,7 +236,8 @@ def main(channel, validate_config, discover, after=None):
         hook = after(config, google, cli) if after and args.apply else None
         print(json.dumps(run_intake(channel, config, args.state_dir, google, cli, discover,
                                     seed=args.seed, apply=args.apply, after=hook)))
-    except Exception:
-        print("Correspondence intake stopped; reconcile state before retrying.", file=sys.stderr)
+    except Exception as error:
+        print(f"Correspondence intake stopped ({stop_reason(error)}); "
+              "reconcile state before retrying.", file=sys.stderr)
         return 1
     return 0

@@ -20,6 +20,7 @@ LABELS = {
     "chat": "ai.ralph.chat-code-intake",
 }
 COUNTERS = ("candidates", "admitted", "created", "updated", "deferred", "unchanged")
+LOG_LIMIT = 64 * 1024
 STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
 
 
@@ -86,13 +87,50 @@ def save_record(home, job, code, values):
             os.unlink(temp)
 
 
-def record_scan(home, job, command):
+def append_log(home, job, code, error):
+    # launchd discards the jobs' stderr, so keep failures where an operator can read them.
+    path = record_path(home, job).with_suffix(".log")
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    text = " | ".join(line.strip() for line in error[-LOG_LIMIT // 8:]
+                      .decode("utf-8", "replace").splitlines() if line.strip())
+    content = f"{now} exit {code}: {text or 'no error output'}\n".encode()
     try:
-        result = subprocess.run(command, stdout=subprocess.PIPE)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        pass
+    else:
+        with os.fdopen(fd, "rb") as file:
+            info = os.fstat(file.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                    or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+                raise ValueError("unsafe scan log file")
+            file.seek(max(0, info.st_size - LOG_LIMIT))
+            content = file.read(LOG_LIMIT) + content
+    if len(content) > LOG_LIMIT:
+        content = content[-LOG_LIMIT:]
+        content = content[content.find(b"\n") + 1:]
+    fd, temp = tempfile.mkstemp(prefix=".scan-log-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as file:
+            file.write(content)
+        os.replace(temp, path)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
+
+
+def record_scan(home, job, command):
+    error = b""
+    try:
+        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except OSError:
         code = 127
+        error = b"scan command could not start"
     else:
         code = result.returncode
+        error = result.stderr
+        sys.stderr.buffer.write(error)
+        sys.stderr.flush()
     try:
         values = {}
         if code == 0:
@@ -103,6 +141,11 @@ def record_scan(home, job, command):
         save_record(home, job, code, values)
     except (ValueError, OSError, RecursionError):
         print("Ralph could not update the private scan record.", file=sys.stderr)
+    if code:
+        try:
+            append_log(home, job, code, error)
+        except (ValueError, OSError):
+            print("Ralph could not update the private scan log.", file=sys.stderr)
     return code
 
 

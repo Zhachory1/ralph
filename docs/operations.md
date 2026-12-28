@@ -137,7 +137,12 @@ Use the matching path if you set `--home`. The command reads launchd and the
 latest private record for each job. A successful scan with `candidates=0`
 found nothing; `no recorded scan` means no summary exists yet. Ralph keeps
 one record per job in `scan-status/`, with timestamps, an exit code, and
-counts. Open Multica to check work that a scan admitted.
+counts. A failed run also appends its time, exit code and error output,
+joined onto one line, to a bounded, owner-only `scan-status/<job>.log`.
+The intakes limit that output to the check that stopped them, or just an
+exit code or error type, and leave out command output; a failure before
+an intake starts, such as an import error, is logged as Python reports it.
+Open Multica to check work that a scan admitted.
 
 The status tool does not start scans. Setup keeps matching older plists
 without adding the recorder to them. Do not overwrite an existing plist

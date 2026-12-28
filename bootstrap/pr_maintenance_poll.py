@@ -692,8 +692,9 @@ def main():
         print(json.dumps(scan(load_config(args.config), args.workspace, args.runtime,
                               args.state_dir, gh, cli, apply=args.apply, pr=args.pr,
                               lock_wait=common.LOCK_WAIT_SECONDS)))
-    except Exception:
-        print("Maintenance intake stopped; inspect native state before retrying.", file=sys.stderr)
+    except Exception as error:
+        print(f"Maintenance intake stopped ({common.stop_reason(error)}); "
+              "inspect native state before retrying.", file=sys.stderr)
         return 1
     return 0
 
