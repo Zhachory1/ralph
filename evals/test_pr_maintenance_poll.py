@@ -14,7 +14,8 @@ import unittest
 from unittest.mock import patch
 
 from bootstrap import pr_maintenance_poll as poll
-from evals.test_pr_review_poll import ASSIGNMENT, KEY, SCOPE, GitHub as ReviewGitHub, Native as ReviewNative
+from evals.test_pr_review_poll import (ASSIGNMENT, KEY, SCOPE, URL, GitHub as ReviewGitHub,
+                                      Native as ReviewNative)
 
 
 CONFIG = {"author_login": "author", "author_id": 11, "publisher_login": "publisher",
@@ -1116,6 +1117,51 @@ class MaintenanceTest(unittest.TestCase):
                 before = intent.read_bytes()
                 with self.assertRaises(ValueError):
                     self.scan(state_dir=directory)
+                self.assertEqual(intent.read_bytes(), before)
+                self.assertEqual(len(self.native.writes), 2)
+
+    def test_prepared_update_for_merged_pull_is_dropped_without_dispatch(self):
+        with tempfile.TemporaryDirectory() as directory:
+                self.native, self.gh = Native(), GitHub()
+                self.gh.comments = [self.comment()]
+                self.scan(state_dir=directory)
+                self.native.runs = [deepcopy(ASSIGNMENT)]
+                self.gh.comments.append({**self.comment("New feedback"), "id": 51})
+                self.native.fail_update = True
+                with self.assertRaises(RuntimeError):
+                    self.scan(state_dir=directory)
+                self.native.fail_update = False
+                intent = Path(directory, "intent.json")
+                before = intent.read_bytes()
+                self.gh.search[0].update(total_count=0, items=[])
+                self.gh.pull.update(state="closed", merged=True)
+                self.assertEqual(self.scan(False, state_dir=directory)["candidates"], 0)
+                self.assertEqual(intent.read_bytes(), before)
+                self.assertEqual(self.scan(state_dir=directory)["updated"], 0)
+                self.assertFalse(intent.exists())
+                self.assertEqual(len(self.native.writes), 2)
+
+    def test_prepared_update_for_unmerged_or_unproven_pull_stays_protected(self):
+        for variant in ("closed_unmerged", "identity", "targeted"):
+            with self.subTest(variant=variant), tempfile.TemporaryDirectory() as directory:
+                self.native, self.gh = Native(), GitHub()
+                self.gh.comments = [self.comment()]
+                self.scan(state_dir=directory)
+                self.native.runs = [deepcopy(ASSIGNMENT)]
+                self.gh.comments.append({**self.comment("New feedback"), "id": 51})
+                self.native.fail_update = True
+                with self.assertRaises(RuntimeError):
+                    self.scan(state_dir=directory)
+                self.native.fail_update = False
+                intent = Path(directory, "intent.json")
+                before = intent.read_bytes()
+                self.gh.pull.update(state="closed", merged=variant != "closed_unmerged")
+                if variant != "targeted":
+                    self.gh.search[0].update(total_count=0, items=[])
+                if variant == "identity":
+                    self.gh.pull["html_url"] = URL.replace("/7", "/8")
+                with self.assertRaises(ValueError):
+                    self.scan(state_dir=directory, pr=URL if variant == "targeted" else None)
                 self.assertEqual(intent.read_bytes(), before)
                 self.assertEqual(len(self.native.writes), 2)
 
