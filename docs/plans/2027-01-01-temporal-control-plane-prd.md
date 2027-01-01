@@ -62,9 +62,9 @@ but it is not yet Ralph's board or execution surface.
 
 - Running Ralph's workflows on Tuff's built-in runner or retaining Multica as
   a permanent second orchestrator.
-- A permanent division where some Ralph workflows run on one system and others
-  on another. Migration can be staged, but ownership of a workflow changes at
-  one cutover point and ends with one Ralph control plane.
+- A mixed-orchestrator transition or per-workflow rollout. Ralph moves to its
+  Temporal control plane in one full cutover after memory, documents,
+  workflows, and versioned configuration are ready.
 - Replacing Tuff's board, docs, chat, or approval UX with a Ralph UI.
 - Letting a generated workflow execute arbitrary code, invent tools, grant
   credentials, or remove required approval gates.
@@ -263,18 +263,26 @@ privileged action.
 1. **Local proof:** Build and test on this Mac in an isolated setup. Do not
    modify the remote deployment, production credentials, or existing live
    schedules by accident.
-2. **Workflow ownership transfer:** Move one workflow's schedule, trigger, and
-   execution to the new control plane together. Disable its old Multica path
-   at the same cutover. No workflow has two active owners.
-3. **Complete cutover:** Every Ralph workflow runs through Temporal and is
-   visible and steerable in Tuff. Multica is retired from Ralph once the last
-   workflow is moved and recovery evidence is recorded.
-4. **Remote rollout:** Only after local acceptance and explicit owner approval
-   for the deployment change.
+2. **Cutover readiness:** Every Ralph workflow is available in the Temporal
+   path. The configured memory and documents are copied or connected and
+   verified readable from their destination. Role, template, application, and
+   deployment versions are pinned. Active work is drained or explicitly
+   paused, and no old trigger remains armed for the cutover window.
+3. **One full cutover:** Disable all old Ralph intake and schedules, start
+   Temporal intake and schedules, and make Tuff Ralph's sole board in one
+   coordinated operation. Every Ralph workflow moves together; there is no
+   mixed operation where some workflows remain on Multica.
+4. **Post-cutover verification:** Confirm memory and document access, task
+   visibility, schedule cadence, one active trigger per schedule, and the first
+   accepted request through the normal gates. Multica is retired.
+5. **Remote rollout:** Only after local acceptance and explicit owner approval
+   for the deployment change. The remote move uses the same full-cutover
+   checklist, with a short period in which new intake is paused.
 
-Rollback disables new intake and returns the affected workflow to its previous
-path only through a deliberate ownership transfer. Already queued or running
-work is drained or accounted for; it is not silently discarded.
+If cutover fails, pause new intake and disable the Temporal trigger before
+restoring the previous configuration. Memory and document originals remain
+available as the rollback source. Already queued or running work is drained or
+accounted for, and completed external actions are not silently repeated.
 
 ## Risks and tradeoffs
 
@@ -294,8 +302,9 @@ work is drained or accounted for; it is not silently discarded.
   delegated credentials are launch requirements, not prompt conventions.
 - **Untrusted input can attempt to steer agents.** Treat messages, web pages,
   and worker outputs as data. Only the plan/policy layer can change authority.
-- **Migration can leave dual triggers.** Move ownership atomically and
-  reconcile in-flight work during every cutover.
+- **A full cutover has a wider failure radius.** Preserve memory and documents
+  as verifiable rollback sources, pin versions, quiesce old intake, and test
+  the whole switch locally before making it on the remote deployment.
 
 ## Open questions for the design
 
