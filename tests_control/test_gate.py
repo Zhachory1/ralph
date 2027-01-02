@@ -109,12 +109,14 @@ class FakeStore:
                 row["decision"] = decision
         return row
 
-    def block_if_pre_publish(self, action_id, error):
+    def block_if_pre_publish(self, action_id, error, decision=None):
         row = self.actions[action_id]
         if (row["state"] in ("prepared", "asking", "approved")
                 or (row["state"] == "executing" and row.get("execution_phase") == "claimed")):
             row["state"] = "blocked"
             row["last_error"] = error
+            if decision is not None:
+                row["decision"] = decision
             return row
         return None
 
@@ -406,6 +408,73 @@ class GateTests(unittest.TestCase):
         self.assertNotIn("/private/host/secret", str(summary))
         self.assertNotIn("secret", str(summary).lower())
         self.assertIn("inspect gate logs", summary["error"])
+
+    def _race_to_publishing(self, target_id, reason, decision=None):
+        row = self.store.actions[target_id]
+        row["state"] = "executing"
+        row["execution_phase"] = "publishing"
+        row["execution_token"] = "race-token"
+        return None
+
+    def test_destination_drift_block_race_preserves_publishing(self):
+        descriptor = self.descriptor()
+        action_id = descriptor["action_id"]
+        self.gate.prepare_action(descriptor)
+        self.approve(action_id)
+        self.gate.poll_action(action_id)
+        other = Path(self.tmp.name) / "other.git"
+        git("init", "--bare", "-q", str(other))
+        self.gate.targets["proof-main"]["remote"] = str(other)
+        self.store.block_if_pre_publish = self._race_to_publishing
+        with self.assertRaisesRegex(GateError, "already in progress"):
+            self.gate.execute_action(action_id)
+        row = self.store.actions[action_id]
+        self.assertEqual(row["state"], "executing")
+        self.assertEqual(row["execution_phase"], "publishing")
+        self.assertEqual(row["execution_token"], "race-token")
+
+    def test_ref_drift_block_race_preserves_publishing(self):
+        descriptor = self.descriptor()
+        action_id = descriptor["action_id"]
+        self.gate.prepare_action(descriptor)
+        self.approve(action_id)
+        self.gate.poll_action(action_id)
+        scratch = Path(self.tmp.name) / "drift"
+        git("init", "-q", "-b", "main", str(scratch))
+        git("config", "user.name", "Other", cwd=scratch)
+        git("config", "user.email", "other@example.invalid", cwd=scratch)
+        (scratch / "OTHER.md").write_text("other", encoding="utf-8")
+        git("add", "OTHER.md", cwd=scratch)
+        git("commit", "-q", "-m", "other", cwd=scratch)
+        git("push", "-q", str(self.bare), "HEAD:refs/heads/ralph-proof", cwd=scratch)
+        self.store.block_if_pre_publish = self._race_to_publishing
+        with self.assertRaisesRegex(GateError, "already in progress"):
+            self.gate.execute_action(action_id)
+        row = self.store.actions[action_id]
+        self.assertEqual(row["state"], "executing")
+        self.assertEqual(row["execution_phase"], "publishing")
+        self.assertEqual(row["execution_token"], "race-token")
+
+    def test_live_approval_recheck_block_race_preserves_publishing(self):
+        descriptor = self.descriptor()
+        action_id = descriptor["action_id"]
+        self.gate.prepare_action(descriptor)
+        self.approve(action_id)
+        self.gate.poll_action(action_id)
+        qid = self.store.actions[action_id]["question_id"]
+        self.adapter.answers[qid] = {
+            "question_id": qid, "answered": True, "label": "Deny", "text": None,
+            "answered_by": "owner", "answered_by_name": "Owner",
+        }
+        self.store.block_if_pre_publish = self._race_to_publishing
+        with self.assertRaisesRegex(GateError, "already in progress"):
+            self.gate.execute_action(action_id)
+        row = self.store.actions[action_id]
+        self.assertEqual(row["state"], "executing")
+        self.assertEqual(row["execution_phase"], "publishing")
+        self.assertEqual(row["execution_token"], "race-token")
+        ref = git("--git-dir", str(self.bare), "rev-parse", "--verify", "refs/heads/ralph-proof")
+        self.assertNotEqual(ref.returncode, 0)
 
     def test_legacy_plan_still_reconciles_remote_commit_without_second_push(self):
         descriptor = self.descriptor()

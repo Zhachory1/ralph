@@ -143,7 +143,11 @@ class Gate:
         destination, destination_digest = self._resolve_destination(descriptor)
         existing = self.store.get_action(descriptor["action_id"])
         if existing is not None and existing.get("destination_digest") != destination_digest:
-            self.store.mark_blocked(descriptor["action_id"], "destination mapping changed after action was prepared")
+            blocked = self.store.block_if_pre_publish(
+                descriptor["action_id"], "destination mapping changed after action was prepared",
+            )
+            if blocked is None:
+                return self._summary(self.store.get_action(descriptor["action_id"]))
             raise GateError("destination mapping changed after action was prepared")
         row = self.store.create_action(descriptor, destination, destination_digest)
         action_id = row["action_id"]
@@ -255,8 +259,15 @@ class Gate:
         answer = adapter.get_answer(row["question_id"])
         outcome = validate_decision(descriptor, self._decision_binding(row), answer)
         if outcome != "approve":
-            self.store.mark_blocked(action_id, "approval is no longer valid", answer)
-            raise GateError("approval is no longer valid")
+            blocked = self.store.block_if_pre_publish(
+                action_id, "approval is no longer valid", decision=answer,
+            )
+            if blocked is not None:
+                raise GateError("approval is no longer valid")
+            latest = self.store.get_action(action_id)
+            if latest is not None and latest["state"] == "succeeded":
+                return
+            raise GateError("publish is already in progress or outcome is unknown")
 
     def execute_action(self, action_id):
         row = self.store.get_action(action_id)
@@ -271,8 +282,15 @@ class Gate:
 
         destination, destination_digest = self._resolve_destination(descriptor)
         if destination_digest != row["destination_digest"] or destination != row["destination"]:
-            self.store.mark_blocked(action_id, "destination mapping changed after approval")
-            raise GateError("destination mapping changed after approval")
+            blocked = self.store.block_if_pre_publish(
+                action_id, "destination mapping changed after approval",
+            )
+            if blocked is not None:
+                raise GateError("destination mapping changed after approval")
+            latest = self.store.get_action(action_id)
+            if latest is not None and latest["state"] == "succeeded":
+                return self._summary(latest)
+            raise GateError("publish is already in progress or outcome is unknown")
         remote = destination["remote"]
         ref = destination["ref"]
         revision = descriptor["revision"]
@@ -281,8 +299,15 @@ class Gate:
         if current == revision:
             return self._succeed(row, destination)
         if current is not None:
-            self.store.mark_blocked(action_id, "target ref changed after approval")
-            raise GateError("target ref changed after approval")
+            blocked = self.store.block_if_pre_publish(
+                action_id, "target ref changed after approval",
+            )
+            if blocked is not None:
+                raise GateError("target ref changed after approval")
+            latest = self.store.get_action(action_id)
+            if latest is not None and latest["state"] == "succeeded":
+                return self._summary(latest)
+            raise GateError("publish is already in progress or outcome is unknown")
         if row["state"] == "outcome_unknown":
             raise GateError("prior publish outcome is unknown; manual reconciliation required")
         if row["state"] == "executing" and row.get("execution_phase") != "claimed":

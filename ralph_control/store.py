@@ -365,18 +365,19 @@ class Store:
             connection.commit()
             return row
 
-    def block_if_pre_publish(self, action_id, error):
+    def block_if_pre_publish(self, action_id, error, decision=None):
         with self.connection() as (connection, cursor):
             cursor.execute(
                 """
                 UPDATE actions
-                SET state = 'blocked', last_error = %s, updated_at = now()
+                SET state = 'blocked', decision = COALESCE(%s, decision),
+                    last_error = %s, updated_at = now()
                 WHERE action_id = %s AND state <> 'succeeded'
                   AND (state IN ('prepared', 'asking', 'approved')
                        OR (state = 'executing' AND execution_phase = 'claimed'))
                 RETURNING *
                 """,
-                (error, action_id),
+                (Jsonb(decision) if decision is not None else None, error, action_id),
             )
             row = _row(cursor)
             connection.commit()
