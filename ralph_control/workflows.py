@@ -114,6 +114,100 @@ def _policy_artifact_producer(step, steps, results):
     return producer
 
 
+def _check_failure_route(step_id, order, steps):
+    """True when a later step in plan order selects this check's failure branch."""
+    if step_id not in order:
+        return False
+    for later_id in order[order.index(step_id) + 1:]:
+        when = steps.get(later_id, {}).get("when")
+        if (isinstance(when, dict) and when.get("step") == step_id
+                and when.get("equals") is False):
+            return True
+    return False
+
+
+def _condition_matches(when, steps, results):
+    """Evaluate a conditional edge from recorded outcomes only."""
+    if not isinstance(when, dict) or set(when) != {"step", "equals"}:
+        return None, "invalid condition"
+    reference = when.get("step")
+    target = steps.get(reference) if isinstance(steps, dict) else None
+    if not isinstance(target, dict):
+        return None, "condition step missing"
+    kind = target.get("type")
+    if kind not in ("human_question", "check"):
+        return None, "condition step unsupported"
+    result = results.get(reference) if isinstance(results, dict) else None
+    field = "answer" if kind == "human_question" else "passed"
+    if not isinstance(result, dict) or field not in result:
+        return None, "condition result missing"
+    expected = when.get("equals")
+    observed = result[field]
+    if kind == "check":
+        if type(observed) is not bool or type(expected) is not bool:
+            return None, "condition result invalid"
+    elif not isinstance(observed, str) or not isinstance(expected, str):
+        return None, "condition result invalid"
+    return observed == expected, None
+
+
+def _failed_check_policy_block(step, step_id, steps, results):
+    """Block a policy action when a failed check ancestor lacks matching remediation."""
+    producer = _policy_artifact_producer(step, steps, results)
+    ancestors = []
+    seen = set()
+    frontier = list(step.get("needs", []))
+    while frontier:
+        node = frontier.pop()
+        if node in seen:
+            continue
+        seen.add(node)
+        ancestors.append(node)
+        parent = steps.get(node)
+        if isinstance(parent, dict):
+            frontier.extend(parent.get("needs", []))
+    failed_checks = sorted(
+        node for node in ancestors
+        if isinstance(results.get(node), dict)
+        and results[node].get("passed") is False
+    )
+    for check_id in failed_checks:
+        remediated = False
+        for node in ancestors:
+            when = steps.get(node, {}).get("when")
+            result = results.get(node)
+            if (isinstance(when, dict) and set(when) == {"step", "equals"}
+                    and when.get("step") == check_id and when.get("equals") is False
+                    and isinstance(result, dict) and result.get("skipped") is not True
+                    and produces_artifact(steps.get(node))
+                    and producer is not None
+                    and result.get("commit") == producer.get("commit")
+                    and result.get("artifact_digest") == producer.get("artifact_digest")):
+                remediated = True
+                break
+        if not remediated:
+            return (
+                f"Policy step `{step_id}` blocked: failed check `{check_id}` requires "
+                "an explicit success guard or completed remediation before approval."
+            )
+        recheck_passes = any(
+            isinstance(results.get(node), dict)
+            and results[node].get("passed") is True
+            and producer is not None
+            and results[node].get("checked_commit") == producer.get("commit")
+            and results[node].get("checked_artifact_digest") == producer.get("artifact_digest")
+            and steps.get(node, {}).get("kind") == steps.get(check_id, {}).get("kind")
+            and steps.get(node, {}).get("parameters") == steps.get(check_id, {}).get("parameters")
+            for node in ancestors
+        )
+        if not recheck_passes:
+            return (
+                f"Policy step `{step_id}` blocked: failed check `{check_id}` requires "
+                "a passing recheck bound to the final approved artifact before approval."
+            )
+    return None
+
+
 def _blocking_findings(findings):
     return [finding for finding in findings
             if isinstance(finding, dict) and finding.get("blocking") is True]
@@ -269,6 +363,21 @@ class RalphRunWorkflow:
         final_action = None
         for step_id in order:
             step = steps[step_id]
+            if "when" in step:
+                matched, condition_error = _condition_matches(step["when"], steps, results)
+                if condition_error is not None:
+                    return await self._finalize(
+                        run_id, "blocked",
+                        f"Step `{step_id}` condition could not be evaluated: {condition_error}.",
+                    )
+                if not matched:
+                    results[step_id] = {"skipped": True, "when": step["when"]}
+                    await self._comment(
+                        run_id, f"step-{step_id}-skipped",
+                        f"Step `{step_id}` was skipped by its condition "
+                        f"(`{step['when']['step']}` = `{step['when']['equals']}`).",
+                    )
+                    continue
             if step["type"] == "agent_task":
                 try:
                     worker_result = await workflow.execute_activity(
@@ -418,7 +527,12 @@ class RalphRunWorkflow:
                         + (" Prior write outcome is unconfirmed; reconcile before retry."
                            if status == "pending_reconciliation" else ""),
                     )
-                results[step_id] = {"check": recorded, "passed": recorded["passed"]}
+                checked_ref = next(iter(artifact_refs.values()))
+                results[step_id] = {
+                    "check": recorded, "passed": recorded["passed"],
+                    "checked_commit": checked_ref["commit"],
+                    "checked_artifact_digest": checked_ref["artifact_digest"],
+                }
                 await self._comment(
                     run_id, f"step-{step_id}-check",
                     f"Check `{step_id}` ({step['kind']}) "
@@ -426,6 +540,8 @@ class RalphRunWorkflow:
                     + f"; artifact `{recorded['artifact_digest']}`.",
                 )
                 if not recorded["passed"]:
+                    if _check_failure_route(step_id, order, steps):
+                        continue
                     return await self._finalize(
                         run_id, "blocked",
                         f"Check `{step_id}` failed: {check_result.get('reason') or 'verification failed'}.",
@@ -438,6 +554,10 @@ class RalphRunWorkflow:
                     f"Waited {step['seconds']}s in step `{step_id}`.",
                 )
             elif step["type"] == "policy_action":
+                if workflow.patched("failed-check-policy-guard-v1"):
+                    policy_block = _failed_check_policy_block(step, step_id, steps, results)
+                    if policy_block is not None:
+                        return await self._finalize(run_id, "blocked", policy_block)
                 producer = _policy_artifact_producer(step, steps, results)
                 if producer is None:
                     return await self._finalize(
