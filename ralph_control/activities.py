@@ -54,6 +54,10 @@ def _plan_question(plan):
         elif step["type"] == "council_review":
             detail = (f"{step['id']}: council_review roles={','.join(step['review_roles'])} "
                       f"needs={needs} objective={objective}")
+        elif step["type"] == "review_cycle":
+            detail = (f"{step['id']}: review_cycle rework_role={step['rework_role']} "
+                      f"review_roles={','.join(step['review_roles'])} max_rounds={step['max_rounds']} "
+                      f"needs={needs} objective={objective}")
         else:
             detail = f"{step['id']}: {step['type']} needs={needs}"
         if step.get("limits"):
@@ -273,6 +277,7 @@ async def run_agent_activity(payload):
             gateway_container=os.environ.get("RALPH_GATEWAY_CONTAINER", ""),
             role=payload["role"],
             input_root=os.environ.get("RALPH_EVIDENCE_DIR"),
+            artifact_refs=payload.get("artifact_refs"),
         ))
     else:
         image = os.environ.get("RALPH_WORKER_IMAGE", "alpine/git:2.56.1")

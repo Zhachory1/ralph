@@ -8,7 +8,7 @@ from temporalio.common import RetryPolicy
 from temporalio.exceptions import ActivityError
 
 from .contracts import make_action
-from .plans import effective_step_limits
+from .plans import ARTIFACT_STEP_TYPES, MAX_OBJECTIVE, effective_step_limits
 from .runtime import (
     GATE_POLL_SECONDS,
     TASK_QUEUE_AGENT,
@@ -81,11 +81,11 @@ async def _drain_council_handles(handles, wait_fn=None):
 
 
 def _council_artifact_refs(step, steps, results):
-    """Return exact upstream agent artifacts; council dependencies are ordering only."""
+    """Return exact upstream artifacts; council dependencies are ordering only."""
     refs = {}
     missing = []
     for needed in step.get("needs", []):
-        if steps.get(needed, {}).get("type") != "agent_task":
+        if steps.get(needed, {}).get("type") not in ARTIFACT_STEP_TYPES:
             continue
         producer = results.get(needed)
         if (not isinstance(producer, dict) or not producer.get("commit")
@@ -98,6 +98,31 @@ def _council_artifact_refs(step, steps, results):
             "artifact_file": producer["artifact_file"],
         }
     return refs, missing
+
+
+def _blocking_findings(findings):
+    return [finding for finding in findings
+            if isinstance(finding, dict) and finding.get("blocking") is True]
+
+
+def _rework_objective(objective, findings):
+    header = "\nRevise RESULT.md to address these blocking review findings:\n"
+    lines = []
+    used = 0
+    for finding in _blocking_findings(findings):
+        role = str(finding.get("role") or "reviewer")[:32]
+        text = " ".join(str(finding.get("finding") or "").split())
+        if not text:
+            continue
+        line = f"- {role}: {text[:320]}\n"
+        if used + len(line) > 800:
+            break
+        lines.append(line)
+        used += len(line)
+    if not lines:
+        return objective[:MAX_OBJECTIVE]
+    suffix = header + "".join(lines)
+    return objective[:MAX_OBJECTIVE - len(suffix)] + suffix
 
 
 def _recover_gate_result(latest, error_name):
@@ -267,7 +292,6 @@ class RalphRunWorkflow:
                     )
                     return await self._finalize(run_id, status, summary)
             elif step["type"] == "council_review":
-                attempts = effective_step_limits(plan, step)["max_attempts"]
                 artifact_refs, missing_artifacts = _council_artifact_refs(step, steps, results)
                 if missing_artifacts:
                     return await self._finalize(
@@ -276,22 +300,11 @@ class RalphRunWorkflow:
                         + ", ".join(missing_artifacts) + ".",
                     )
                 publish_bound = any(item.get("type") == "policy_action" for item in steps.values())
-                handles = [
-                    workflow.start_activity(
-                        "run_council_activity",
-                        {"run_id": run_id, "step_id": step_id, "role": role,
-                         "objective": step["objective"], "artifact_refs": artifact_refs,
-                         "publish_bound": publish_bound},
-                        task_queue=TASK_QUEUE_AGENT,
-                        start_to_close_timeout=timedelta(minutes=3),
-                        heartbeat_timeout=timedelta(seconds=30),
-                        retry_policy=RetryPolicy(maximum_attempts=1),
-                        cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
-                    )
-                    for role in step["review_roles"]
-                ]
                 try:
-                    findings = await _drain_council_handles(handles)
+                    findings = await self._council_findings(
+                        run_id, step_id, step["review_roles"], step["objective"],
+                        artifact_refs, publish_bound,
+                    )
                 except CouncilFailure as error:
                     status = "pending_reconciliation" if error.cleanup_unverified else "failed_worker"
                     return await self._finalize(
@@ -311,10 +324,100 @@ class RalphRunWorkflow:
                     f"Council `{step_id}` returned {len(findings)} findings; "
                     f"artifact `{council['artifact_digest']}`.",
                 )
-                if any(finding.get("blocking") is True for finding in findings):
+                if _blocking_findings(findings):
                     return await self._finalize(
                         run_id, "blocked",
                         f"Council step `{step_id}` found blocking issues; publication halted.",
+                    )
+            elif step["type"] == "review_cycle":
+                artifact_refs, missing_artifacts = _council_artifact_refs(step, steps, results)
+                if missing_artifacts:
+                    return await self._finalize(
+                        run_id, "blocked",
+                        f"Review cycle `{step_id}` lacks inspectable upstream artifacts: "
+                        + ", ".join(missing_artifacts) + ".",
+                    )
+                if len(artifact_refs) != 1:
+                    return await self._finalize(
+                        run_id, "blocked",
+                        f"Review cycle `{step_id}` requires exactly one inspectable artifact.",
+                    )
+                producer_id, current_ref = next(iter(artifact_refs.items()))
+                current_ref = dict(current_ref)
+                publish_bound = any(item.get("type") == "policy_action" for item in steps.values())
+                max_rounds = step["max_rounds"]
+                for round_no in range(1, max_rounds + 1):
+                    try:
+                        findings = await self._council_findings(
+                            run_id, step_id, step["review_roles"], step["objective"],
+                            {producer_id: current_ref}, publish_bound,
+                        )
+                    except CouncilFailure as error:
+                        status = "pending_reconciliation" if error.cleanup_unverified else "failed_worker"
+                        return await self._finalize(
+                            run_id, status,
+                            f"Review cycle `{step_id}` round {round_no} failed: {error}."
+                            + (" Reviewer cleanup could not be verified; reconcile before any retry."
+                               if error.cleanup_unverified else ""),
+                        )
+                    council = await workflow.execute_activity(
+                        "record_council_artifact_activity",
+                        args=[run_id, step_id, step["objective"], list(findings)],
+                        task_queue=TASK_QUEUE_CONTROL, start_to_close_timeout=timedelta(seconds=30),
+                    )
+                    blocking = _blocking_findings(findings)
+                    await self._comment(
+                        run_id, f"step-{step_id}-round-{round_no}-council",
+                        f"Review cycle `{step_id}` round {round_no}/{max_rounds} returned "
+                        f"{len(findings)} findings ({len(blocking)} blocking); "
+                        f"artifact `{council['artifact_digest']}`.",
+                    )
+                    if not blocking:
+                        results[step_id] = {**current_ref, "council": council}
+                        break
+                    if round_no == max_rounds:
+                        return await self._finalize(
+                            run_id, "blocked",
+                            f"Review cycle `{step_id}` still has blocking issues after "
+                            f"{max_rounds} rounds; publication halted.",
+                        )
+                    rework_objective = _rework_objective(step["objective"], findings)
+                    try:
+                        worker_result = await workflow.execute_activity(
+                            "run_agent_activity", {
+                                "run_id": run_id, "step_id": step_id,
+                                "role": step["rework_role"], "objective": rework_objective,
+                                "artifact_refs": {producer_id: current_ref},
+                            },
+                            task_queue=TASK_QUEUE_AGENT,
+                            start_to_close_timeout=timedelta(minutes=5),
+                            heartbeat_timeout=timedelta(seconds=30),
+                            retry_policy=RetryPolicy(maximum_attempts=1),
+                        )
+                    except ActivityError as error:
+                        cause = error.__cause__ or error
+                        status = "pending_reconciliation" if _is_unconfirmed_failure(cause) else "failed_worker"
+                        return await self._finalize(
+                            run_id, status,
+                            f"Review cycle `{step_id}` rework round {round_no} failed in the isolated worker: "
+                            f"{type(cause).__name__}."
+                            + (" Worker cleanup or timeout outcome is unconfirmed; reconcile before retry."
+                               if status == "pending_reconciliation" else ""),
+                        )
+                    reworked = await workflow.execute_activity(
+                        "record_artifact_activity",
+                        args=[run_id, step_id, step["rework_role"], worker_result],
+                        task_queue=TASK_QUEUE_CONTROL, start_to_close_timeout=timedelta(seconds=30),
+                    )
+                    current_ref = {
+                        "commit": reworked["commit"],
+                        "artifact_digest": reworked["artifact_digest"],
+                        "artifact_file": reworked["artifact_file"],
+                    }
+                    await self._comment(
+                        run_id, f"step-{step_id}-round-{round_no}-rework",
+                        f"Review cycle `{step_id}` rework round {round_no} produced commit "
+                        f"`{current_ref['commit']}` (artifact `{current_ref['artifact_digest']}`).",
                     )
             else:
                 return await self._finalize(
@@ -327,6 +430,24 @@ class RalphRunWorkflow:
             if final_action else "Completed without a privileged action."
         )
         return await self._finalize(run_id, "completed", summary)
+
+    async def _council_findings(self, run_id, step_id, review_roles, objective,
+                                artifact_refs, publish_bound):
+        handles = [
+            workflow.start_activity(
+                "run_council_activity",
+                {"run_id": run_id, "step_id": step_id, "role": role,
+                 "objective": objective, "artifact_refs": artifact_refs,
+                 "publish_bound": publish_bound},
+                task_queue=TASK_QUEUE_AGENT,
+                start_to_close_timeout=timedelta(minutes=3),
+                heartbeat_timeout=timedelta(seconds=30),
+                retry_policy=RetryPolicy(maximum_attempts=1),
+                cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+            )
+            for role in review_roles
+        ]
+        return await _drain_council_handles(handles)
 
     async def _comment(self, run_id, event_key, body):
         await workflow.execute_activity(
