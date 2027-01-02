@@ -29,6 +29,79 @@ Do not schedule the window until every item has recorded evidence:
   `publishing`, or `outcome_unknown` action before the window.
 - [ ] Owner approval for the exact deployment change and cutover window is
   recorded in the private operations record.
+- [ ] Rehearse rollback verification before the window: run the known-good
+  checkout's verifier with `--stage rollback --target-checkout
+  "$RESTORED_CHECKOUT"` against the pinned `rollback_versions` and a rehearsal
+  rollback record, and confirm it passes for the restore target and fails for
+  a mismatched target. Do not rely on the restored checkout containing
+  `ralph_control/cutover.py`.
+
+### Verify the evidence records
+
+Keep the stage evidence records and the trusted tested deployment pins at
+private, owner-only paths outside the repository (for example under
+`$CUTOVER_RECORD`, directory mode `0700`, files mode `0600`). The pins file
+records the tested forward `versions`, the `rollback_versions` of the previous
+restored checkout, the actual discovered `legacy_triggers` inventory, and the
+`replacement_schedules` with their cadences; completeness is checked against
+that pins inventory, not a hardcoded label list.
+
+Run the verifier from a known-good checkout that contains
+`ralph_control/cutover.py`, and point `--target-checkout` at the checkout being
+verified. The verifier checks that target checkout's actual Git HEAD revision
+and its `ralph_control.versions.version_manifest()` digest against the stage
+pin; it does not compare pins against the verifier checkout's own manifest, so
+a known-good verifier may run from a different manifest. The verifier first
+validates pins and record structure/evidence, then compares the target
+checkout's Git HEAD to the stage pin revision, and only when both pass does it
+run the target manifest probe; rejected pins/records or a mismatched HEAD never
+execute target Python. Verification Git commands disable replacement refs
+(`--no-replace-objects` and `GIT_NO_REPLACE_OBJECTS=1`), the target checkout
+must have a clean worktree at its pinned HEAD (no tracked or untracked changes),
+and the verifier exports an immutable `git archive` snapshot of that HEAD into a
+temporary directory, extracts it with path-escape checks, and reads the manifest
+in an isolated Python process from the snapshot only, never executing code from
+the mutable worktree. That process ignores `PYTHONPATH` and user site packages,
+and both `ralph_control` and `ralph_control.versions` must resolve to regular
+files inside the snapshot after symlink resolution. The verifier checks worktree
+cleanliness before and after probing (including untracked files), and brackets
+the post-probe worktree check with pinned-HEAD reads on both sides, failing
+closed on any worktree or HEAD change. Endpoint checks cannot detect changes
+that are reverted before the final check, so verification requires an
+exclusive, quiescent target checkout with no concurrent checkouts or worktree
+changes during the probe. Pre and post bind the target to `pins.versions`; rollback binds it
+to `pins.rollback_versions`. If the target cannot produce
+`ralph_control.versions.version_manifest()` (for example a pre-cutover
+restored checkout), the verifier fails closed and tells the operator to pin and
+check that checkout explicitly from the known-good verifier.
+
+Before the cutover window, from the known-good forward checkout, write the
+pre-window evidence (`schema_version`, `owner_approval`, `versions`) and verify
+it against the pins and the target checkout:
+
+```sh
+python -m ralph_control.cutover --record "$CUTOVER_RECORD/pre.json" \
+  --pins "$CUTOVER_RECORD/pins.json" --stage pre \
+  --target-checkout "$KNOWN_GOOD_CHECKOUT"
+```
+
+After the post-cutover checks and smoke checks in section 6, write the
+post-window evidence (`schema_version`, `versions`, `memory`, `documents`,
+`old_triggers`, `schedules`, `smoke`) and verify it against the pins and the
+target checkout:
+
+```sh
+python -m ralph_control.cutover --record "$CUTOVER_RECORD/post.json" \
+  --pins "$CUTOVER_RECORD/pins.json" --stage post \
+  --target-checkout "$KNOWN_GOOD_CHECKOUT"
+```
+
+The rollback record is verified separately during rollback (see section 7).
+
+The verifier prints `{"valid": ..., "errors": [...]}`. A nonzero exit means the
+record is unreadable, malformed, incomplete, or does not match the trusted pins,
+version manifest digest, or target checkout identity: do not cut over until
+every reported error is fixed and the verifier exits 0.
 
 ## 2. Freeze the old path
 
@@ -124,8 +197,27 @@ sync and verification.
 - [ ] Under that exact restored configuration, with legacy triggers still
   disabled, verify memory and document reads against the recorded sources and
   confirm they pass before enabling dispatch.
-- [ ] Only after the restored configuration's read checks pass, re-enable old
-  triggers as an explicit rollback action.
+- [ ] Only after the restored configuration's read checks pass, write the
+  rollback evidence (`schema_version`, `fence_drain`, `restored_versions`,
+  `unresolved_actions`, `memory_read_verified`, `document_read_verified`) and
+  run the rollback verifier from the known-good checkout with
+  `--target-checkout "$RESTORED_CHECKOUT"`. Do not depend on the restored
+  checkout containing `ralph_control/cutover.py`. `restored_versions` must
+  equal `pins.rollback_versions` exactly, and both the restored checkout's Git
+  HEAD revision and its `version_manifest()` digest must match
+  `pins.rollback_versions`:
+
+  ```sh
+  python -m ralph_control.cutover --record "$CUTOVER_RECORD/rollback.json" \
+    --pins "$CUTOVER_RECORD/pins.json" --stage rollback \
+    --target-checkout "$RESTORED_CHECKOUT"
+  ```
+
+  A nonzero exit means do not re-enable legacy triggers; fix every reported
+  error and rerun until it exits 0.
+- [ ] Only after the restored configuration's read checks pass and the
+  rollback verifier exits 0, re-enable old triggers as an explicit rollback
+  action.
 - [ ] Record the rollback reason, resulting trigger state, fence/drain
   evidence, reconciled actions, restore verification, and any completed
   external actions that remain recorded.
