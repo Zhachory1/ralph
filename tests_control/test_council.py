@@ -41,7 +41,7 @@ class CouncilTests(unittest.TestCase):
         async def run():
             tasks = [asyncio.create_task(failing()), asyncio.create_task(slow())]
             with self.assertRaises(CouncilFailure) as caught:
-                await _drain_council_handles(tasks)
+                await _drain_council_handles(tasks, wait_fn=asyncio.wait)
             return caught.exception
 
         error = asyncio.run(run())
@@ -63,7 +63,7 @@ class CouncilTests(unittest.TestCase):
             with self.assertRaises(CouncilFailure) as caught:
                 await _drain_council_handles([
                     asyncio.create_task(failing()), asyncio.create_task(bad_cleanup()),
-                ])
+                ], wait_fn=asyncio.wait)
             return caught.exception
 
         self.assertTrue(asyncio.run(run()).cleanup_unverified)
@@ -74,7 +74,7 @@ class CouncilTests(unittest.TestCase):
 
         async def run():
             with self.assertRaises(CouncilFailure) as caught:
-                await _drain_council_handles([asyncio.create_task(slow())])
+                await _drain_council_handles([asyncio.create_task(slow())], wait_fn=asyncio.wait)
             return caught.exception
 
         # A normal task does not time out here; exercise timeout classification
@@ -85,7 +85,7 @@ class CouncilTests(unittest.TestCase):
 
         async def failing_run():
             with self.assertRaises(CouncilFailure) as caught:
-                await _drain_council_handles([asyncio.create_task(timeout_failure())])
+                await _drain_council_handles([asyncio.create_task(timeout_failure())], wait_fn=asyncio.wait)
             return caught.exception
 
         self.assertTrue(asyncio.run(failing_run()).cleanup_unverified)

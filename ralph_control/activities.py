@@ -305,11 +305,22 @@ async def run_council_activity(payload):
     import threading
     activity.heartbeat({"step_id": payload["step_id"], "role": payload["role"]})
     workspace_root = _required_env("RALPH_WORKSPACE_DIR")
-    image = os.environ.get("RALPH_WORKER_IMAGE", "alpine/git:2.56.1")
     cancel_event = threading.Event()
-    worker = asyncio.create_task(asyncio.to_thread(
-        run_fixture_council, payload["role"], payload["objective"], workspace_root, image, cancel_event,
-    ))
+    if os.environ.get("RALPH_WORKER_MODE") == "opencode":
+        from .opencode_runner import run_opencode_council
+        image = os.environ.get("RALPH_OPENCODE_IMAGE", "ghcr.io/anomalyco/opencode:2.4.5")
+        worker = asyncio.create_task(asyncio.to_thread(
+            run_opencode_council, payload["role"], payload["objective"], workspace_root, image,
+            _required_env("RALPH_OPENCODE_MODEL"),
+            os.environ.get("RALPH_GATEWAY_URL", "http://ralph-gateway-proof:8788/api/v1"),
+            _required_env("RALPH_GATEWAY_TOKEN"), cancel_event,
+            gateway_container=os.environ.get("RALPH_GATEWAY_CONTAINER", ""),
+        ))
+    else:
+        image = os.environ.get("RALPH_WORKER_IMAGE", "alpine/git:2.56.1")
+        worker = asyncio.create_task(asyncio.to_thread(
+            run_fixture_council, payload["role"], payload["objective"], workspace_root, image, cancel_event,
+        ))
     try:
         return await _await_with_heartbeats(worker, payload, activity.heartbeat)
     except asyncio.CancelledError:
