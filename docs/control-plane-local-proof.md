@@ -108,6 +108,27 @@ Use `--category unknown` for a synthesized plan. It first asks an explicit
 plan-acceptance question; after approval it runs the worker and asks a separate
 exact action question. Deny either question to verify no side effect.
 
+## Model gateway boundary
+
+`ralph_control/model_gateway.py` is the host-side OpenRouter proxy for future
+OpenCode workers. The host holds the provider key, accepts only a worker's
+short-lived gateway token, enforces an explicit model allowlist, and replaces
+the token with the provider key upstream. The worker never receives the
+OpenRouter credential.
+
+```sh
+# Private local file (mode 600, never in Git):
+#   RALPH_OPENROUTER_API_KEY_FILE=/absolute/private/openrouter-key
+#   RALPH_GATEWAY_TOKEN=<ephemeral worker token>
+#   RALPH_GATEWAY_ALLOWED_MODELS=provider/model-id
+.venv/bin/python -m ralph_control.model_gateway
+```
+
+The OpenRouter credential currently stored by OpenCode can be exported to the
+private key file without placing it in a repository or process output. The
+gateway is unit-tested with a fake upstream; wiring a pinned OpenCode container
+to its loopback/bridge endpoint is the next worker slice.
+
 ## Checks run locally
 
 From the repository root:
