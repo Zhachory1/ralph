@@ -190,7 +190,7 @@ class RalphRunWorkflow:
                         start_to_close_timeout=timedelta(minutes=3),
                         heartbeat_timeout=timedelta(seconds=30),
                         retry_policy=RetryPolicy(
-                            maximum_attempts=effective_step_limits(plan, step)["max_attempts"]
+                            maximum_attempts=1
                         ),
                     )
                 except ActivityError as error:
@@ -256,7 +256,7 @@ class RalphRunWorkflow:
                         task_queue=TASK_QUEUE_AGENT,
                         start_to_close_timeout=timedelta(minutes=3),
                         heartbeat_timeout=timedelta(seconds=30),
-                        retry_policy=RetryPolicy(maximum_attempts=attempts),
+                        retry_policy=RetryPolicy(maximum_attempts=1),
                         cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
                     )
                     for role in step["review_roles"]
