@@ -315,6 +315,7 @@ async def run_council_activity(payload):
             os.environ.get("RALPH_GATEWAY_URL", "http://ralph-gateway-proof:8788/api/v1"),
             _required_env("RALPH_GATEWAY_TOKEN"), cancel_event,
             gateway_container=os.environ.get("RALPH_GATEWAY_CONTAINER", ""),
+            artifact_refs=payload.get("artifact_refs"),
         ))
     else:
         image = os.environ.get("RALPH_WORKER_IMAGE", "alpine/git:2.56.1")

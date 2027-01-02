@@ -60,6 +60,11 @@ ROLE_REGISTRY = {
         "capabilities": {"artifact.write"},
         "read_only": True,
     },
+    "researcher": {
+        "version": "1",
+        "capabilities": {"artifact.write", "propose_action"},
+        "read_only": True,
+    },
     "reviewer": {
         "version": "1",
         "capabilities": {"artifact.read", "findings.write"},
@@ -141,7 +146,7 @@ TEMPLATES = {
         "template": {"id": "investigation-spike", "version": 1},
         "acceptance_required": False,
         "steps": [
-            {"id": "implement", "type": "agent_task", "role": "software_engineer",
+            {"id": "implement", "type": "agent_task", "role": "researcher",
              "objective": "Investigate the question and document findings in the isolated workspace."},
             {"id": "review", "type": "council_review", "review_roles": ["reviewer", "project_manager"],
              "objective": "Review the investigation evidence and recommendation.", "needs": ["implement"]},

@@ -197,7 +197,8 @@ def _create_council_network(gateway_container):
 
 def run_opencode_council(role, objective, workspace_root, image, model_id, gateway_url,
                          gateway_token, cancel_event=None, container_name=None,
-                         gateway_container=None, deadline_seconds=150, script=COUNCIL_SCRIPT):
+                         gateway_container=None, artifact_refs=None, deadline_seconds=150,
+                         script=COUNCIL_SCRIPT):
     if not isinstance(role, str) or not role or not isinstance(objective, str) or not objective.strip():
         raise WorkerError("council assignment is invalid")
     if not gateway_token or not gateway_url or not model_id:
@@ -220,8 +221,11 @@ def run_opencode_council(role, objective, workspace_root, image, model_id, gatew
         (workspace / "COUNCIL.json").write_text(
             '{"role":"","finding":"","blocking":false}\n', encoding="utf-8"
         )
+        artifact_text = ""
+        if artifact_refs:
+            artifact_text = "\nReview these exact artifacts/revisions: " + json.dumps(artifact_refs, sort_keys=True) + "\n"
         prompt = ("You are a read-only council reviewer serving as role: " + role + ".\n"
-                  "Review this objective: " + objective + "\n"
+                  "Review this objective: " + objective + artifact_text + "\n"
                   "Edit the existing COUNCIL.json file in the current workspace so it contains valid JSON "
                   "with role set exactly to this role, a concise finding with no secrets, and a boolean blocking. "
                   "Do not modify any other file. Finish after editing COUNCIL.json.")

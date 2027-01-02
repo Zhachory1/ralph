@@ -113,6 +113,9 @@ class CouncilTests(unittest.TestCase):
         order = validate_plan(plan)
         self.assertEqual(set(order), {"review", "implement", "publish"})
         self.assertLess(order.index("implement"), order.index("publish"))
+        from ralph_control.plans import ROLE_REGISTRY, template_plan
+        self.assertTrue(ROLE_REGISTRY["researcher"]["read_only"])
+        self.assertEqual(template_plan("investigation-spike", {"objective": "Investigate"})["steps"][0]["role"], "researcher")
 
 
 if __name__ == "__main__":

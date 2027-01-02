@@ -248,11 +248,15 @@ class RalphRunWorkflow:
                     return await self._finalize(run_id, status, summary)
             elif step["type"] == "council_review":
                 attempts = effective_step_limits(plan, step)["max_attempts"]
+                artifact_refs = {
+                    needed: results.get(needed, {}).get("commit") or results.get(needed, {}).get("artifact_digest")
+                    for needed in step.get("needs", []) if needed in results
+                }
                 handles = [
                     workflow.start_activity(
                         "run_council_activity",
                         {"run_id": run_id, "step_id": step_id, "role": role,
-                         "objective": step["objective"]},
+                         "objective": step["objective"], "artifact_refs": artifact_refs},
                         task_queue=TASK_QUEUE_AGENT,
                         start_to_close_timeout=timedelta(minutes=3),
                         heartbeat_timeout=timedelta(seconds=30),
@@ -282,6 +286,11 @@ class RalphRunWorkflow:
                     f"Council `{step_id}` returned {len(findings)} findings; "
                     f"artifact `{council['artifact_digest']}`.",
                 )
+                if any(finding.get("blocking") is True for finding in findings):
+                    return await self._finalize(
+                        run_id, "blocked",
+                        f"Council step `{step_id}` found blocking issues; publication halted.",
+                    )
             else:
                 return await self._finalize(
                     run_id, "blocked", f"Unsupported step type for `{step_id}`."
