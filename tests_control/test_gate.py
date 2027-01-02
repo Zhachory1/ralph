@@ -10,6 +10,7 @@ import unittest
 
 from ralph_control.contracts import action_digest, action_question_marker, make_action, validate_action
 from ralph_control.gate import Gate, GateError
+from ralph_control.plans import synthesize_plan
 from ralph_control.tuff import TuffError
 
 
@@ -36,9 +37,13 @@ def make_commit(repo, content="proof"):
 class FakeStore:
     def __init__(self):
         self.requests = {"run-1": {"work_item_ref": "task-1"}}
+        self.plans = {}
         self.actions = {}
         self.question_markers = {}
         self.receipts = {}
+
+    def get_plan(self, run_id):
+        return self.plans.get(run_id)
 
     def create_action(self, descriptor, destination, destination_digest_value):
         validate_action(descriptor)
@@ -203,6 +208,9 @@ class GateTests(unittest.TestCase):
         self.bundle = bundle_dir / (self.digest + ".bundle")
         self.bundle.write_bytes(result.stdout)
         self.store = FakeStore()
+        self.store.plans["run-1"] = {"plan": synthesize_plan({
+            "source": "tuff", "source_key": "gate-run", "objective": "Publish the proof artifact",
+        })}
         self.adapter = FakeAdapter()
         self.gate = Gate(self.store, lambda task_id: self.adapter,
                          self.artifact_root,
@@ -240,6 +248,50 @@ class GateTests(unittest.TestCase):
         replay = self.gate.execute_action(descriptor["action_id"])
         self.assertEqual(replay["state"], "succeeded")
         self.assertEqual(replay["attempts"], 1)
+
+    def test_legacy_unreviewed_plan_cannot_prepare_or_publish(self):
+        legacy = copy.deepcopy(self.store.plans["run-1"]["plan"])
+        legacy["steps"] = [
+            {"id": "implement", "type": "agent_task", "role": "software_engineer",
+             "objective": "Implement"},
+            {"id": "publish", "type": "policy_action", "kind": "git.publish_branch",
+             "target": "proof-main", "branch": "ralph-proof", "needs": ["implement"]},
+        ]
+        self.store.plans["run-1"] = {"plan": legacy}
+        descriptor = self.descriptor()
+        prepared = self.gate.prepare_action(descriptor)
+        self.assertEqual(prepared["state"], "blocked")
+        self.assertIn("replanning", prepared["error"])
+        self.assertEqual(self.adapter.asked, [])
+        ref = git("--git-dir", str(self.bare), "rev-parse", "--verify", "refs/heads/ralph-proof")
+        self.assertNotEqual(ref.returncode, 0)
+
+    def test_legacy_unreviewed_plan_blocks_already_approved_action(self):
+        descriptor = self.descriptor()
+        self.gate.prepare_action(descriptor)
+        self.approve(descriptor["action_id"])
+        self.assertEqual(self.gate.poll_action(descriptor["action_id"])["state"], "approved")
+        legacy = copy.deepcopy(self.store.plans["run-1"]["plan"])
+        legacy["steps"] = [
+            {"id": "implement", "type": "agent_task", "role": "software_engineer",
+             "objective": "Implement"},
+            {"id": "publish", "type": "policy_action", "kind": "git.publish_branch",
+             "target": "proof-main", "branch": "ralph-proof", "needs": ["implement"]},
+        ]
+        self.store.plans["run-1"] = {"plan": legacy}
+        with self.assertRaisesRegex(GateError, "replanning"):
+            self.gate.execute_action(descriptor["action_id"])
+        ref = git("--git-dir", str(self.bare), "rev-parse", "--verify", "refs/heads/ralph-proof")
+        self.assertNotEqual(ref.returncode, 0)
+        self.assertEqual(self.store.actions[descriptor["action_id"]]["state"], "blocked")
+
+    def test_missing_plan_blocks_preparation_and_asking(self):
+        self.store.plans.clear()
+        descriptor = self.descriptor()
+        prepared = self.gate.prepare_action(descriptor)
+        self.assertEqual(prepared["state"], "blocked")
+        self.assertIn("plan is missing", prepared["error"])
+        self.assertEqual(self.adapter.asked, [])
 
     def test_denial_does_not_publish(self):
         descriptor = self.descriptor()

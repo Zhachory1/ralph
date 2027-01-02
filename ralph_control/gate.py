@@ -11,7 +11,8 @@ import uuid
 
 from temporalio import activity
 
-from .contracts import canonical_json, sha256_text, validate_action, validate_decision
+from .contracts import action_digest, canonical_json, sha256_text, validate_action, validate_decision
+from .plans import PlanValidationError, validate_plan
 from .store import Store
 from .tuff import TuffAdapter, TuffClient
 
@@ -94,8 +95,48 @@ class Gate:
             raise GateError("request not found for action")
         return self.tuff_factory(request["work_item_ref"])
 
+    def _plan_block_reason(self, descriptor):
+        try:
+            plan_row = self.store.get_plan(descriptor["run_id"])
+        except AttributeError:
+            plan_row = None
+        plan = plan_row.get("plan") if isinstance(plan_row, dict) else None
+        if not isinstance(plan, dict):
+            return "action plan is missing; replanning required before publication"
+        try:
+            validate_plan(plan)
+        except PlanValidationError as error:
+            return "action plan requires replanning before publication: " + str(error)[:200]
+        return None
+
+    def _block_action(self, descriptor, reason):
+        existing = self.store.get_action(descriptor["action_id"])
+        if existing is not None:
+            row = self.store.mark_blocked(descriptor["action_id"], reason)
+            if row is None:
+                row = self.store.get_action(descriptor["action_id"])
+            summary = self._summary(row)
+            summary["error"] = reason
+            return summary
+        return {
+            "action_id": descriptor["action_id"],
+            "state": "blocked",
+            "question_id": None,
+            "descriptor_digest": action_digest(descriptor),
+            "destination": None,
+            "destination_digest": None,
+            "execution_phase": None,
+            "decision": None,
+            "result": None,
+            "attempts": 0,
+            "error": reason,
+        }
+
     def prepare_action(self, descriptor):
         validate_action(descriptor)
+        plan_block = self._plan_block_reason(descriptor)
+        if plan_block is not None:
+            return self._block_action(descriptor, plan_block)
         destination, destination_digest = self._resolve_destination(descriptor)
         existing = self.store.get_action(descriptor["action_id"])
         if existing is not None and existing.get("destination_digest") != destination_digest:
@@ -155,6 +196,10 @@ class Gate:
             raise GateError("action not found")
         if row["state"] != "asking":
             return self._summary(row)
+        plan_block = self._plan_block_reason(row["descriptor"])
+        if plan_block is not None:
+            self.store.mark_blocked(action_id, plan_block)
+            return self._summary(self.store.get_action(action_id))
         adapter = self._adapter(row["descriptor"])
         answer = adapter.get_answer(row["question_id"])
         if answer.get("answered") is True or answer.get("closed") or answer.get("closed_why"):
@@ -217,6 +262,10 @@ class Gate:
             raise GateError("action is not approved for execution")
         descriptor = row["descriptor"]
         validate_action(descriptor)
+        plan_block = self._plan_block_reason(descriptor)
+        if plan_block is not None:
+            self.store.mark_blocked(action_id, plan_block)
+            raise GateError(plan_block)
 
         destination, destination_digest = self._resolve_destination(descriptor)
         if destination_digest != row["destination_digest"] or destination != row["destination"]:

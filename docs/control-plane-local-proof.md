@@ -94,22 +94,11 @@ queue names alone are not treated as an authorization boundary; the Docker
 sandbox has no host network, secret, or target mount, and the gate is the only
 component that can write the target.
 
-Submit a template plan and answer its question in Tuff:
-
-```sh
-.venv/bin/python -m ralph_control.proof submit --root "$RALPH_PROOF_ROOT" \
-  --category feature-delivery --objective "Local proof: change the proof artifact"
-# use the printed workflow_id
-.venv/bin/python -m ralph_control.proof questions --root "$RALPH_PROOF_ROOT" --workflow-id "$WORKFLOW"
-.venv/bin/python -m ralph_control.proof answer --root "$RALPH_PROOF_ROOT" \
-  --question-id "$QUESTION" --choice approve
-.venv/bin/python -m ralph_control.proof inspect --root "$RALPH_PROOF_ROOT" --workflow-id "$WORKFLOW"
-.venv/bin/python -m ralph_control.proof wait --root "$RALPH_PROOF_ROOT" --workflow-id "$WORKFLOW"
-```
-
-Use `--category unknown` for a synthesized plan. It first asks an explicit
-plan-acceptance question; after approval it runs the worker and asks a separate
-exact action question. Deny either question to verify no side effect.
+Before the first submission, complete the mandatory gateway and OpenCode
+worker setup in the next sections. All registered templates and synthesized
+plans now include a `review_cycle`, and fixture council mode rejects that
+review; the fixture worker remains for deterministic runner and gate tests, not
+end-to-end submissions.
 
 ## Model gateway boundary
 
@@ -219,7 +208,7 @@ bundle was fetched and inspected. The temporary exported key, gateway token,
 process, and test artifacts were deleted after the test; the stored OpenCode
 credential was not changed.
 
-## OpenCode worker setup for council templates
+## Mandatory OpenCode worker setup
 
 Fixture mode is deliberately rejected for artifact-backed council reviews and
 for any review in a publish-bound plan, so all four registered templates now
@@ -315,14 +304,6 @@ that rejection; configure the real worker instead:
 
    Keep the control and gate workers running from their own env files. Submit
    only after the restarted agent worker is connected to Temporal.
-5. Submit the template and inspect the run as usual:
-
-   ```sh
-   .venv/bin/python -m ralph_control.proof submit --root "$RALPH_PROOF_ROOT" \
-     --category ml-experiment --objective "Local proof: evaluate the change"
-   .venv/bin/python -m ralph_control.proof submit --root "$RALPH_PROOF_ROOT" \
-     --category investigation-spike --objective "Local proof: investigate the job"
-   ```
 
 For the publishing templates, the review_cycle reviewers receive the implement
 commit extracted from its verified bundle at `/review/implement/` read-only.
@@ -336,6 +317,28 @@ researcher reads staged evidence at `/inputs` and writes only findings to
 tests for artifact mounts, read-only role mounts, evidence staging, fixture
 rejection, bounded review cycles, and template ordering; a separate paid live
 model run is still required before claiming live template execution.
+
+## Submit and approve a run
+
+After the gateway and restarted OpenCode agent worker are ready, submit a
+template plan and answer its question in Tuff:
+
+```sh
+.venv/bin/python -m ralph_control.proof submit --root "$RALPH_PROOF_ROOT" \
+  --category feature-delivery --objective "Local proof: change the proof artifact"
+# use the printed workflow_id
+.venv/bin/python -m ralph_control.proof questions --root "$RALPH_PROOF_ROOT" --workflow-id "$WORKFLOW"
+.venv/bin/python -m ralph_control.proof answer --root "$RALPH_PROOF_ROOT" \
+  --question-id "$QUESTION" --choice approve
+.venv/bin/python -m ralph_control.proof inspect --root "$RALPH_PROOF_ROOT" --workflow-id "$WORKFLOW"
+.venv/bin/python -m ralph_control.proof wait --root "$RALPH_PROOF_ROOT" --workflow-id "$WORKFLOW"
+```
+
+Other templates use the same command with `--category ml-experiment`,
+`--category incident-management`, or `--category investigation-spike`.
+Use `--category unknown` for a synthesized plan. It first asks an explicit
+plan-acceptance question; after approval it runs the worker and asks a separate
+exact action question. Deny either question to verify no side effect.
 
 ## Checks run locally
 
