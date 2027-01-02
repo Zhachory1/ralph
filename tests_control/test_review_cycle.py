@@ -123,6 +123,16 @@ class ReviewCycleTests(unittest.TestCase):
             validate_plan(bad)
 
         bad = cycle_plan()
+        bad["steps"] = [
+            {"id": "implement", "type": "agent_task", "role": "software_engineer",
+             "objective": "Implement without review"},
+            {"id": "publish", "type": "policy_action", "kind": "git.publish_branch",
+             "target": "proof-main", "branch": "ralph-proof", "needs": ["implement"]},
+        ]
+        with self.assertRaisesRegex(PlanValidationError, "one terminal review_cycle chain"):
+            validate_plan(bad)
+
+        bad = cycle_plan()
         bad["steps"][0]["role"] = {"unexpected": "object"}
         with self.assertRaisesRegex(PlanValidationError, "unregistered role"):
             validate_plan(bad)

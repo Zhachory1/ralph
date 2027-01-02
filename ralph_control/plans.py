@@ -93,12 +93,21 @@ TEMPLATES = {
                 "objective": "Implement the requested change in the isolated workspace and return a commit artifact.",
             },
             {
+                "id": "review",
+                "type": "review_cycle",
+                "review_roles": ["reviewer", "sre"],
+                "rework_role": "software_engineer",
+                "max_rounds": 2,
+                "objective": "Review the change and revise blocking findings.",
+                "needs": ["implement"],
+            },
+            {
                 "id": "publish",
                 "type": "policy_action",
                 "kind": "git.publish_branch",
                 "target": "proof-main",
                 "branch": "ralph-proof",
-                "needs": ["implement"],
+                "needs": ["review"],
             },
         ],
         "limits": {
@@ -118,10 +127,12 @@ TEMPLATES = {
         "steps": [
             {"id": "implement", "type": "agent_task", "role": "software_engineer",
              "objective": "Implement the requested ML experiment change in the isolated workspace."},
-            {"id": "review", "type": "council_review", "review_roles": ["reviewer", "sre"],
-             "objective": "Review experiment reproducibility, risk, and evaluation evidence.", "needs": ["implement"]},
+            {"id": "review", "type": "review_cycle", "review_roles": ["reviewer", "sre"],
+             "rework_role": "software_engineer", "max_rounds": 2,
+             "objective": "Review experiment reproducibility, risk, and evaluation evidence and revise blocking findings.",
+             "needs": ["implement"]},
             {"id": "publish", "type": "policy_action", "kind": "git.publish_branch",
-             "target": "proof-main", "branch": "ralph-proof", "needs": ["implement", "review"]},
+             "target": "proof-main", "branch": "ralph-proof", "needs": ["review"]},
         ],
         "limits": {"max_steps": 4, "max_attempts": 2, "max_workers": 2, "max_spend_cents": 150},
     },
@@ -135,8 +146,12 @@ TEMPLATES = {
         "steps": [
             {"id": "implement", "type": "agent_task", "role": "sre",
              "objective": "Mitigate the incident and document evidence in the isolated workspace."},
+            {"id": "review", "type": "review_cycle", "review_roles": ["reviewer", "sre"],
+             "rework_role": "software_engineer", "max_rounds": 2,
+             "objective": "Review incident mitigation evidence and revise blocking findings.",
+             "needs": ["implement"]},
             {"id": "publish", "type": "policy_action", "kind": "git.publish_branch",
-             "target": "proof-main", "branch": "ralph-proof", "needs": ["implement"]},
+             "target": "proof-main", "branch": "ralph-proof", "needs": ["review"]},
         ],
         "limits": {"max_steps": 4, "max_attempts": 2, "max_workers": 2, "max_spend_cents": 150},
     },
@@ -395,6 +410,10 @@ def _validate_steps(steps, limits, errors):
                             errors.append(
                                 f"{step_id} policy_action must consume the review_cycle result covering its artifact"
                             )
+                else:
+                    errors.append(
+                        f"{step_id} policy_action requires one terminal review_cycle chain for its artifact"
+                    )
     return order
 
 
@@ -517,12 +536,21 @@ def synthesize_plan(request):
                 "objective": objective,
             },
             {
+                "id": "review",
+                "type": "review_cycle",
+                "review_roles": ["reviewer", "sre"],
+                "rework_role": "software_engineer",
+                "max_rounds": 2,
+                "objective": "Review the proposed change and revise blocking findings.",
+                "needs": ["implement"],
+            },
+            {
                 "id": "publish",
                 "type": "policy_action",
                 "kind": "git.publish_branch",
                 "target": "proof-main",
                 "branch": "ralph-proof",
-                "needs": ["implement"],
+                "needs": ["review"],
             },
         ],
         "limits": {

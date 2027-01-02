@@ -83,7 +83,7 @@ class PlanContractTests(unittest.TestCase):
         self.assertEqual(plan["origin"], "template")
         self.assertFalse(plan["acceptance_required"])
         self.assertIn("Ship a small proof feature", plan["steps"][0]["objective"])
-        self.assertEqual(validate_plan(plan), ["implement", "publish"])
+        self.assertEqual(validate_plan(plan), ["implement", "review", "publish"])
         self.assertEqual(plan_digest(plan), plan_digest(copy.deepcopy(plan)))
         custom = copy.deepcopy(plan)
         custom["steps"][0]["role"] = "admin"
@@ -94,7 +94,7 @@ class PlanContractTests(unittest.TestCase):
         plan = choose_plan(self.request(category="unknown", objective="Investigate a flaky job"))
         self.assertEqual(plan["origin"], "synthesized")
         self.assertTrue(plan["acceptance_required"])
-        self.assertEqual(validate_plan(plan), ["implement", "publish"])
+        self.assertEqual(validate_plan(plan), ["implement", "review", "publish"])
         plan["acceptance_required"] = False
         with self.assertRaisesRegex(PlanValidationError, "requires owner acceptance"):
             validate_plan(plan)
@@ -169,7 +169,7 @@ class PlanContractTests(unittest.TestCase):
     def test_council_is_limited_to_read_only_roles(self):
         plan = synthesize_plan(self.request(objective="Do the thing"))
         plan["steps"].insert(0, {
-            "id": "review",
+            "id": "design_review",
             "type": "council_review",
             "review_roles": ["reviewer", "software_engineer"],
             "objective": "Review the proposed change",

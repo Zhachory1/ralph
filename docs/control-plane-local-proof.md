@@ -222,8 +222,9 @@ credential was not changed.
 ## OpenCode worker setup for council templates
 
 Fixture mode is deliberately rejected for artifact-backed council reviews and
-for any council in a publish-bound plan, so the ML Experiments and
-Investigation/Spike templates require the OpenCode worker path. Do not weaken
+for any review in a publish-bound plan, so all four registered templates now
+require the OpenCode worker path for their review or review_cycle steps. The
+fixture worker remains for deterministic runner and gate tests. Do not weaken
 that rejection; configure the real worker instead:
 
 1. Start the gateway container, its `$EGRESS` network, and the internal
@@ -323,15 +324,18 @@ that rejection; configure the real worker instead:
      --category investigation-spike --objective "Local proof: investigate the job"
    ```
 
-For ML Experiments, the council reviewers receive the implement commit extracted
-from its verified bundle at `/review/implement/` read-only; missing or tampered
-artifacts fail before publication, and any blocking finding halts the gate.
-For Investigation/Spike, the researcher reads staged evidence at `/inputs` and
-writes only findings to `RESULT.md`; its review council inspects that evidence
-artifact at `/review/implement/`. The OpenCode-backed template path is covered
-by control tests for artifact mounts, read-only role mounts, evidence staging,
-fixture rejection, and template ordering; a separate paid live model run is
-still required before claiming live template execution.
+For the publishing templates, the review_cycle reviewers receive the implement
+commit extracted from its verified bundle at `/review/implement/` read-only.
+Blocking findings trigger a bounded rework assignment with the prior revision
+mounted read-only at `/prior/implement/`; unresolved blocking findings halt the
+gate, and publication consumes only the terminal review_cycle result. Missing or
+tampered artifacts fail before publication. For Investigation/Spike, the
+researcher reads staged evidence at `/inputs` and writes only findings to
+`RESULT.md`; its review council inspects that evidence artifact at
+`/review/implement/`. The OpenCode-backed template path is covered by control
+tests for artifact mounts, read-only role mounts, evidence staging, fixture
+rejection, bounded review cycles, and template ordering; a separate paid live
+model run is still required before claiming live template execution.
 
 ## Checks run locally
 

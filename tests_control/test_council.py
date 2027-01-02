@@ -112,13 +112,13 @@ class CouncilTests(unittest.TestCase):
             "objective": "Design a small feature",
         })
         plan["steps"].insert(0, {
-            "id": "review",
+            "id": "design_review",
             "type": "council_review",
             "review_roles": ["reviewer", "sre"],
             "objective": "Review the design for risk and operability",
         })
         order = validate_plan(plan)
-        self.assertEqual(set(order), {"review", "implement", "publish"})
+        self.assertEqual(set(order), {"design_review", "implement", "review", "publish"})
         self.assertLess(order.index("implement"), order.index("publish"))
         from ralph_control.plans import ROLE_REGISTRY
         self.assertTrue(ROLE_REGISTRY["researcher"]["read_only"])
@@ -204,22 +204,23 @@ class CouncilTests(unittest.TestCase):
             "objective": "Review a small feature",
         })
         plan["steps"].insert(0, {
-            "id": "review", "type": "council_review", "review_roles": ["reviewer", "sre"],
+            "id": "design_review", "type": "council_review", "review_roles": ["reviewer", "sre"],
             "objective": "Review the design", "needs": ["implement"],
         })
         plan["steps"].insert(1, {
             "id": "audit", "type": "council_review", "review_roles": ["reviewer", "cfo"],
-            "objective": "Audit the prior review", "needs": ["review"],
+            "objective": "Audit the prior review", "needs": ["design_review"],
         })
+        plan["limits"]["max_steps"] = 5
         validate_plan(plan)
         steps = {step["id"]: step for step in plan["steps"]}
-        refs, missing = _council_artifact_refs(steps["audit"], steps, {"review": {"council": {}}})
+        refs, missing = _council_artifact_refs(steps["audit"], steps, {"design_review": {"council": {}}})
         self.assertEqual((refs, missing), ({}, []))
         artifact = {"commit": "a" * 40, "artifact_digest": "b" * 64, "artifact_file": "b" * 64 + ".bundle"}
-        refs, missing = _council_artifact_refs(steps["review"], steps, {"implement": artifact})
+        refs, missing = _council_artifact_refs(steps["design_review"], steps, {"implement": artifact})
         self.assertEqual(refs, {"implement": artifact})
         self.assertEqual(missing, [])
-        refs, missing = _council_artifact_refs(steps["review"], steps, {})
+        refs, missing = _council_artifact_refs(steps["design_review"], steps, {})
         self.assertEqual((refs, missing), ({}, ["implement"]))
 
     def test_council_cannot_depend_on_policy_action(self):
@@ -228,7 +229,7 @@ class CouncilTests(unittest.TestCase):
             "objective": "Review a small feature",
         })
         plan["steps"].insert(0, {
-            "id": "review", "type": "council_review", "review_roles": ["reviewer", "sre"],
+            "id": "publish_review", "type": "council_review", "review_roles": ["reviewer", "sre"],
             "objective": "Review the publish", "needs": ["publish"],
         })
         with self.assertRaisesRegex(PlanValidationError, "council dependency"):
