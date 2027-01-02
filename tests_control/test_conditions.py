@@ -1,10 +1,13 @@
 """Conditional plan edges and pure condition evaluation."""
 
+import asyncio
 import copy
 import unittest
+from unittest.mock import AsyncMock, patch
 
+from ralph_control import workflows
 from ralph_control.plans import PlanValidationError, synthesize_plan, validate_plan
-from ralph_control.workflows import _condition_matches
+from ralph_control.workflows import RalphRunWorkflow, _check_failure_route, _condition_matches
 
 
 def question_plan():
@@ -42,6 +45,36 @@ def check_plan():
          "when": {"step": "check", "equals": True}},
     ]
     return plan
+
+
+def empty_plan(steps):
+    plan = synthesize_plan({
+        "source": "tuff", "source_key": "cond-ordering", "objective": "Order dependencies",
+    })
+    plan["steps"] = steps
+    return plan
+
+
+def agent_step(step_id="implement", **extra):
+    return {"id": step_id, "type": "agent_task", "role": "software_engineer",
+            "objective": "Implement the change", **extra}
+
+
+def question_step(step_id="clarify", **extra):
+    return {"id": step_id, "type": "human_question",
+            "question": "Which direction should we take?",
+            "choices": ["Keep current design", "Switch approach"], **extra}
+
+
+def check_step(step_id="check", **extra):
+    return {"id": step_id, "type": "check", "kind": "artifact.file_nonempty",
+            "objective": "Confirm the artifact exists",
+            "parameters": {"path": "RESULT.md"}, **extra}
+
+
+def review_step(step_id="review", **extra):
+    return {"id": step_id, "type": "review", "review_roles": ["reviewer", "sre"],
+            "objective": "Review the upstream result", **extra}
 
 
 class ConditionValidationTests(unittest.TestCase):
@@ -96,6 +129,75 @@ class ConditionValidationTests(unittest.TestCase):
             bad["steps"][2]["when"] = {"step": "check", "equals": equals}
             with self.assertRaisesRegex(PlanValidationError, r"branch\.when\.equals must be a boolean"):
                 validate_plan(bad)
+
+    def test_review_accepts_question_and_check_ordering_dependencies(self):
+        plan = empty_plan([
+            agent_step(),
+            question_step(needs=["implement"]),
+            review_step(needs=["implement", "clarify"],
+                        when={"step": "clarify", "equals": "Keep current design"}),
+        ])
+        self.assertEqual(validate_plan(plan), ["implement", "clarify", "review"])
+
+        plan = empty_plan([
+            agent_step(),
+            check_step(needs=["implement"]),
+            review_step(needs=["implement", "check"],
+                        when={"step": "check", "equals": True}),
+        ])
+        self.assertEqual(validate_plan(plan), ["implement", "check", "review"])
+
+    def test_check_accepts_question_and_check_ordering_dependencies(self):
+        plan = empty_plan([
+            agent_step(),
+            question_step(needs=["implement"]),
+            check_step("verify", needs=["implement", "clarify"],
+                       when={"step": "clarify", "equals": "Switch approach"}),
+        ])
+        self.assertEqual(validate_plan(plan), ["implement", "clarify", "verify"])
+
+        plan = empty_plan([
+            agent_step(),
+            check_step(needs=["implement"]),
+            check_step("verify", needs=["implement", "check"],
+                       when={"step": "check", "equals": False}),
+        ])
+        self.assertEqual(validate_plan(plan), ["implement", "check", "verify"])
+
+    def test_ordering_dependencies_do_not_replace_artifact_producers(self):
+        bad = empty_plan([
+            question_step(),
+            review_step(needs=["clarify"],
+                        when={"step": "clarify", "equals": "Keep current design"}),
+        ])
+        with self.assertRaisesRegex(PlanValidationError, "review must depend on exactly one upstream artifact producer"):
+            validate_plan(bad)
+
+        bad = empty_plan([
+            question_step(),
+            check_step("verify", needs=["clarify"],
+                       when={"step": "clarify", "equals": "Keep current design"}),
+        ])
+        with self.assertRaisesRegex(PlanValidationError, "check must depend on exactly one upstream artifact producer"):
+            validate_plan(bad)
+
+        bad = empty_plan([
+            agent_step(),
+            check_step(needs=["implement"]),
+            review_step(needs=["check"],
+                        when={"step": "check", "equals": True}),
+        ])
+        with self.assertRaisesRegex(PlanValidationError, "review must depend on exactly one upstream artifact producer"):
+            validate_plan(bad)
+
+        bad = empty_plan([
+            agent_step(),
+            check_step(needs=["implement"]),
+            check_step("verify", needs=["check"],
+                       when={"step": "check", "equals": True}),
+        ])
+        with self.assertRaisesRegex(PlanValidationError, "check must depend on exactly one upstream artifact producer"):
+            validate_plan(bad)
 
     def test_when_does_not_weaken_per_kind_strict_fields(self):
         bad = question_plan()
@@ -165,6 +267,101 @@ class ConditionEvaluationTests(unittest.TestCase):
             matched, error = _condition_matches(when, self.STEPS, {"check": {"passed": passed}})
             self.assertIsNone(matched)
             self.assertIsNotNone(error)
+
+
+class CheckFailureRoutingTests(unittest.TestCase):
+    async def _run_failed_check(self, with_route):
+        steps = [
+            agent_step(),
+            check_step(needs=["implement"]),
+        ]
+        if with_route:
+            steps.append(agent_step("fallback", needs=["check"],
+                                    when={"step": "check", "equals": False}))
+        plan = empty_plan(steps)
+        order = validate_plan(plan)
+        calls = []
+
+        async def execute_activity(name, *positional, **kwargs):
+            calls.append(name)
+            if name == "plan_request_activity":
+                return {"ok": True, "plan": plan, "order": order, "acceptance_required": False}
+            if name == "run_agent_activity":
+                return {"commit": "a" * 40}
+            if name == "record_artifact_activity":
+                return {"commit": "b" * 40, "artifact_digest": "c" * 64,
+                        "artifact_file": "RESULT.md"}
+            if name == "run_check_activity":
+                return {"passed": False, "reason": "nope", "details": {}}
+            if name == "record_check_artifact_activity":
+                return {"passed": False, "artifact_digest": "d" * 64}
+            if name == "append_tuff_comment_activity":
+                calls.append(("comment", kwargs["args"][1]))
+                return None
+            if name == "finalize_activity":
+                args = kwargs["args"]
+                return {"status": args[1], "summary": args[2]}
+            raise AssertionError(name)
+
+        with patch.object(workflows.workflow, "execute_activity",
+                          new=AsyncMock(side_effect=execute_activity)):
+            result = await RalphRunWorkflow().run({"workflow_id": "wf-cond"})
+        return result, calls
+
+    def test_failed_check_with_route_continues_to_failure_branch(self):
+        result, calls = asyncio.run(self._run_failed_check(True))
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(calls.count("run_agent_activity"), 2)
+        self.assertIn(("comment", "step-check-check"), calls)
+        self.assertIn(("comment", "step-fallback-artifact"), calls)
+
+    def test_failed_check_without_route_still_blocks(self):
+        result, calls = asyncio.run(self._run_failed_check(False))
+        self.assertEqual(result["status"], "blocked")
+        self.assertIn("Check `check` failed", result["summary"])
+        self.assertEqual(calls.count("run_agent_activity"), 1)
+
+    def test_route_exists_continues_to_failure_branch(self):
+        steps = {
+            "check": check_step(),
+            "fallback": agent_step("fallback", needs=["check"],
+                                   when={"step": "check", "equals": False}),
+        }
+        order = ["check", "fallback"]
+        self.assertTrue(_check_failure_route("check", order, steps))
+        matched, error = _condition_matches(
+            steps["fallback"]["when"], steps, {"check": {"passed": False}},
+        )
+        self.assertEqual((matched, error), (True, None))
+
+    def test_no_failure_route_preserves_blocked_finalization(self):
+        cases = [
+            (["check", "pass_branch"],
+             {"check": check_step(),
+              "pass_branch": agent_step("pass_branch", needs=["check"],
+                                        when={"step": "check", "equals": True})}),
+            (["check", "unconditional"], {"check": check_step(),
+                                          "unconditional": agent_step("unconditional", needs=["check"])}),
+            (["check"], {"check": check_step()}),
+            (["early", "check"],
+             {"early": agent_step("early", when={"step": "check", "equals": False}),
+              "check": check_step()}),
+            (["check", "other_condition"],
+             {"check": check_step(),
+              "other_condition": agent_step("other_condition",
+                                            when={"step": "implement", "equals": False})}),
+            (["check", "loose_false"],
+             {"check": check_step(),
+              "loose_false": agent_step("loose_false", needs=["check"],
+                                        when={"step": "check", "equals": 0})}),
+        ]
+        for order, steps in cases:
+            self.assertFalse(_check_failure_route("check", order, steps), (order, steps))
+
+    def test_unknown_check_step_has_no_route(self):
+        self.assertFalse(_check_failure_route("missing", ["fallback"], {
+            "fallback": agent_step("fallback", when={"step": "missing", "equals": False}),
+        }))
 
 
 if __name__ == "__main__":

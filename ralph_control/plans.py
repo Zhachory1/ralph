@@ -530,11 +530,13 @@ def _validate_steps(steps, limits, errors, allow_legacy=False):
                 errors.append(f"{step_id} depends on itself")
 
     review_kinds = ("review", "review_cycle", "council_review")
-    allowed_review_deps = ("agent_task", "review", "wait")
-    allowed_check_deps = ("agent_task", "review", "wait")
+    allowed_review_deps = ("agent_task", "review", "wait", "human_question", "check")
+    allowed_check_deps = ("agent_task", "review", "wait", "human_question", "check")
     if allow_legacy:
-        allowed_review_deps = ("agent_task", "review", "council_review", "review_cycle", "wait")
-        allowed_check_deps = ("agent_task", "review", "council_review", "review_cycle", "wait")
+        allowed_review_deps = ("agent_task", "review", "council_review", "review_cycle",
+                               "wait", "human_question", "check")
+        allowed_check_deps = ("agent_task", "review", "council_review", "review_cycle",
+                              "wait", "human_question", "check")
     for step_id, step in by_id.items():
         if step.get("type") in review_kinds:
             for dependency in dependencies.get(step_id, []):

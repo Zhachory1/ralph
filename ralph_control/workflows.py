@@ -114,6 +114,18 @@ def _policy_artifact_producer(step, steps, results):
     return producer
 
 
+def _check_failure_route(step_id, order, steps):
+    """True when a later step in plan order selects this check's failure branch."""
+    if step_id not in order:
+        return False
+    for later_id in order[order.index(step_id) + 1:]:
+        when = steps.get(later_id, {}).get("when")
+        if (isinstance(when, dict) and when.get("step") == step_id
+                and when.get("equals") is False):
+            return True
+    return False
+
+
 def _condition_matches(when, steps, results):
     """Evaluate a conditional edge from recorded outcomes only."""
     if not isinstance(when, dict) or set(when) != {"step", "equals"}:
@@ -466,6 +478,8 @@ class RalphRunWorkflow:
                     + f"; artifact `{recorded['artifact_digest']}`.",
                 )
                 if not recorded["passed"]:
+                    if _check_failure_route(step_id, order, steps):
+                        continue
                     return await self._finalize(
                         run_id, "blocked",
                         f"Check `{step_id}` failed: {check_result.get('reason') or 'verification failed'}.",
