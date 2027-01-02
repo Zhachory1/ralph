@@ -314,7 +314,6 @@ async def run_council_activity(payload):
             _required_env("RALPH_OPENCODE_MODEL"),
             os.environ.get("RALPH_GATEWAY_URL", "http://ralph-gateway-proof:8788/api/v1"),
             _required_env("RALPH_GATEWAY_TOKEN"), cancel_event,
-            network=os.environ.get("RALPH_WORKER_NETWORK", "none"),
             gateway_container=os.environ.get("RALPH_GATEWAY_CONTAINER", ""),
         ))
     else:

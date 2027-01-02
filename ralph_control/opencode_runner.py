@@ -168,25 +168,53 @@ def _read_council_result(workspace, role):
     return {"role": role, "finding": value["finding"].strip(), "blocking": value["blocking"]}
 
 
+def _create_council_network(gateway_container):
+    if not isinstance(gateway_container, str) or not gateway_container:
+        raise WorkerError("an expected gateway container name is required")
+    name = "ralph-council-" + uuid.uuid4().hex[:12]
+    created = subprocess.run(
+        ["docker", "network", "create", "--internal", name], text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15, check=False,
+    )
+    if created.returncode != 0:
+        raise WorkerError("could not create isolated council network")
+    connected = subprocess.run(
+        ["docker", "network", "connect", name, gateway_container], text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15, check=False,
+    )
+    if connected.returncode != 0:
+        subprocess.run(["docker", "network", "rm", "-f", name], stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=15, check=False)
+        raise WorkerError("could not attach gateway to council network")
+    try:
+        _verify_worker_network(name, gateway_container)
+    except Exception:
+        subprocess.run(["docker", "network", "rm", "-f", name], stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=15, check=False)
+        raise
+    return name
+
+
 def run_opencode_council(role, objective, workspace_root, image, model_id, gateway_url,
-                         gateway_token, cancel_event=None, container_name=None, network="none",
+                         gateway_token, cancel_event=None, container_name=None,
                          gateway_container=None, deadline_seconds=150, script=COUNCIL_SCRIPT):
     if not isinstance(role, str) or not role or not isinstance(objective, str) or not objective.strip():
         raise WorkerError("council assignment is invalid")
     if not gateway_token or not gateway_url or not model_id:
         raise WorkerError("gateway URL, token, and model are required")
-    _verify_worker_network(network, gateway_container)
     _check_cancel(cancel_event)
     workspace_root = Path(workspace_root)
     workspace_root.mkdir(parents=True, exist_ok=True, mode=0o700)
     workspace = Path(tempfile.mkdtemp(prefix="ralph-opencode-council-", dir=workspace_root))
     config_dir = Path(tempfile.mkdtemp(prefix="ralph-council-config-", dir=workspace_root))
     name = container_name or ("ralph-worker-" + uuid.uuid4().hex[:16])
+    council_network = None
     process = None
     result = None
     result_error = None
     cleanup_error = None
     try:
+        council_network = _create_council_network(gateway_container)
         (config_dir / "opencode.jsonc").write_text(opencode_config(gateway_url, model_id), encoding="utf-8")
         os.chmod(config_dir / "opencode.jsonc", 0o600)
         (workspace / "COUNCIL.json").write_text(
@@ -199,16 +227,17 @@ def run_opencode_council(role, objective, workspace_root, image, model_id, gatew
                   "Do not modify any other file. Finish after editing COUNCIL.json.")
         env = {key: value for key, value in os.environ.items() if key in ("PATH", "DOCKER_HOST", "DOCKER_CONFIG")}
         env["RALPH_GATEWAY_TOKEN"] = gateway_token
-        command = _docker_command(workspace, config_dir, objective, image, name, network, script, prompt=prompt)
-        process = subprocess.Popen(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        command = _docker_command(workspace, config_dir, objective, image, name, council_network, script, prompt=prompt)
+        process = subprocess.Popen(command, text=True, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, env=env)
         deadline = time.monotonic() + deadline_seconds
         while True:
             if cancel_event is not None and cancel_event.is_set():
-                process.kill(); process.communicate(); raise WorkerError("worker cancelled")
+                process.kill(); process.wait(); raise WorkerError("worker cancelled")
             if time.monotonic() > deadline:
-                process.kill(); process.communicate(); raise WorkerError("worker timed out")
+                process.kill(); process.wait(); raise WorkerError("worker timed out")
             try:
-                stdout, _ = process.communicate(timeout=0.25)
+                process.wait(timeout=0.25)
                 break
             except subprocess.TimeoutExpired:
                 continue
@@ -221,11 +250,18 @@ def run_opencode_council(role, objective, workspace_root, image, model_id, gatew
         result_error = error
     finally:
         if process is not None and process.poll() is None:
-            process.kill(); process.communicate()
+            process.kill(); process.wait()
         try:
             _stop_container(name)
         except (WorkerError, subprocess.SubprocessError) as error:
             cleanup_error = error
+        if council_network is not None:
+            removed = subprocess.run(
+                ["docker", "network", "rm", "-f", council_network], text=True,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15, check=False,
+            )
+            if removed.returncode != 0 and cleanup_error is None:
+                cleanup_error = WorkerError("council network cleanup unverified")
         if cleanup_error is None:
             for directory in (workspace, config_dir):
                 shutil.rmtree(directory, ignore_errors=True)
@@ -272,15 +308,16 @@ def run_opencode_assignment(objective, workspace_root, artifact_root, image, mod
         env = {key: value for key, value in os.environ.items() if key in ("PATH", "DOCKER_HOST", "DOCKER_CONFIG")}
         env["RALPH_GATEWAY_TOKEN"] = gateway_token
         command = _docker_command(workspace, config_dir, objective, image, name, network, script)
-        process = subprocess.Popen(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        process = subprocess.Popen(command, text=True, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, env=env)
         deadline = time.monotonic() + deadline_seconds
         while True:
             if cancel_event is not None and cancel_event.is_set():
-                process.kill(); process.communicate(); raise WorkerError("worker cancelled")
+                process.kill(); process.wait(); raise WorkerError("worker cancelled")
             if time.monotonic() > deadline:
-                process.kill(); process.communicate(); raise WorkerError("worker timed out")
+                process.kill(); process.wait(); raise WorkerError("worker timed out")
             try:
-                stdout, _ = process.communicate(timeout=0.25)
+                process.wait(timeout=0.25)
                 break
             except subprocess.TimeoutExpired:
                 continue
@@ -296,12 +333,12 @@ def run_opencode_assignment(objective, workspace_root, artifact_root, image, mod
         if not bundle_path.exists():
             bundle_path.write_bytes(bundle); os.chmod(bundle_path, 0o600)
         result = {"commit": revision, "artifact_digest": digest, "artifact_file": digest + ".bundle",
-                  "worker": "opencode", "output_bytes": len(stdout)}
+                  "worker": "opencode", "output_bytes": 0}
     except BaseException as error:
         result_error = error
     finally:
         if process is not None and process.poll() is None:
-            process.kill(); process.communicate()
+            process.kill(); process.wait()
         try:
             _stop_container(name)
         except (WorkerError, subprocess.SubprocessError) as error:
