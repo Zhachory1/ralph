@@ -250,13 +250,30 @@ that rejection; configure the real worker instead:
 
    The appended entries override the bootstrap defaults when the file is
    sourced; append them only once to avoid duplicates. To rotate the worker
-   token later, remove `$RALPH_PROOF_ROOT/gateway-state/worker-token`, rerun
-   the gateway container setup, and wait for the probe to print
-   `gateway token accepted` before continuing. Then update the
-   `RALPH_GATEWAY_TOKEN` line in `agent.env` to the new token file value and
-   restart the agent worker. If replacement, network attach, or the probe
-   fails, leave the worker on its current token; never switch `agent.env`
-   while an old gateway container may still be serving the previous token.
+   token later, pause new worker jobs and preserve the previous gateway
+   configuration and token privately before removing anything:
+
+   ```sh
+   umask 077
+   cp -p "$RALPH_PROOF_ROOT/env/agent.env" "$RALPH_PROOF_ROOT/env/agent.env.previous"
+   cp -p "$RALPH_PROOF_ROOT/gateway-state/worker-token" \
+     "$RALPH_PROOF_ROOT/gateway-state/worker-token.previous"
+   chmod 600 "$RALPH_PROOF_ROOT/env/agent.env.previous" \
+     "$RALPH_PROOF_ROOT/gateway-state/worker-token.previous"
+   ```
+
+   Record the previous `MODEL`/allowlist values from the saved env file. Remove
+   `$RALPH_PROOF_ROOT/gateway-state/worker-token`, rerun the gateway container
+   setup, and wait for the probe to print `gateway token accepted`. If
+   replacement, network attach, or the probe fails, restore the old token and
+   rerun the gateway setup with the previous gateway parameters, then wait for
+   the probe to accept the old token again before resuming worker jobs; leave
+   `agent.env` on the previous values. Only after the new token probe succeeds,
+   update the `RALPH_GATEWAY_TOKEN` and `RALPH_OPENCODE_MODEL` lines in
+   `agent.env`, restart the agent worker, and verify work resumes. Never switch
+   `agent.env` while an old gateway container may still be serving the previous
+   token, and remove the `.previous` copies only after the rotation and worker
+   verification succeed.
 
 3. For Investigation/Spike, stage only approved, non-secret project or
    evidence files in `$RALPH_PROOF_ROOT/evidence/` before submitting. The
