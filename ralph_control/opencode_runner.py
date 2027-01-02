@@ -50,7 +50,7 @@ def _docker_command(workspace, config_dir, objective, image, name, network, scri
         prompt = ("Edit RESULT.md in the current workspace so it clearly states this assignment objective: "
                   + objective + "\nKeep the file short and finish.")
     return [
-        "docker", "run", "--rm", "--read-only", "--network", network,
+        "docker", "run", "--rm", "--read-only", "--log-driver", "none", "--network", network,
         "--name", name, "--tmpfs", "/tmp", "--user", f"{os.getuid()}:{os.getgid()}",
         "--volume", f"{workspace}:/workspace:rw", "--volume", f"{config_dir}:/ralph-config:ro",
         "--workdir", "/workspace", "--env", "HOME=/tmp/home", "--env", "RALPH_GATEWAY_TOKEN",
@@ -256,6 +256,10 @@ def run_opencode_council(role, objective, workspace_root, image, model_id, gatew
         except (WorkerError, subprocess.SubprocessError) as error:
             cleanup_error = error
         if council_network is not None:
+            subprocess.run(
+                ["docker", "network", "disconnect", "-f", council_network, gateway_container],
+                text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15, check=False,
+            )
             removed = subprocess.run(
                 ["docker", "network", "rm", "-f", council_network], text=True,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15, check=False,
