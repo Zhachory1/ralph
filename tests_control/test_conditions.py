@@ -3,7 +3,7 @@
 import asyncio
 import copy
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from ralph_control import workflows
 from ralph_control.plans import PlanValidationError, synthesize_plan, validate_plan
@@ -412,10 +412,51 @@ class PolicyFailureGuardTests(unittest.TestCase):
         results = {
             "implement": {"commit": "a" * 40},
             "check": {"passed": False},
-            "remediation": {"commit": "b" * 40},
+            "remediation": {"commit": "b" * 40, "artifact_digest": "c" * 64,
+                            "artifact_file": "RESULT.md"},
             "review": {"commit": "b" * 40, "artifact_digest": "c" * 64,
                        "artifact_file": "RESULT.md"},
         }
+        self.assertIsNone(
+            _failed_check_policy_block(steps["publish"], "publish", steps, results),
+        )
+
+    def test_pure_helper_rejects_wait_timer_and_mismatched_artifact_remediation(self):
+        steps = {
+            "implement": agent_step(),
+            "check": check_step(needs=["implement"]),
+            "remediation": {
+                "id": "remediation", "type": "wait", "kind": "timer", "seconds": 1,
+                "objective": "Wait briefly", "needs": ["check"],
+                "when": {"step": "check", "equals": False},
+            },
+            "review": review_step(needs=["implement", "check"]),
+            "publish": publish_step(needs=["review", "remediation"]),
+        }
+        results = {
+            "implement": {"commit": "a" * 40},
+            "check": {"passed": False},
+            "remediation": {"waited_seconds": 1},
+            "review": {"commit": "a" * 40, "artifact_digest": "c" * 64,
+                       "artifact_file": "RESULT.md"},
+        }
+        reason = _failed_check_policy_block(steps["publish"], "publish", steps, results)
+        self.assertIn("failed check `check`", reason)
+
+        steps["remediation"] = agent_step("remediation", needs=["check"],
+                                         when={"step": "check", "equals": False})
+        steps["ack"] = {
+            "id": "ack", "type": "wait", "kind": "timer", "seconds": 1,
+            "objective": "Acknowledge remediation", "needs": ["remediation", "check"],
+        }
+        steps["publish"] = publish_step(needs=["review", "ack"])
+        results["remediation"] = {"commit": "d" * 40, "artifact_digest": "e" * 64,
+                                  "artifact_file": "OTHER.md"}
+        reason = _failed_check_policy_block(steps["publish"], "publish", steps, results)
+        self.assertIn("failed check `check`", reason)
+
+        results["remediation"] = {"commit": "a" * 40, "artifact_digest": "c" * 64,
+                                  "artifact_file": "RESULT.md"}
         self.assertIsNone(
             _failed_check_policy_block(steps["publish"], "publish", steps, results),
         )
@@ -467,12 +508,13 @@ class PolicyFailureGuardTests(unittest.TestCase):
             _failed_check_policy_block(failing_steps["publish"], "publish", failing_steps, results),
         )
 
-    async def _run_policy_plan(self, steps):
+    async def _run_policy_plan(self, steps, patched=True):
         plan = empty_plan(steps)
         plan["limits"]["max_steps"] = 8
         order = validate_plan(plan)
         calls = []
         gate_calls = []
+        patch_ids = []
 
         async def execute_activity(name, *positional, **kwargs):
             calls.append(name)
@@ -501,11 +543,17 @@ class PolicyFailureGuardTests(unittest.TestCase):
             gate_calls.append(descriptor)
             return {"action_id": descriptor["action_id"], "state": "succeeded"}
 
+        def workflow_patched(patch_id):
+            patch_ids.append(patch_id)
+            return patched
+
         contexts = [
             patch.object(workflows.workflow, "execute_activity",
                          new=AsyncMock(side_effect=execute_activity)),
             patch.object(workflows.workflow, "execute_child_workflow",
                          new=AsyncMock(side_effect=execute_child_workflow)),
+            patch.object(workflows.workflow, "patched",
+                         new=Mock(side_effect=workflow_patched)),
             patch.object(RalphRunWorkflow, "_council_findings",
                          new=AsyncMock(return_value=[])),
         ]
@@ -516,22 +564,37 @@ class PolicyFailureGuardTests(unittest.TestCase):
         finally:
             for context in reversed(contexts):
                 context.stop()
-        return result, calls, gate_calls
+        return result, calls, gate_calls, patch_ids
 
     def test_unguarded_policy_action_blocked_before_gate(self):
         steps = [
             agent_step(),
             check_step(needs=["implement"]),
             agent_step("fallback", needs=["check"], when={"step": "check", "equals": False}),
-            review_step(needs=["implement", "check"], when={"step": "check", "equals": True}),
+            review_step(needs=["implement", "check"]),
             publish_step(needs=["review"]),
         ]
-        result, calls, gate_calls = asyncio.run(self._run_policy_plan(steps))
+        result, calls, gate_calls, patch_ids = asyncio.run(self._run_policy_plan(steps))
         self.assertEqual(result["status"], "blocked")
         self.assertIn("failed check `check`", result["summary"])
         self.assertIn("explicit success guard or completed remediation", result["summary"])
         self.assertEqual(gate_calls, [])
+        self.assertEqual(patch_ids, ["failed-check-policy-guard-v1"])
         self.assertNotIn("prepare_action_activity", calls)
+
+    def test_old_history_without_patch_marker_keeps_gate_path(self):
+        steps = [
+            agent_step(),
+            check_step(needs=["implement"]),
+            agent_step("fallback", needs=["check"], when={"step": "check", "equals": False}),
+            review_step(needs=["implement", "check"]),
+            publish_step(needs=["review"]),
+        ]
+        result, calls, gate_calls, patch_ids = asyncio.run(
+            self._run_policy_plan(steps, patched=False))
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(len(gate_calls), 1)
+        self.assertEqual(patch_ids, ["failed-check-policy-guard-v1"])
 
     def test_policy_action_with_success_guard_is_skipped_without_gate(self):
         steps = [
@@ -541,10 +604,11 @@ class PolicyFailureGuardTests(unittest.TestCase):
             review_step(needs=["implement", "check"], when={"step": "check", "equals": True}),
             publish_step(needs=["review", "check"], when={"step": "check", "equals": True}),
         ]
-        result, calls, gate_calls = asyncio.run(self._run_policy_plan(steps))
+        result, calls, gate_calls, patch_ids = asyncio.run(self._run_policy_plan(steps))
         self.assertEqual(result["status"], "completed")
         self.assertEqual(result["summary"], "Completed without a privileged action.")
         self.assertEqual(gate_calls, [])
+        self.assertEqual(patch_ids, [])
         self.assertIn(("comment", "step-publish-skipped"), calls)
 
     def test_completed_remediation_allows_policy_action_to_proceed(self):
@@ -555,10 +619,11 @@ class PolicyFailureGuardTests(unittest.TestCase):
             review_step(needs=["remediation"]),
             publish_step(needs=["review"]),
         ]
-        result, calls, gate_calls = asyncio.run(self._run_policy_plan(steps))
+        result, calls, gate_calls, patch_ids = asyncio.run(self._run_policy_plan(steps))
         self.assertEqual(result["status"], "completed")
         self.assertEqual(calls.count("run_agent_activity"), 2)
         self.assertEqual(len(gate_calls), 1)
+        self.assertEqual(patch_ids, ["failed-check-policy-guard-v1"])
         self.assertIn(("comment", "step-remediation-artifact"), calls)
 
     def test_unrelated_check_failure_does_not_block_policy_action(self):
@@ -570,9 +635,10 @@ class PolicyFailureGuardTests(unittest.TestCase):
             review_step(needs=["implement"]),
             publish_step(needs=["review"]),
         ]
-        result, calls, gate_calls = asyncio.run(self._run_policy_plan(steps))
+        result, calls, gate_calls, patch_ids = asyncio.run(self._run_policy_plan(steps))
         self.assertEqual(result["status"], "completed")
         self.assertEqual(len(gate_calls), 1)
+        self.assertEqual(patch_ids, ["failed-check-policy-guard-v1"])
         self.assertNotIn("blocked", result["summary"].lower())
 
 
