@@ -17,6 +17,20 @@ from .runtime import (
 )
 
 
+def _is_cleanup_unverified(error):
+    seen = set()
+    current = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        text = (str(current) + " " + type(current).__name__).lower()
+        if ("cleanupunverified" in text or "cleanup unverified" in text
+                or "container cleanup could not be verified" in text
+                or "could not be stopped" in text):
+            return True
+        current = getattr(current, "cause", None) or getattr(current, "__cause__", None)
+    return False
+
+
 class CouncilFailure(Exception):
     def __init__(self, message, cleanup_unverified=False):
         super().__init__(message)
@@ -41,8 +55,7 @@ async def _drain_council_handles(handles):
             handle.cancel()
     joined = await asyncio.gather(*handles, return_exceptions=True)
     cleanup_unverified = any(
-        isinstance(result, BaseException)
-        and ("cleanup unverified" in str(result).lower() or "could not be stopped" in str(result).lower())
+        isinstance(result, BaseException) and _is_cleanup_unverified(result)
         for result in joined
     )
     raise CouncilFailure(
@@ -223,6 +236,7 @@ class RalphRunWorkflow:
                         start_to_close_timeout=timedelta(minutes=3),
                         heartbeat_timeout=timedelta(seconds=30),
                         retry_policy=RetryPolicy(maximum_attempts=attempts),
+                        cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
                     )
                     for role in step["review_roles"]
                 ]

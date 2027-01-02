@@ -19,6 +19,10 @@ class ContractError(ValueError):
     """A caller supplied a malformed workflow, action, or decision contract."""
 
 
+class CleanupUnverified(RuntimeError):
+    """Container cleanup could not be confirmed; retrying would be unsafe."""
+
+
 def canonical_json(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 

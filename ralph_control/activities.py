@@ -7,7 +7,7 @@ import os
 from temporalio import activity
 
 from .agent_runner import WorkerError, run_fixture_assignment, run_fixture_council
-from .contracts import ContractError, canonical_json, sha256_text
+from .contracts import CleanupUnverified, ContractError, canonical_json, sha256_text
 from .plans import PlanValidationError, choose_plan, plan_digest, validate_plan
 from .store import Conflict, Store
 from .tuff import TuffAdapter, TuffClient
@@ -295,9 +295,11 @@ async def run_council_activity(payload):
         except WorkerError as cleanup_error:
             message = str(cleanup_error)
             if "cleanup" in message or "could not be stopped" in message:
-                raise RuntimeError("council cancellation cleanup unverified: " + message) from cleanup_error
+                raise CleanupUnverified("council cancellation cleanup unverified: " + message) from cleanup_error
         except Exception:
             pass
+        raise
+    except CleanupUnverified:
         raise
     except WorkerError as error:
         raise RuntimeError(str(error)) from error
