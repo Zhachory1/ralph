@@ -7,7 +7,12 @@ from unittest.mock import AsyncMock, patch
 
 from ralph_control import workflows
 from ralph_control.plans import PlanValidationError, synthesize_plan, validate_plan
-from ralph_control.workflows import RalphRunWorkflow, _check_failure_route, _condition_matches
+from ralph_control.workflows import (
+    RalphRunWorkflow,
+    _check_failure_route,
+    _condition_matches,
+    _failed_check_policy_block,
+)
 
 
 def question_plan():
@@ -75,6 +80,11 @@ def check_step(step_id="check", **extra):
 def review_step(step_id="review", **extra):
     return {"id": step_id, "type": "review", "review_roles": ["reviewer", "sre"],
             "objective": "Review the upstream result", **extra}
+
+
+def publish_step(**extra):
+    return {"id": "publish", "type": "policy_action", "kind": "git.publish_branch",
+            "target": "proof-main", "branch": "ralph-proof", **extra}
 
 
 class ConditionValidationTests(unittest.TestCase):
@@ -362,6 +372,208 @@ class CheckFailureRoutingTests(unittest.TestCase):
         self.assertFalse(_check_failure_route("missing", ["fallback"], {
             "fallback": agent_step("fallback", when={"step": "missing", "equals": False}),
         }))
+
+
+class PolicyFailureGuardTests(unittest.TestCase):
+    STEPS = {
+        "implement": agent_step(),
+        "check": check_step(needs=["implement"]),
+        "remediation": agent_step("remediation", needs=["check"],
+                                  when={"step": "check", "equals": False}),
+        "review": review_step(needs=["implement", "check"]),
+        "publish": publish_step(needs=["review"]),
+        "unguarded": publish_step(needs=["review"]),
+    }
+
+    def test_pure_helper_blocks_unguarded_failed_check_ancestor(self):
+        step = self.STEPS["publish"]
+        steps = dict(self.STEPS)
+        steps["publish"] = publish_step(needs=["review"])
+        results = {
+            "implement": {"commit": "a" * 40},
+            "check": {"passed": False},
+            "review": {"commit": "b" * 40, "artifact_digest": "c" * 64,
+                       "artifact_file": "RESULT.md"},
+        }
+        reason = _failed_check_policy_block(step, "publish", steps, results)
+        self.assertIsNotNone(reason)
+        self.assertIn("failed check `check`", reason)
+        self.assertIn("explicit success guard or completed remediation", reason)
+        self.assertEqual(reason, _failed_check_policy_block(step, "publish", steps, results))
+
+    def test_pure_helper_allows_completed_remediation_path(self):
+        steps = {
+            "implement": agent_step(),
+            "check": check_step(needs=["implement"]),
+            "remediation": self.STEPS["remediation"],
+            "review": review_step(needs=["remediation"]),
+            "publish": publish_step(needs=["review"]),
+        }
+        results = {
+            "implement": {"commit": "a" * 40},
+            "check": {"passed": False},
+            "remediation": {"commit": "b" * 40},
+            "review": {"commit": "b" * 40, "artifact_digest": "c" * 64,
+                       "artifact_file": "RESULT.md"},
+        }
+        self.assertIsNone(
+            _failed_check_policy_block(steps["publish"], "publish", steps, results),
+        )
+
+    def test_pure_helper_requires_completed_remediation_not_skipped(self):
+        steps = {
+            "implement": agent_step(),
+            "check": check_step(needs=["implement"]),
+            "remediation": self.STEPS["remediation"],
+            "review": review_step(needs=["remediation"]),
+            "publish": publish_step(needs=["review"]),
+        }
+        results = {
+            "implement": {"commit": "a" * 40},
+            "check": {"passed": False},
+            "remediation": {"skipped": True, "when": {"step": "check", "equals": False}},
+            "review": {"commit": "b" * 40, "artifact_digest": "c" * 64,
+                       "artifact_file": "RESULT.md"},
+        }
+        reason = _failed_check_policy_block(steps["publish"], "publish", steps, results)
+        self.assertIn("failed check `check`", reason)
+
+        results["remediation"] = {"commit": "b" * 40}
+        steps["remediation"] = agent_step("remediation", needs=["check"],
+                                         when={"step": "check", "equals": True})
+        reason = _failed_check_policy_block(steps["publish"], "publish", steps, results)
+        self.assertIn("failed check `check`", reason)
+
+    def test_pure_helper_ignores_passed_or_unrelated_checks(self):
+        steps = {
+            "implement": agent_step(),
+            "check": check_step(needs=["implement"]),
+            "review": review_step(needs=["implement"]),
+            "publish": publish_step(needs=["review"]),
+        }
+        results = {
+            "implement": {"commit": "a" * 40},
+            "check": {"passed": False},
+            "review": {"commit": "b" * 40, "artifact_digest": "c" * 64,
+                       "artifact_file": "RESULT.md"},
+        }
+        self.assertIsNone(
+            _failed_check_policy_block(steps["publish"], "publish", steps, results),
+        )
+        failing_steps = dict(steps)
+        failing_steps["review"] = review_step(needs=["implement", "check"])
+        results["check"] = {"passed": True}
+        self.assertIsNone(
+            _failed_check_policy_block(failing_steps["publish"], "publish", failing_steps, results),
+        )
+
+    async def _run_policy_plan(self, steps):
+        plan = empty_plan(steps)
+        plan["limits"]["max_steps"] = 8
+        order = validate_plan(plan)
+        calls = []
+        gate_calls = []
+
+        async def execute_activity(name, *positional, **kwargs):
+            calls.append(name)
+            if name == "plan_request_activity":
+                return {"ok": True, "plan": plan, "order": order, "acceptance_required": False}
+            if name == "run_agent_activity":
+                return {"commit": "a" * 40}
+            if name == "record_artifact_activity":
+                return {"commit": "b" * 40, "artifact_digest": "c" * 64,
+                        "artifact_file": "RESULT.md"}
+            if name == "run_check_activity":
+                return {"passed": False, "reason": "nope", "details": {}}
+            if name == "record_check_artifact_activity":
+                return {"passed": False, "artifact_digest": "d" * 64}
+            if name == "record_council_artifact_activity":
+                return {"artifact_digest": "e" * 64}
+            if name == "append_tuff_comment_activity":
+                calls.append(("comment", kwargs["args"][1]))
+                return None
+            if name == "finalize_activity":
+                args = kwargs["args"]
+                return {"status": args[1], "summary": args[2]}
+            raise AssertionError(name)
+
+        async def execute_child_workflow(child, descriptor, **kwargs):
+            gate_calls.append(descriptor)
+            return {"action_id": descriptor["action_id"], "state": "succeeded"}
+
+        contexts = [
+            patch.object(workflows.workflow, "execute_activity",
+                         new=AsyncMock(side_effect=execute_activity)),
+            patch.object(workflows.workflow, "execute_child_workflow",
+                         new=AsyncMock(side_effect=execute_child_workflow)),
+            patch.object(RalphRunWorkflow, "_council_findings",
+                         new=AsyncMock(return_value=[])),
+        ]
+        for context in contexts:
+            context.start()
+        try:
+            result = await RalphRunWorkflow().run({"workflow_id": "wf-policy"})
+        finally:
+            for context in reversed(contexts):
+                context.stop()
+        return result, calls, gate_calls
+
+    def test_unguarded_policy_action_blocked_before_gate(self):
+        steps = [
+            agent_step(),
+            check_step(needs=["implement"]),
+            agent_step("fallback", needs=["check"], when={"step": "check", "equals": False}),
+            review_step(needs=["implement", "check"], when={"step": "check", "equals": True}),
+            publish_step(needs=["review"]),
+        ]
+        result, calls, gate_calls = asyncio.run(self._run_policy_plan(steps))
+        self.assertEqual(result["status"], "blocked")
+        self.assertIn("failed check `check`", result["summary"])
+        self.assertIn("explicit success guard or completed remediation", result["summary"])
+        self.assertEqual(gate_calls, [])
+        self.assertNotIn("prepare_action_activity", calls)
+
+    def test_policy_action_with_success_guard_is_skipped_without_gate(self):
+        steps = [
+            agent_step(),
+            check_step(needs=["implement"]),
+            agent_step("fallback", needs=["check"], when={"step": "check", "equals": False}),
+            review_step(needs=["implement", "check"], when={"step": "check", "equals": True}),
+            publish_step(needs=["review", "check"], when={"step": "check", "equals": True}),
+        ]
+        result, calls, gate_calls = asyncio.run(self._run_policy_plan(steps))
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["summary"], "Completed without a privileged action.")
+        self.assertEqual(gate_calls, [])
+        self.assertIn(("comment", "step-publish-skipped"), calls)
+
+    def test_completed_remediation_allows_policy_action_to_proceed(self):
+        steps = [
+            agent_step(),
+            check_step(needs=["implement"]),
+            agent_step("remediation", needs=["check"], when={"step": "check", "equals": False}),
+            review_step(needs=["remediation"]),
+            publish_step(needs=["review"]),
+        ]
+        result, calls, gate_calls = asyncio.run(self._run_policy_plan(steps))
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(calls.count("run_agent_activity"), 2)
+        self.assertEqual(len(gate_calls), 1)
+        self.assertIn(("comment", "step-remediation-artifact"), calls)
+
+    def test_unrelated_check_failure_does_not_block_policy_action(self):
+        steps = [
+            agent_step(),
+            check_step("side_check", needs=["implement"]),
+            agent_step("fallback", needs=["side_check"],
+                       when={"step": "side_check", "equals": False}),
+            review_step(needs=["implement"]),
+            publish_step(needs=["review"]),
+        ]
+        result, calls, gate_calls = asyncio.run(self._run_policy_plan(steps))
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(len(gate_calls), 1)
+        self.assertNotIn("blocked", result["summary"].lower())
 
 
 if __name__ == "__main__":

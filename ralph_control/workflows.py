@@ -151,6 +151,43 @@ def _condition_matches(when, steps, results):
     return observed == expected, None
 
 
+def _failed_check_policy_block(step, step_id, steps, results):
+    """Block a policy action when a failed check ancestor lacks a guard or remediation."""
+    ancestors = []
+    seen = set()
+    frontier = list(step.get("needs", []))
+    while frontier:
+        node = frontier.pop()
+        if node in seen:
+            continue
+        seen.add(node)
+        ancestors.append(node)
+        parent = steps.get(node)
+        if isinstance(parent, dict):
+            frontier.extend(parent.get("needs", []))
+    failed_checks = sorted(
+        node for node in ancestors
+        if isinstance(results.get(node), dict)
+        and results[node].get("passed") is False
+    )
+    for check_id in failed_checks:
+        remediated = False
+        for node in ancestors:
+            when = steps.get(node, {}).get("when")
+            result = results.get(node)
+            if (isinstance(when, dict) and set(when) == {"step", "equals"}
+                    and when.get("step") == check_id and when.get("equals") is False
+                    and isinstance(result, dict) and result.get("skipped") is not True):
+                remediated = True
+                break
+        if not remediated:
+            return (
+                f"Policy step `{step_id}` blocked: failed check `{check_id}` requires "
+                "an explicit success guard or completed remediation before approval."
+            )
+    return None
+
+
 def _blocking_findings(findings):
     return [finding for finding in findings
             if isinstance(finding, dict) and finding.get("blocking") is True]
@@ -492,6 +529,9 @@ class RalphRunWorkflow:
                     f"Waited {step['seconds']}s in step `{step_id}`.",
                 )
             elif step["type"] == "policy_action":
+                policy_block = _failed_check_policy_block(step, step_id, steps, results)
+                if policy_block is not None:
+                    return await self._finalize(run_id, "blocked", policy_block)
                 producer = _policy_artifact_producer(step, steps, results)
                 if producer is None:
                     return await self._finalize(
