@@ -124,10 +124,20 @@ OpenRouter credential.
 .venv/bin/python -m ralph_control.model_gateway
 ```
 
-The OpenRouter credential currently stored by OpenCode can be exported to the
-private key file without placing it in a repository or process output. The
-gateway is unit-tested with a fake upstream; wiring a pinned OpenCode container
-to its loopback/bridge endpoint is the next worker slice.
+`ralph_control/opencode_runner.py` adds the real worker path. With
+`RALPH_WORKER_MODE=opencode`, an agent activity runs pinned
+`ghcr.io/anomalyco/opencode:2.4.5` in a temporary container with a generated
+OpenCode config pointing only at the gateway, edits `RESULT.md`, creates a Git
+commit/bundle, and returns the normal artifact contract. Set
+`RALPH_OPENCODE_MODEL` and the gateway token/URL in the agent environment; the
+provider key stays only in the host gateway.
+
+Locally verified with a real OpenRouter-backed `openai/gpt-5.4-mini` completion:
+the worker edited `RESULT.md` to `# Local Temporal OpenCode proof.`, returned
+commit `c8eba0665580d44fbf41a49525c8e23356f908aa`, and the generated artifact
+bundle was fetched and inspected. The temporary exported key, gateway token,
+process, and test artifacts were deleted after the test; the stored OpenCode
+credential was not changed.
 
 ## Checks run locally
 

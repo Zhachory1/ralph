@@ -61,7 +61,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         self._reply(status, json.dumps({"error": {"code": code}}))
 
     def do_POST(self):
-        if self.path not in ("/api/v1/chat/completions", "/chat/completions"):
+        if self.path not in ("/api/v1/chat/completions", "/v1/chat/completions", "/chat/completions"):
             self._error(404, "not_found")
             return
         given = self.headers.get("Authorization", "")
