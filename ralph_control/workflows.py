@@ -1,5 +1,6 @@
 """Temporal workflows: generic plan interpreter, approval wait, and gate."""
 
+import asyncio
 from datetime import timedelta
 
 from temporalio import workflow
@@ -179,8 +180,35 @@ class RalphRunWorkflow:
                     )
                     return await self._finalize(run_id, status, summary)
             elif step["type"] == "council_review":
-                return await self._finalize(
-                    run_id, "blocked", f"Council step `{step_id}` is not part of this local proof."
+                attempts = effective_step_limits(plan, step)["max_attempts"]
+                try:
+                    findings = await asyncio.gather(*[
+                        workflow.execute_activity(
+                            "run_council_activity",
+                            {"run_id": run_id, "step_id": step_id, "role": role,
+                             "objective": step["objective"]},
+                            task_queue=TASK_QUEUE_AGENT,
+                            start_to_close_timeout=timedelta(minutes=3),
+                            heartbeat_timeout=timedelta(seconds=30),
+                            retry_policy=RetryPolicy(maximum_attempts=attempts),
+                        )
+                        for role in step["review_roles"]
+                    ])
+                except ActivityError as error:
+                    return await self._finalize(
+                        run_id, "failed_worker",
+                        f"Council step `{step_id}` failed: {type(error.__cause__).__name__}.",
+                    )
+                council = await workflow.execute_activity(
+                    "record_council_artifact_activity",
+                    args=[run_id, step_id, step["objective"], list(findings)],
+                    task_queue=TASK_QUEUE_CONTROL, start_to_close_timeout=timedelta(seconds=30),
+                )
+                results[step_id] = {"council": council}
+                await self._comment(
+                    run_id, f"step-{step_id}-council",
+                    f"Council `{step_id}` returned {len(findings)} findings; "
+                    f"artifact `{council['artifact_digest']}`.",
                 )
             else:
                 return await self._finalize(

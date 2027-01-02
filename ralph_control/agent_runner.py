@@ -36,16 +36,99 @@ def _run(command, *, cwd=None, timeout=60):
     )
 
 
-def docker_command(workspace, objective, image, name="ralph-worker", script=FIXTURE_SCRIPT):
+def docker_command(workspace, objective, image, name="ralph-worker", script=FIXTURE_SCRIPT,
+                   extra_env=None):
     """The only host-visible resource is the fresh assignment workspace."""
+    env = ["--env", f"OBJECTIVE={objective}"]
+    for key, value in (extra_env or {}).items():
+        env.extend(["--env", f"{key}={value}"])
     return [
         "docker", "run", "--rm", "--network", "none", "--read-only",
         "--name", name,
         "--tmpfs", "/tmp", "--user", f"{os.getuid()}:{os.getgid()}",
         "--volume", f"{workspace}:/workspace:rw", "--workdir", "/workspace",
-        "--env", f"OBJECTIVE={objective}",
+        *env,
         "--entrypoint", "/bin/sh", image, "-c", script,
     ]
+
+
+COUNCIL_SCRIPT = r"""
+set -eu
+printf 'role=%s\n' "$ROLE"
+printf 'finding=No blocking findings in fixture council review.\n'
+"""
+
+
+def parse_council_output(stdout, role, objective):
+    values = {}
+    for line in stdout.splitlines():
+        if "=" in line:
+            key, value = line.split("=", 1)
+            if key in ("role", "finding"):
+                values[key] = value.strip()
+    if values.get("role") != role or not values.get("finding"):
+        raise WorkerError("invalid council output")
+    return {"role": role, "objective": objective, "finding": values["finding"], "blocking": False}
+
+
+def run_fixture_council(role, objective, workspace_root, image, cancel_event=None, container_name=None):
+    """Run one read-only council reviewer in the same isolated container shape."""
+    if not isinstance(role, str) or not role or not isinstance(objective, str) or not objective.strip():
+        raise WorkerError("council assignment is invalid")
+    _check_cancel(cancel_event)
+    workspace_root = Path(workspace_root)
+    workspace_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    workspace = Path(tempfile.mkdtemp(prefix="ralph-council-", dir=workspace_root))
+    name = container_name or ("ralph-worker-" + uuid.uuid4().hex[:16])
+    if not name.startswith("ralph-worker-"):
+        raise WorkerError("invalid container name")
+    process = None
+    result = None
+    result_error = None
+    cleanup_error = None
+    try:
+        process = subprocess.Popen(
+            docker_command(workspace, objective, image, name=name, script=COUNCIL_SCRIPT,
+                           extra_env={"ROLE": role}),
+            text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        deadline = time.monotonic() + 60
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                process.kill()
+                process.communicate()
+                raise WorkerError("worker cancelled")
+            if time.monotonic() > deadline:
+                process.kill()
+                process.communicate()
+                raise WorkerError("worker timed out")
+            try:
+                stdout, _ = process.communicate(timeout=0.25)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        if process.returncode != 0:
+            raise WorkerError("isolated council worker failed")
+        result = parse_council_output(stdout, role, objective)
+    except BaseException as error:
+        result_error = error
+    finally:
+        if process is not None and process.poll() is None:
+            process.kill()
+            process.communicate()
+        try:
+            _stop_container(name)
+        except (WorkerError, subprocess.SubprocessError) as error:
+            cleanup_error = error
+        if cleanup_error is None:
+            shutil.rmtree(workspace, ignore_errors=True)
+    if cleanup_error is not None:
+        if result_error is not None:
+            raise WorkerError(f"{result_error}; container cleanup unverified: {cleanup_error}") from result_error
+        raise cleanup_error
+    if result_error is not None:
+        raise result_error
+    return result
 
 
 def _container_state(name):

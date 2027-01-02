@@ -6,8 +6,8 @@ import os
 
 from temporalio import activity
 
-from .agent_runner import WorkerError, run_fixture_assignment
-from .contracts import ContractError
+from .agent_runner import WorkerError, run_fixture_assignment, run_fixture_council
+from .contracts import ContractError, canonical_json, sha256_text
 from .plans import PlanValidationError, choose_plan, plan_digest, validate_plan
 from .store import Conflict, Store
 from .tuff import TuffAdapter, TuffClient
@@ -274,6 +274,46 @@ async def run_agent_activity(payload):
         raise RuntimeError(str(error)) from error
     activity.heartbeat({"step_id": payload["step_id"], "commit": result["commit"]})
     return result
+
+
+@activity.defn
+async def run_council_activity(payload):
+    import threading
+    activity.heartbeat({"step_id": payload["step_id"], "role": payload["role"]})
+    workspace_root = _required_env("RALPH_WORKSPACE_DIR")
+    image = os.environ.get("RALPH_WORKER_IMAGE", "alpine/git:2.56.1")
+    cancel_event = threading.Event()
+    worker = asyncio.create_task(asyncio.to_thread(
+        run_fixture_council, payload["role"], payload["objective"], workspace_root, image, cancel_event,
+    ))
+    try:
+        return await _await_with_heartbeats(worker, payload, activity.heartbeat)
+    except asyncio.CancelledError:
+        cancel_event.set()
+        try:
+            await worker
+        except WorkerError as cleanup_error:
+            message = str(cleanup_error)
+            if "cleanup" in message or "could not be stopped" in message:
+                raise RuntimeError("council cancellation cleanup unverified: " + message) from cleanup_error
+        except Exception:
+            pass
+        raise
+    except WorkerError as error:
+        raise RuntimeError(str(error)) from error
+
+
+@activity.defn
+async def record_council_artifact_activity(run_id, step_id, objective, findings):
+    def work():
+        digest = sha256_text(canonical_json({"objective": objective, "findings": findings}))
+        artifact = _control_store().record_artifact(
+            run_id, step_id, "council_findings", digest, "council:" + digest,
+            {"objective": objective, "findings": findings},
+        )
+        return {"artifact_id": artifact["artifact_id"], "artifact_digest": digest,
+                "findings": findings}
+    return await asyncio.to_thread(work)
 
 
 @activity.defn
