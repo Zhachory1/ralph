@@ -3,13 +3,20 @@
 import asyncio
 import json
 import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
 
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from .agent_runner import WorkerError, run_fixture_assignment, run_fixture_council
-from .contracts import CleanupUnverified, ContractError, canonical_json, sha256_text
-from .plans import PlanValidationError, choose_plan, human_question_text, plan_digest, validate_plan
+from .contracts import CleanupUnverified, ContractError, REVISION_RE, canonical_json, sha256_text
+from .plans import (
+    ARTIFACT_PATH_RE, CHECK_KINDS, PlanValidationError, choose_plan, human_question_text,
+    plan_digest, validate_plan,
+)
 from .store import Conflict, Store
 from .tuff import TuffAdapter, TuffClient
 
@@ -61,6 +68,9 @@ def _plan_question(plan):
         elif step["type"] == "human_question":
             detail = (f"{step['id']}: human_question needs={needs} "
                       f"question={step['question']} choices={','.join(step['choices'])}")
+        elif step["type"] == "check":
+            detail = (f"{step['id']}: check {step['kind']} needs={needs} objective={objective} "
+                      f"parameters={json.dumps(step.get('parameters', {}), sort_keys=True)}")
         else:
             detail = f"{step['id']}: {step['type']} needs={needs}"
         if step.get("limits"):
@@ -481,6 +491,130 @@ async def run_council_activity(payload):
         if failure is not None:
             raise failure from error
         raise ApplicationError(str(error), non_retryable=False) from error
+
+
+MAX_CHECK_BYTES = 1024 * 1024
+
+
+def _git_bytes(repo, args, timeout=15):
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], timeout=timeout,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+    )
+
+
+def _read_exact_commit_file(artifact_root, ref, path, workspace_root):
+    if not isinstance(ref, dict) or not isinstance(ref.get("commit"), str) \
+            or not REVISION_RE.fullmatch(ref["commit"]):
+        raise WorkerError("check artifact reference is invalid")
+    if (not isinstance(path, str) or not ARTIFACT_PATH_RE.fullmatch(path)
+            or any(part in (".", "..") for part in path.split("/"))):
+        return None, "path is invalid"
+    from .opencode_runner import _read_verified_bundle
+    bundle = _read_verified_bundle(artifact_root, ref)
+    commit = ref["commit"]
+    workspace = Path(tempfile.mkdtemp(prefix="ralph-check-", dir=workspace_root))
+    try:
+        bundle_path = workspace / "artifact.bundle"
+        bundle_path.write_bytes(bundle)
+        os.chmod(bundle_path, 0o600)
+        repo = workspace / "repo"
+        repo.mkdir()
+        if _git_bytes(repo, ["init", "--bare", "-q"]).returncode != 0:
+            raise WorkerError("could not prepare check repository")
+        if _git_bytes(repo, ["fetch", "-q", str(bundle_path), "HEAD"]).returncode != 0:
+            raise WorkerError("could not load check artifact")
+        tip = _git_bytes(repo, ["rev-parse", "FETCH_HEAD"])
+        if tip.returncode != 0 or tip.stdout.decode("utf-8", "replace").strip() != commit:
+            raise WorkerError("check artifact revision mismatch")
+        exists = _git_bytes(repo, ["cat-file", "-e", commit + "^{commit}"])
+        if exists.returncode != 0:
+            raise WorkerError("check artifact commit is missing")
+        tree = _git_bytes(repo, ["ls-tree", "-z", commit, "--", path])
+        entries = tree.stdout.rstrip(b"\0").split(b"\0") if tree.returncode == 0 and tree.stdout else []
+        if len(entries) != 1 or b"\t" not in entries[0]:
+            return None, "file is missing or is not a regular file"
+        meta, _, returned = entries[0].partition(b"\t")
+        parts = meta.split(b" ")
+        if (len(parts) != 3 or returned.decode("utf-8", "replace") != path
+                or parts[0] not in (b"100644", b"100755") or parts[1] != b"blob"
+                or not all(ch in b"0123456789abcdef" for ch in parts[2])):
+            return None, "file is missing or is not a regular file"
+        blob_id = parts[2].decode("ascii")
+        size = _git_bytes(repo, ["cat-file", "-s", blob_id])
+        if size.returncode != 0:
+            raise WorkerError("could not inspect check artifact file")
+        try:
+            length = int(size.stdout.strip())
+        except ValueError:
+            raise WorkerError("could not inspect check artifact file") from None
+        if length > MAX_CHECK_BYTES:
+            return None, "file is too large"
+        blob = _git_bytes(repo, ["cat-file", "blob", blob_id])
+        if blob.returncode != 0 or len(blob.stdout) != length:
+            raise WorkerError("could not read check artifact file")
+        return blob.stdout, None
+    finally:
+        shutil.rmtree(workspace, ignore_errors=True)
+
+
+def _run_registered_check(kind, parameters, artifact_root, ref, workspace_root):
+    if kind not in CHECK_KINDS:
+        raise WorkerError("unregistered check kind")
+    path = parameters.get("path")
+    data, reason = _read_exact_commit_file(artifact_root, ref, path, workspace_root)
+    if data is None:
+        return False, {"path": path}, reason
+    if kind == "artifact.file_nonempty":
+        if not data:
+            return False, {"path": path, "bytes": 0}, "file is empty"
+        return True, {"path": path, "bytes": len(data)}, None
+    if kind == "artifact.text_contains":
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            return False, {"path": path}, "file is not UTF-8"
+        matched = parameters["text"] in text
+        return matched, {"path": path, "matched": matched}, None if matched else "required text not found"
+    raise WorkerError("unregistered check kind")
+
+
+@activity.defn
+async def run_check_activity(payload):
+    def work():
+        workspace_root = _required_env("RALPH_WORKSPACE_DIR")
+        artifact_root = _required_env("RALPH_ARTIFACT_DIR")
+        refs = payload.get("artifact_refs")
+        if (not isinstance(refs, dict) or len(refs) != 1
+                or not isinstance(next(iter(refs)), str)):
+            raise WorkerError("check requires exactly one artifact")
+        producer_id = next(iter(refs))
+        passed, details, reason = _run_registered_check(
+            payload["kind"], payload.get("parameters", {}),
+            artifact_root, refs[producer_id], workspace_root,
+        )
+        return {"passed": passed, "details": details, "reason": reason}
+    worker = asyncio.create_task(asyncio.to_thread(work))
+    try:
+        return await _await_with_heartbeats(worker, payload, activity.heartbeat)
+    except WorkerError as error:
+        raise ApplicationError(str(error), type="CheckError", non_retryable=True) from error
+
+
+@activity.defn
+async def record_check_artifact_activity(run_id, step_id, kind, objective, passed, details, reason):
+    def work():
+        data = {
+            "kind": kind, "objective": objective, "passed": passed,
+            "details": details, "reason": reason,
+        }
+        digest = sha256_text(canonical_json(data))
+        artifact = _control_store().record_artifact(
+            run_id, step_id, "check_result", digest, "check:" + digest, data,
+        )
+        return {"artifact_id": artifact["artifact_id"], "artifact_digest": digest,
+                "passed": passed, "details": details, "reason": reason}
+    return await asyncio.to_thread(work)
 
 
 @activity.defn
