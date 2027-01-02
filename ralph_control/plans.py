@@ -21,7 +21,7 @@ def produces_artifact(step):
         return False
     if step.get("type") in ARTIFACT_STEP_TYPES:
         return True
-    return step.get("type") == "review" and bool(step.get("needs"))
+    return step.get("type") in ("review", "review_cycle") and bool(step.get("needs"))
 
 
 PLAN_KEYS = {
@@ -243,7 +243,7 @@ def _validate_review_roles(step_id, roles, limits, errors):
             errors.append(f"{step_id} uses a non-review role: {role}")
 
 
-def _validate_steps(steps, limits, errors):
+def _validate_steps(steps, limits, errors, allow_legacy=False):
     if not isinstance(steps, list) or not steps or len(steps) > limits["max_steps"]:
         errors.append("steps must be a non-empty list within max_steps")
         return []
@@ -308,6 +308,30 @@ def _validate_steps(steps, limits, errors):
                     errors.append(f"{step_id} design review cannot set rework_role")
                 if "max_rounds" in step:
                     errors.append(f"{step_id} design review cannot set max_rounds")
+        elif kind == "review_cycle" and allow_legacy:
+            if set(step) - {"id", "type", "review_roles", "rework_role", "objective",
+                            "needs", "max_rounds", "limits"}:
+                errors.append(f"{step_id} has unsupported fields for review_cycle")
+            step_limits = limits
+            if "limits" in step and _validate_limits(step["limits"], limits, f"{step_id}.limits", errors):
+                step_limits = step["limits"]
+            _validate_review_roles(step_id, step.get("review_roles"), step_limits, errors)
+            rework_role = step.get("rework_role")
+            if (not isinstance(rework_role, str) or rework_role not in ROLE_REGISTRY
+                    or ROLE_REGISTRY[rework_role]["read_only"]
+                    or "sandbox.write" not in ROLE_REGISTRY[rework_role]["capabilities"]):
+                errors.append(f"{step_id} uses a non-write rework role: {rework_role}")
+            rounds = step.get("max_rounds")
+            if type(rounds) is not int or not 1 <= rounds <= MAX_REVIEW_ROUNDS:
+                errors.append(f"{step_id}.max_rounds must be between 1 and {MAX_REVIEW_ROUNDS}")
+            _text(step.get("objective"), MAX_OBJECTIVE, f"{step_id}.objective", errors)
+            if not needs:
+                errors.append(f"{step_id} must depend on an upstream artifact producer")
+        elif kind == "council_review" and allow_legacy:
+            if set(step) - {"id", "type", "review_roles", "objective", "needs"}:
+                errors.append(f"{step_id} has unsupported fields for council_review")
+            _validate_review_roles(step_id, step.get("review_roles"), limits, errors)
+            _text(step.get("objective"), MAX_OBJECTIVE, f"{step_id}.objective", errors)
         elif kind == "check":
             if set(step) - {"id", "type", "kind", "objective", "parameters", "needs"}:
                 errors.append(f"{step_id} has unsupported fields for check")
@@ -371,15 +395,21 @@ def _validate_steps(steps, limits, errors):
             if dependency == step_id:
                 errors.append(f"{step_id} depends on itself")
 
+    review_kinds = ("review", "review_cycle", "council_review")
+    allowed_review_deps = ("agent_task", "review")
+    allowed_check_deps = ("agent_task", "review")
+    if allow_legacy:
+        allowed_review_deps = ("agent_task", "review", "council_review", "review_cycle")
+        allowed_check_deps = ("agent_task", "review", "council_review", "review_cycle")
     for step_id, step in by_id.items():
-        if step.get("type") == "review":
+        if step.get("type") in review_kinds:
             for dependency in dependencies.get(step_id, []):
                 target = by_id.get(dependency)
-                if target is not None and target.get("type") not in ("agent_task", "review"):
+                if target is not None and target.get("type") not in allowed_review_deps:
                     errors.append(
-                        f"{step_id} review dependency {dependency} must be an agent_task or review step"
+                        f"{step_id} review dependency {dependency} must be an allowed ordering/artifact step"
                     )
-            if step.get("needs"):
+            if step.get("type") in ("review", "review_cycle") and step.get("needs"):
                 producers = [
                     dependency for dependency in dependencies.get(step_id, [])
                     if produces_artifact(by_id.get(dependency))
@@ -391,9 +421,9 @@ def _validate_steps(steps, limits, errors):
         if step.get("type") == "check":
             for dependency in dependencies.get(step_id, []):
                 target = by_id.get(dependency)
-                if target is not None and target.get("type") not in ("agent_task", "review"):
+                if target is not None and target.get("type") not in allowed_check_deps:
                     errors.append(
-                        f"{step_id} check dependency {dependency} must be an agent_task or review step"
+                        f"{step_id} check dependency {dependency} must be an allowed ordering/artifact step"
                     )
             producers = [
                 dependency for dependency in dependencies.get(step_id, [])
@@ -417,7 +447,7 @@ def _validate_steps(steps, limits, errors):
             values.difference_update(ready)
     review_cycles = [
         step_id for step_id, step in by_id.items()
-        if step.get("type") == "review" and produces_artifact(step)
+        if step.get("type") in ("review", "review_cycle") and produces_artifact(step)
     ]
     review_inputs = {}
     for review_id in review_cycles:
@@ -485,7 +515,7 @@ def _validate_steps(steps, limits, errors):
                             f"{step_id} policy_action requires one terminal review chain for its artifact"
                         )
                     elif producer_id != terminals[0]:
-                        if by_id.get(producer_id, {}).get("type") == "review":
+                        if by_id.get(producer_id, {}).get("type") in ("review", "review_cycle"):
                             errors.append(
                                 f"{step_id} policy_action must consume the terminal review result"
                             )
@@ -500,7 +530,7 @@ def _validate_steps(steps, limits, errors):
     return order
 
 
-def validate_plan(plan, organization_limits=None):
+def validate_plan(plan, organization_limits=None, allow_legacy=False):
     """Validate a plan and return the deterministic step order by ID."""
     ceilings = organization_limits or ORG_LIMITS
     errors = []
@@ -556,7 +586,7 @@ def validate_plan(plan, organization_limits=None):
     limits = plan.get("limits")
     if not _validate_limits(limits, ceilings, "plan.limits", errors):
         limits = ceilings
-    order = _validate_steps(plan.get("steps"), limits, errors)
+    order = _validate_steps(plan.get("steps"), limits, errors, allow_legacy=allow_legacy)
     if errors:
         raise PlanValidationError(errors)
     return order

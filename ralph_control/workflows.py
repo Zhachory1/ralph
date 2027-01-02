@@ -449,7 +449,8 @@ class RalphRunWorkflow:
                 if gate_result["state"] != "succeeded":
                     status, summary = _gate_failure(descriptor, gate_result)
                     return await self._finalize(run_id, status, summary)
-            elif step["type"] == "review":
+            elif step["type"] in ("review", "review_cycle", "council_review"):
+                legacy_council = step["type"] == "council_review"
                 publish_bound = any(item.get("type") == "policy_action" for item in steps.values())
                 if not step.get("needs"):
                     try:
@@ -496,8 +497,8 @@ class RalphRunWorkflow:
                         )
                     producer_id, current_ref = next(iter(artifact_refs.items()))
                     current_ref = dict(current_ref)
-                    max_rounds = step.get("max_rounds", 1)
-                    rework_role = step.get("rework_role")
+                    max_rounds = 1 if legacy_council else step.get("max_rounds", 1)
+                    rework_role = None if legacy_council else step.get("rework_role")
                     for round_no in range(1, max_rounds + 1):
                         try:
                             findings = await self._council_findings(
@@ -525,7 +526,10 @@ class RalphRunWorkflow:
                             f"artifact `{council['artifact_digest']}`.",
                         )
                         if not blocking:
-                            results[step_id] = {**current_ref, "council": council}
+                            results[step_id] = (
+                                {"council": council} if legacy_council
+                                else {**current_ref, "council": council}
+                            )
                             break
                         if round_no == max_rounds or not rework_role:
                             return await self._finalize(

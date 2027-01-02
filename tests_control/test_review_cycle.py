@@ -191,6 +191,26 @@ class ReviewCycleTests(unittest.TestCase):
             with self.assertRaisesRegex(PlanValidationError, "unregistered step type"):
                 validate_plan(bad)
 
+    def test_persisted_legacy_review_plans_validate_only_for_existing_runs(self):
+        old_cycle = cycle_plan()
+        old_cycle["steps"][1]["type"] = "review_cycle"
+        with self.assertRaisesRegex(PlanValidationError, "unregistered step type"):
+            validate_plan(old_cycle)
+        self.assertEqual(validate_plan(old_cycle, allow_legacy=True),
+                         ["implement", "review", "publish"])
+
+        old_council = cycle_plan()
+        old_council["steps"] = [
+            old_council["steps"][0],
+            {"id": "review", "type": "council_review",
+             "review_roles": ["reviewer", "sre"], "objective": "Review the change",
+             "needs": ["implement"]},
+        ]
+        with self.assertRaisesRegex(PlanValidationError, "unregistered step type"):
+            validate_plan(old_council)
+        self.assertEqual(validate_plan(old_council, allow_legacy=True),
+                         ["implement", "review"])
+
     def test_design_only_review_validates_but_cannot_satisfy_publication(self):
         plan = cycle_plan()
         plan["steps"].insert(0, {
