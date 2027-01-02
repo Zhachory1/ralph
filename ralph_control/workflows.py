@@ -114,6 +114,31 @@ def _policy_artifact_producer(step, steps, results):
     return producer
 
 
+def _condition_matches(when, steps, results):
+    """Evaluate a conditional edge from recorded outcomes only."""
+    if not isinstance(when, dict) or set(when) != {"step", "equals"}:
+        return None, "invalid condition"
+    reference = when.get("step")
+    target = steps.get(reference) if isinstance(steps, dict) else None
+    if not isinstance(target, dict):
+        return None, "condition step missing"
+    kind = target.get("type")
+    if kind not in ("human_question", "check"):
+        return None, "condition step unsupported"
+    result = results.get(reference) if isinstance(results, dict) else None
+    field = "answer" if kind == "human_question" else "passed"
+    if not isinstance(result, dict) or field not in result:
+        return None, "condition result missing"
+    expected = when.get("equals")
+    observed = result[field]
+    if kind == "check":
+        if type(observed) is not bool or type(expected) is not bool:
+            return None, "condition result invalid"
+    elif not isinstance(observed, str) or not isinstance(expected, str):
+        return None, "condition result invalid"
+    return observed == expected, None
+
+
 def _blocking_findings(findings):
     return [finding for finding in findings
             if isinstance(finding, dict) and finding.get("blocking") is True]
@@ -269,6 +294,21 @@ class RalphRunWorkflow:
         final_action = None
         for step_id in order:
             step = steps[step_id]
+            if "when" in step:
+                matched, condition_error = _condition_matches(step["when"], steps, results)
+                if condition_error is not None:
+                    return await self._finalize(
+                        run_id, "blocked",
+                        f"Step `{step_id}` condition could not be evaluated: {condition_error}.",
+                    )
+                if not matched:
+                    results[step_id] = {"skipped": True, "when": step["when"]}
+                    await self._comment(
+                        run_id, f"step-{step_id}-skipped",
+                        f"Step `{step_id}` was skipped by its condition "
+                        f"(`{step['when']['step']}` = `{step['when']['equals']}`).",
+                    )
+                    continue
             if step["type"] == "agent_task":
                 try:
                     worker_result = await workflow.execute_activity(

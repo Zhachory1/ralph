@@ -336,6 +336,34 @@ def _validate_review_roles(step_id, roles, limits, errors):
             errors.append(f"{step_id} uses a non-review role: {role}")
 
 
+def _validate_when(step_id, when, by_id, dependencies, errors):
+    """A conditional edge may select only a recorded direct-dependency outcome."""
+    if not isinstance(when, dict) or set(when) != {"step", "equals"}:
+        errors.append(f"{step_id}.when must use exactly ['equals', 'step']")
+        return
+    reference = when["step"]
+    if not isinstance(reference, str):
+        errors.append(f"{step_id}.when.step must be a step id")
+        return
+    if reference not in by_id:
+        errors.append(f"{step_id}.when references unknown step {reference}")
+        return
+    if reference not in dependencies.get(step_id, []):
+        errors.append(f"{step_id}.when.step must be a direct dependency")
+        return
+    target = by_id[reference]
+    kind = target.get("type")
+    if kind == "human_question":
+        choices = target.get("choices")
+        if not isinstance(choices, list) or when["equals"] not in choices:
+            errors.append(f"{step_id}.when.equals must be one of {reference} choices")
+    elif kind == "check":
+        if type(when["equals"]) is not bool:
+            errors.append(f"{step_id}.when.equals must be a boolean")
+    else:
+        errors.append(f"{step_id}.when references unsupported step type for {reference}")
+
+
 def _validate_steps(steps, limits, errors, allow_legacy=False):
     if not isinstance(steps, list) or not steps or len(steps) > limits["max_steps"]:
         errors.append("steps must be a non-empty list within max_steps")
@@ -366,7 +394,7 @@ def _validate_steps(steps, limits, errors, allow_legacy=False):
         dependencies[step_id] = list(needs)
 
         if kind == "agent_task":
-            if set(step) - {"id", "type", "role", "objective", "needs", "limits"}:
+            if set(step) - {"id", "type", "role", "objective", "needs", "limits", "when"}:
                 errors.append(f"{step_id} has unsupported fields for agent_task")
             role = step.get("role")
             if not isinstance(role, str) or role not in ROLE_REGISTRY:
@@ -376,7 +404,7 @@ def _validate_steps(steps, limits, errors, allow_legacy=False):
                 _validate_limits(step["limits"], limits, f"{step_id}.limits", errors)
         elif kind == "review":
             if set(step) - {"id", "type", "review_roles", "rework_role", "objective",
-                            "needs", "max_rounds", "limits"}:
+                            "needs", "max_rounds", "limits", "when"}:
                 errors.append(f"{step_id} has unsupported fields for review")
             step_limits = limits
             if "limits" in step and _validate_limits(step["limits"], limits, f"{step_id}.limits", errors):
@@ -403,7 +431,7 @@ def _validate_steps(steps, limits, errors, allow_legacy=False):
                     errors.append(f"{step_id} design review cannot set max_rounds")
         elif kind == "review_cycle" and allow_legacy:
             if set(step) - {"id", "type", "review_roles", "rework_role", "objective",
-                            "needs", "max_rounds", "limits"}:
+                            "needs", "max_rounds", "limits", "when"}:
                 errors.append(f"{step_id} has unsupported fields for review_cycle")
             step_limits = limits
             if "limits" in step and _validate_limits(step["limits"], limits, f"{step_id}.limits", errors):
@@ -421,12 +449,12 @@ def _validate_steps(steps, limits, errors, allow_legacy=False):
             if not needs:
                 errors.append(f"{step_id} must depend on an upstream artifact producer")
         elif kind == "council_review" and allow_legacy:
-            if set(step) - {"id", "type", "review_roles", "objective", "needs"}:
+            if set(step) - {"id", "type", "review_roles", "objective", "needs", "when"}:
                 errors.append(f"{step_id} has unsupported fields for council_review")
             _validate_review_roles(step_id, step.get("review_roles"), limits, errors)
             _text(step.get("objective"), MAX_OBJECTIVE, f"{step_id}.objective", errors)
         elif kind == "check":
-            if set(step) - {"id", "type", "kind", "objective", "parameters", "needs"}:
+            if set(step) - {"id", "type", "kind", "objective", "parameters", "needs", "when"}:
                 errors.append(f"{step_id} has unsupported fields for check")
             check_kind = step.get("kind")
             if not isinstance(check_kind, str) or check_kind not in CHECK_KINDS:
@@ -450,7 +478,7 @@ def _validate_steps(steps, limits, errors, allow_legacy=False):
             if not needs:
                 errors.append(f"{step_id} must depend on an upstream artifact producer")
         elif kind == "wait":
-            if set(step) - {"id", "type", "kind", "objective", "seconds", "needs"}:
+            if set(step) - {"id", "type", "kind", "objective", "seconds", "needs", "when"}:
                 errors.append(f"{step_id} has unsupported fields for wait")
             if step.get("kind") != "timer":
                 errors.append(f"{step_id}.kind must be timer")
@@ -459,7 +487,7 @@ def _validate_steps(steps, limits, errors, allow_legacy=False):
                 errors.append(f"{step_id}.seconds must be an integer between 1 and {MAX_WAIT_SECONDS}")
             _text(step.get("objective"), MAX_OBJECTIVE, f"{step_id}.objective", errors)
         elif kind == "human_question":
-            if set(step) - {"id", "type", "question", "choices", "needs"}:
+            if set(step) - {"id", "type", "question", "choices", "needs", "when"}:
                 errors.append(f"{step_id} has unsupported fields for human_question")
             question_ok = _text(step.get("question"), MAX_OBJECTIVE, f"{step_id}.question", errors)
             choices = step.get("choices")
@@ -476,7 +504,7 @@ def _validate_steps(steps, limits, errors, allow_legacy=False):
             elif question_ok and len(human_question_text(step)) > MAX_OBJECTIVE:
                 errors.append(f"{step_id}.question rendered prompt exceeds {MAX_OBJECTIVE} characters")
         elif kind == "policy_action":
-            if set(step) - {"id", "type", "kind", "target", "branch", "needs"}:
+            if set(step) - {"id", "type", "kind", "target", "branch", "needs", "when"}:
                 errors.append(f"{step_id} has unsupported fields for policy_action")
             kind_value = step.get("kind")
             if not isinstance(kind_value, str) or kind_value not in REGISTERED_ACTIONS:
@@ -489,6 +517,10 @@ def _validate_steps(steps, limits, errors, allow_legacy=False):
                 errors.append(f"{step_id} must depend on an upstream step")
         else:
             errors.append(f"{step_id} uses an unregistered step type")
+
+    for step_id, step in by_id.items():
+        if "when" in step:
+            _validate_when(step_id, step["when"], by_id, dependencies, errors)
 
     for step_id, needed in dependencies.items():
         for dependency in needed:
