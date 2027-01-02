@@ -4,6 +4,16 @@ Use the [setup guide](../compose/MULTICA.md) for the pinned local stack, native
 owner login, and workspace import. Startup uses normal Compose/HTTP health checks.
 The user waived the separate runtime-qualification and 48-hour observation program.
 
+## Temporal local proof (opt-in)
+
+The Temporal control plane is implemented as an isolated proof under
+`ralph_control/`. It is not wired to the live Multica schedules, launchd jobs,
+or remote Ralph deployment. Follow the [local proof guide](control-plane-local-proof.md)
+for its separate PostgreSQL/Temporal stack, synthetic Tuff workspace, sandboxed
+fixture worker, and gate checks. Do not enable it on a live workflow until the
+[full-cutover checklist](plans/2027-01-01-temporal-control-plane-design.md)
+and owner approval are complete.
+
 ## Optional shared memory
 
 Use the [Hindsight guide](../compose/HINDSIGHT.md) to prepare, check, or stop

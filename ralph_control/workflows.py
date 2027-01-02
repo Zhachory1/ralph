@@ -1,0 +1,208 @@
+"""Temporal workflows: generic plan interpreter, approval wait, and gate."""
+
+from datetime import timedelta
+
+from temporalio import workflow
+from temporalio.common import RetryPolicy
+from temporalio.exceptions import ActivityError
+
+from .contracts import make_action
+from .plans import effective_step_limits
+from .runtime import (
+    GATE_POLL_SECONDS,
+    TASK_QUEUE_AGENT,
+    TASK_QUEUE_CONTROL,
+    TASK_QUEUE_GATE,
+)
+
+
+def _recover_gate_result(latest, error_name):
+    """A timed-out execute may still be alive in its thread; never call it blocked."""
+    if latest.get("state") == "approved":
+        return {**latest, "state": "outcome_unknown", "error": error_name}
+    return {**latest, "error": error_name}
+
+
+@workflow.defn
+class GateWorkflow:
+    @workflow.run
+    async def run(self, descriptor: dict) -> dict:
+        action_id = descriptor["action_id"]
+        prepared = await workflow.execute_activity(
+            "prepare_action_activity", descriptor,
+            task_queue=TASK_QUEUE_GATE, start_to_close_timeout=timedelta(seconds=30),
+        )
+        if prepared["state"] in ("denied", "blocked", "failed", "succeeded"):
+            return prepared
+        while True:
+            if prepared["state"] == "approved":
+                break
+            if prepared["state"] != "asking":
+                return prepared
+            await workflow.sleep(timedelta(seconds=GATE_POLL_SECONDS))
+            prepared = await workflow.execute_activity(
+                "poll_action_activity", prepared["action_id"],
+                task_queue=TASK_QUEUE_GATE, start_to_close_timeout=timedelta(seconds=15),
+            )
+        try:
+            return await workflow.execute_activity(
+                "execute_action_activity", prepared["action_id"],
+                task_queue=TASK_QUEUE_GATE, start_to_close_timeout=timedelta(minutes=5),
+                retry_policy=RetryPolicy(maximum_attempts=1),
+            )
+        except ActivityError as error:
+            # Never guess from a failed activity. Read the durable action row;
+            # a timed-out publisher remains explicitly pending/unknown.
+            try:
+                latest = await workflow.execute_activity(
+                    "poll_action_activity", action_id,
+                    task_queue=TASK_QUEUE_GATE, start_to_close_timeout=timedelta(seconds=15),
+                    retry_policy=RetryPolicy(maximum_attempts=1),
+                )
+                return _recover_gate_result(latest, type(error.__cause__).__name__)
+            except ActivityError:
+                return {"action_id": action_id, "state": "outcome_unknown",
+                        "error": type(error.__cause__).__name__}
+
+
+@workflow.defn
+class RalphRunWorkflow:
+    @workflow.run
+    async def run(self, request: dict) -> dict:
+        run_id = request["workflow_id"]
+
+        plan_result = await workflow.execute_activity(
+            "plan_request_activity", request,
+            task_queue=TASK_QUEUE_CONTROL, start_to_close_timeout=timedelta(seconds=30),
+            retry_policy=RetryPolicy(maximum_attempts=1),
+        )
+        if not plan_result.get("ok"):
+            return await self._finalize(
+                run_id, "blocked_plan", "Plan rejected: " + str(plan_result.get("error", "invalid plan"))
+            )
+        plan = plan_result["plan"]
+        order = plan_result["order"]
+
+        await self._comment(
+            run_id, f"plan-v{plan['plan_version']}",
+            f"Selected {plan['plan_id']} v{plan['plan_version']} ({plan['origin']}). "
+            f"Steps: {', '.join(order)}. Objective: {plan['objective']}",
+        )
+
+        if plan_result["acceptance_required"]:
+            question = await workflow.execute_activity(
+                "prepare_plan_question_activity", run_id,
+                task_queue=TASK_QUEUE_CONTROL, start_to_close_timeout=timedelta(seconds=30),
+            )
+            while True:
+                decision = await workflow.execute_activity(
+                    "poll_plan_question_activity", args=[run_id, question["question_id"]],
+                    task_queue=TASK_QUEUE_CONTROL, start_to_close_timeout=timedelta(seconds=15),
+                )
+                if decision["state"] == "approved":
+                    await self._comment(
+                        run_id, f"plan-accepted-v{plan['plan_version']}",
+                        f"Owner accepted synthesized plan `{plan['plan_id']}` v{plan['plan_version']}.",
+                    )
+                    break
+                if decision["state"] in ("denied", "blocked"):
+                    status = "plan_denied" if decision["state"] == "denied" else "blocked_plan"
+                    return await self._finalize(run_id, status, "Workflow plan was not accepted.")
+                await workflow.sleep(timedelta(seconds=GATE_POLL_SECONDS))
+
+        steps = {step["id"]: step for step in plan["steps"]}
+        results = {}
+        final_action = None
+        for step_id in order:
+            step = steps[step_id]
+            if step["type"] == "agent_task":
+                try:
+                    worker_result = await workflow.execute_activity(
+                        "run_agent_activity", {
+                            "run_id": run_id, "step_id": step_id,
+                            "role": step["role"], "objective": step["objective"],
+                        },
+                        task_queue=TASK_QUEUE_AGENT,
+                        start_to_close_timeout=timedelta(minutes=3),
+                        heartbeat_timeout=timedelta(seconds=30),
+                        retry_policy=RetryPolicy(
+                            maximum_attempts=effective_step_limits(plan, step)["max_attempts"]
+                        ),
+                    )
+                except ActivityError as error:
+                    return await self._finalize(
+                        run_id, "failed_worker",
+                        f"Step `{step_id}` failed in the isolated worker: {type(error.__cause__).__name__}.",
+                    )
+                artifact = await workflow.execute_activity(
+                    "record_artifact_activity", args=[run_id, step_id, step["role"], worker_result],
+                    task_queue=TASK_QUEUE_CONTROL, start_to_close_timeout=timedelta(seconds=30),
+                )
+                results[step_id] = artifact
+                await self._comment(
+                    run_id, f"step-{step_id}-artifact",
+                    f"Step `{step_id}` produced commit `{artifact['commit']}` "
+                    f"(artifact `{artifact['artifact_digest']}`).",
+                )
+            elif step["type"] == "policy_action":
+                producer = None
+                for needed in step["needs"]:
+                    if needed in results and results[needed].get("commit"):
+                        producer = results[needed]
+                        break
+                if producer is None:
+                    return await self._finalize(
+                        run_id, "blocked", f"Policy step `{step_id}` lacks an upstream artifact."
+                    )
+                descriptor = make_action(
+                    kind=step["kind"], target=step["target"], branch=step["branch"],
+                    revision=producer["commit"], artifact_digest=producer["artifact_digest"],
+                    run_id=run_id, step_id=step_id,
+                )
+                gate_result = await workflow.execute_child_workflow(
+                    GateWorkflow.run, descriptor, task_queue=TASK_QUEUE_CONTROL,
+                )
+                final_action = gate_result
+                if gate_result["state"] != "succeeded":
+                    if gate_result["state"] == "denied":
+                        status = "denied"
+                    elif gate_result["state"] in ("executing", "outcome_unknown", "error"):
+                        status = "pending_reconciliation"
+                    else:
+                        status = "blocked"
+                    summary = (
+                        f"Privileged action `{descriptor['action_id']}` ended in "
+                        f"`{gate_result['state']}`. "
+                        + ("The target must be reconciled before any retry."
+                           if status == "pending_reconciliation"
+                           else "No further side effects were attempted.")
+                    )
+                    return await self._finalize(run_id, status, summary)
+            elif step["type"] == "council_review":
+                return await self._finalize(
+                    run_id, "blocked", f"Council step `{step_id}` is not part of this local proof."
+                )
+            else:
+                return await self._finalize(
+                    run_id, "blocked", f"Unsupported step type for `{step_id}`."
+                )
+
+        summary = (
+            f"Completed action `{final_action['action_id']}` on target "
+            f"`{steps[[s for s in order if steps[s]['type'] == 'policy_action'][0]]['target']}`"
+            if final_action else "Completed without a privileged action."
+        )
+        return await self._finalize(run_id, "completed", summary)
+
+    async def _comment(self, run_id, event_key, body):
+        await workflow.execute_activity(
+            "append_tuff_comment_activity", args=[run_id, event_key, body],
+            task_queue=TASK_QUEUE_CONTROL, start_to_close_timeout=timedelta(seconds=20),
+        )
+
+    async def _finalize(self, run_id, status, summary):
+        return await workflow.execute_activity(
+            "finalize_activity", args=[run_id, status, summary],
+            task_queue=TASK_QUEUE_CONTROL, start_to_close_timeout=timedelta(seconds=20),
+            retry_policy=RetryPolicy(maximum_attempts=2),
+        )

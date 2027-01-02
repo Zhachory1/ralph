@@ -6,6 +6,7 @@
 *.log
 __pycache__/
 *.pyc
+.venv/
 compose/.env
 compose/workspaces/
 # One workspaces dir per instance (RALPH_WORKSPACES): clone caches, GBs.

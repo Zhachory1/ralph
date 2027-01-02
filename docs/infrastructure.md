@@ -1,5 +1,11 @@
 # Infrastructure
 
+The live local setup currently uses Multica below. The approved replacement
+control plane is a Temporal-backed Ralph with Tuff as the human surface; its
+isolated local proof and limitations are documented in the
+[local proof guide](control-plane-local-proof.md). No live path has been cut
+over.
+
 The local setup uses upstream Multica v0.14.0 web/API images and PostgreSQL/pgvector,
 pinned by digest in [the Compose stack](../compose/multica.yaml). The native daemon
 executes OpenCode on the host. UI/API ports default to loopback 3001/8081; PostgreSQL
