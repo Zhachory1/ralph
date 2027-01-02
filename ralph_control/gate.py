@@ -178,6 +178,7 @@ class Gate:
             "decision": row.get("decision"),
             "result": row.get("result"),
             "attempts": row.get("attempts", 0),
+            "error": row.get("last_error"),
         }
 
     def _decision_binding(self, row):
@@ -262,10 +263,6 @@ class Gate:
             raise GateError("action is not approved for execution")
         descriptor = row["descriptor"]
         validate_action(descriptor)
-        plan_block = self._plan_block_reason(descriptor)
-        if plan_block is not None:
-            self.store.mark_blocked(action_id, plan_block)
-            raise GateError(plan_block)
 
         destination, destination_digest = self._resolve_destination(descriptor)
         if destination_digest != row["destination_digest"] or destination != row["destination"]:
@@ -285,6 +282,11 @@ class Gate:
             raise GateError("prior publish outcome is unknown; manual reconciliation required")
         if row["state"] == "executing" and row.get("execution_phase") != "claimed":
             raise GateError("publish is already in progress or outcome is unknown")
+
+        plan_block = self._plan_block_reason(descriptor)
+        if plan_block is not None:
+            self.store.mark_blocked(action_id, plan_block)
+            raise GateError(plan_block)
 
         # Both a fresh execution and takeover of an unpublished claim require
         # a fresh server-side answer check.

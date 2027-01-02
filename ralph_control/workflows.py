@@ -141,9 +141,31 @@ def _rework_objective(objective, findings):
 
 def _recover_gate_result(latest, error_name):
     """A timed-out execute may still be alive in its thread; never call it blocked."""
+    existing = latest.get("error") if isinstance(latest, dict) else None
+    detail = existing if isinstance(existing, str) and existing.strip() else error_name
     if latest.get("state") == "approved":
-        return {**latest, "state": "outcome_unknown", "error": error_name}
-    return {**latest, "error": error_name}
+        return {**latest, "state": "outcome_unknown", "error": detail}
+    return {**latest, "error": detail}
+
+
+def _gate_failure(descriptor, gate_result):
+    state = gate_result["state"]
+    if state == "denied":
+        status = "denied"
+    elif state in ("executing", "outcome_unknown", "error"):
+        status = "pending_reconciliation"
+    else:
+        status = "blocked"
+    summary = f"Privileged action `{descriptor['action_id']}` ended in `{state}`. "
+    detail = gate_result.get("error")
+    if isinstance(detail, str) and detail.strip():
+        summary += detail.strip() + " "
+    summary += (
+        "The target must be reconciled before any retry."
+        if status == "pending_reconciliation"
+        else "No further side effects were attempted."
+    )
+    return status, summary
 
 
 @workflow.defn
@@ -288,19 +310,7 @@ class RalphRunWorkflow:
                 )
                 final_action = gate_result
                 if gate_result["state"] != "succeeded":
-                    if gate_result["state"] == "denied":
-                        status = "denied"
-                    elif gate_result["state"] in ("executing", "outcome_unknown", "error"):
-                        status = "pending_reconciliation"
-                    else:
-                        status = "blocked"
-                    summary = (
-                        f"Privileged action `{descriptor['action_id']}` ended in "
-                        f"`{gate_result['state']}`. "
-                        + ("The target must be reconciled before any retry."
-                           if status == "pending_reconciliation"
-                           else "No further side effects were attempted.")
-                    )
+                    status, summary = _gate_failure(descriptor, gate_result)
                     return await self._finalize(run_id, status, summary)
             elif step["type"] == "council_review":
                 artifact_refs, missing_artifacts = _council_artifact_refs(step, steps, results)
