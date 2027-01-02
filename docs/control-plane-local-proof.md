@@ -254,6 +254,7 @@ that rejection; configure the real worker instead:
    configuration and token privately before removing anything:
 
    ```sh
+   set -eu
    ENV_BACKUP="$RALPH_PROOF_ROOT/env/agent.env.previous"
    TOKEN_BACKUP="$RALPH_PROOF_ROOT/gateway-state/worker-token.previous"
    if [ -e "$ENV_BACKUP" ] || [ -e "$TOKEN_BACKUP" ]; then
@@ -261,11 +262,15 @@ that rejection; configure the real worker instead:
      exit 1
    fi
    umask 077
-   cp -p "$RALPH_PROOF_ROOT/env/agent.env" "$ENV_BACKUP"
-   cp -p "$RALPH_PROOF_ROOT/gateway-state/worker-token" "$TOKEN_BACKUP"
-   chmod 600 "$ENV_BACKUP" "$TOKEN_BACKUP"
-   cmp -s "$RALPH_PROOF_ROOT/env/agent.env" "$ENV_BACKUP"
-   cmp -s "$RALPH_PROOF_ROOT/gateway-state/worker-token" "$TOKEN_BACKUP"
+   if ! cp -p "$RALPH_PROOF_ROOT/env/agent.env" "$ENV_BACKUP" \
+      || ! cp -p "$RALPH_PROOF_ROOT/gateway-state/worker-token" "$TOKEN_BACKUP" \
+      || ! chmod 600 "$ENV_BACKUP" "$TOKEN_BACKUP" \
+      || ! cmp -s "$RALPH_PROOF_ROOT/env/agent.env" "$ENV_BACKUP" \
+      || ! cmp -s "$RALPH_PROOF_ROOT/gateway-state/worker-token" "$TOKEN_BACKUP"; then
+     echo "backup verification failed; do not delete the live token" >&2
+     exit 1
+   fi
+   echo "rotation backups verified; keep them until rotation and worker verification finish"
    ```
 
    Both backups must exist and match the live files before deleting
