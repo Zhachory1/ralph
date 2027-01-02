@@ -362,18 +362,39 @@ def _validate_steps(steps, limits, errors):
                 errors.append(f"{step_id} policy_action must depend on exactly one upstream artifact producer")
             else:
                 producer_id = producers[0]
-                covering = [
+                root_id = producer_id
+                seen_chain = set()
+                while by_id.get(root_id, {}).get("type") == "review_cycle" and root_id not in seen_chain:
+                    seen_chain.add(root_id)
+                    parent_id = review_inputs.get(root_id)
+                    if not isinstance(parent_id, str):
+                        break
+                    root_id = parent_id
+                cycles = [
                     review_id for review_id in review_cycles
-                    if review_id != producer_id and review_covers(review_id, producer_id)
+                    if review_covers(review_id, root_id)
                 ]
-                if covering and by_id.get(producer_id, {}).get("type") != "review_cycle":
-                    errors.append(
-                        f"{step_id} policy_action must consume the review_cycle result covering its artifact"
-                    )
-                elif covering:
-                    errors.append(
-                        f"{step_id} policy_action must consume the terminal review_cycle result"
-                    )
+                if cycles:
+                    terminals = [
+                        review_id for review_id in cycles
+                        if not any(
+                            other != review_id and review_covers(other, review_id)
+                            for other in cycles
+                        )
+                    ]
+                    if len(terminals) != 1:
+                        errors.append(
+                            f"{step_id} policy_action requires one terminal review_cycle chain for its artifact"
+                        )
+                    elif producer_id != terminals[0]:
+                        if by_id.get(producer_id, {}).get("type") == "review_cycle":
+                            errors.append(
+                                f"{step_id} policy_action must consume the terminal review_cycle result"
+                            )
+                        else:
+                            errors.append(
+                                f"{step_id} policy_action must consume the review_cycle result covering its artifact"
+                            )
     return order
 
 

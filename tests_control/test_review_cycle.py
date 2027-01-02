@@ -114,6 +114,15 @@ class ReviewCycleTests(unittest.TestCase):
             validate_plan(bad)
 
         bad = cycle_plan()
+        bad["steps"].insert(2, {
+            "id": "parallel_review", "type": "review_cycle",
+            "review_roles": ["reviewer", "cfo"], "rework_role": "software_engineer",
+            "max_rounds": 1, "objective": "Parallel review", "needs": ["implement"],
+        })
+        with self.assertRaisesRegex(PlanValidationError, "one terminal review_cycle chain"):
+            validate_plan(bad)
+
+        bad = cycle_plan()
         bad["steps"][0]["role"] = {"unexpected": "object"}
         with self.assertRaisesRegex(PlanValidationError, "unregistered role"):
             validate_plan(bad)
