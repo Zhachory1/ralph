@@ -54,9 +54,9 @@ class CouncilFailure(Exception):
         self.cleanup_unverified = cleanup_unverified
 
 
-async def _drain_council_handles(handles):
+async def _drain_council_handles(handles, wait_fn=None):
     try:
-        done, pending = await asyncio.wait(handles, return_when=asyncio.FIRST_EXCEPTION)
+        done, pending = await (wait_fn or workflow.wait)(handles, return_when="FIRST_EXCEPTION")
     except BaseException:
         for handle in handles:
             if not handle.done():

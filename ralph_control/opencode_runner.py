@@ -45,9 +45,10 @@ def opencode_config(base_url, model_id):
     }, indent=2)
 
 
-def _docker_command(workspace, config_dir, objective, image, name, network, script):
-    prompt = ("Edit RESULT.md in the current workspace so it clearly states this assignment objective: "
-              + objective + "\nKeep the file short and finish.")
+def _docker_command(workspace, config_dir, objective, image, name, network, script, prompt=None):
+    if prompt is None:
+        prompt = ("Edit RESULT.md in the current workspace so it clearly states this assignment objective: "
+                  + objective + "\nKeep the file short and finish.")
     return [
         "docker", "run", "--rm", "--read-only", "--network", network,
         "--name", name, "--tmpfs", "/tmp", "--user", f"{os.getuid()}:{os.getgid()}",
@@ -129,6 +130,112 @@ def commit_trusted_result(trusted, workspace, initial=INITIAL_RESULT):
     if bundle.returncode != 0 or not bundle.stdout:
         raise WorkerError("could not create OpenCode artifact bundle")
     return revision, bundle.stdout
+
+
+COUNCIL_SCRIPT = r"""
+set -eu
+mkdir -p "$HOME/.config/opencode"
+cp /ralph-config/opencode.jsonc "$HOME/.config/opencode/opencode.jsonc"
+cd /workspace
+opencode run --format json --model ralph/worker --auto "$PROMPT"
+"""
+
+
+def _read_council_result(workspace, role):
+    path = Path(workspace) / "COUNCIL.json"
+    try:
+        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        raise WorkerError("OpenCode COUNCIL.json is missing or is a symlink") from None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise WorkerError("OpenCode COUNCIL.json is not a regular file")
+        with os.fdopen(fd, "rb", closefd=False) as file:
+            data = file.read(65537)
+        if len(data) > 65536:
+            raise WorkerError("OpenCode COUNCIL.json is too large")
+    finally:
+        os.close(fd)
+    try:
+        value = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise WorkerError("OpenCode COUNCIL.json is invalid") from None
+    if (not isinstance(value, dict) or value.get("role") != role
+            or not isinstance(value.get("finding"), str) or not value["finding"].strip()
+            or len(value["finding"]) > 4000 or type(value.get("blocking")) is not bool):
+        raise WorkerError("OpenCode council result is invalid")
+    return {"role": role, "finding": value["finding"].strip(), "blocking": value["blocking"]}
+
+
+def run_opencode_council(role, objective, workspace_root, image, model_id, gateway_url,
+                         gateway_token, cancel_event=None, container_name=None, network="none",
+                         gateway_container=None, deadline_seconds=150, script=COUNCIL_SCRIPT):
+    if not isinstance(role, str) or not role or not isinstance(objective, str) or not objective.strip():
+        raise WorkerError("council assignment is invalid")
+    if not gateway_token or not gateway_url or not model_id:
+        raise WorkerError("gateway URL, token, and model are required")
+    _verify_worker_network(network, gateway_container)
+    _check_cancel(cancel_event)
+    workspace_root = Path(workspace_root)
+    workspace_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    workspace = Path(tempfile.mkdtemp(prefix="ralph-opencode-council-", dir=workspace_root))
+    config_dir = Path(tempfile.mkdtemp(prefix="ralph-council-config-", dir=workspace_root))
+    name = container_name or ("ralph-worker-" + uuid.uuid4().hex[:16])
+    process = None
+    result = None
+    result_error = None
+    cleanup_error = None
+    try:
+        (config_dir / "opencode.jsonc").write_text(opencode_config(gateway_url, model_id), encoding="utf-8")
+        os.chmod(config_dir / "opencode.jsonc", 0o600)
+        (workspace / "COUNCIL.json").write_text(
+            '{"role":"","finding":"","blocking":false}\n', encoding="utf-8"
+        )
+        prompt = ("You are a read-only council reviewer serving as role: " + role + ".\n"
+                  "Review this objective: " + objective + "\n"
+                  "Edit the existing COUNCIL.json file in the current workspace so it contains valid JSON "
+                  "with role set exactly to this role, a concise finding with no secrets, and a boolean blocking. "
+                  "Do not modify any other file. Finish after editing COUNCIL.json.")
+        env = {key: value for key, value in os.environ.items() if key in ("PATH", "DOCKER_HOST", "DOCKER_CONFIG")}
+        env["RALPH_GATEWAY_TOKEN"] = gateway_token
+        command = _docker_command(workspace, config_dir, objective, image, name, network, script, prompt=prompt)
+        process = subprocess.Popen(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        deadline = time.monotonic() + deadline_seconds
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                process.kill(); process.communicate(); raise WorkerError("worker cancelled")
+            if time.monotonic() > deadline:
+                process.kill(); process.communicate(); raise WorkerError("worker timed out")
+            try:
+                stdout, _ = process.communicate(timeout=0.25)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        if process.returncode != 0:
+            raise WorkerError("OpenCode council worker failed")
+        _check_cancel(cancel_event)
+        result = _read_council_result(workspace, role)
+        result["objective"] = objective
+    except BaseException as error:
+        result_error = error
+    finally:
+        if process is not None and process.poll() is None:
+            process.kill(); process.communicate()
+        try:
+            _stop_container(name)
+        except (WorkerError, subprocess.SubprocessError) as error:
+            cleanup_error = error
+        if cleanup_error is None:
+            for directory in (workspace, config_dir):
+                shutil.rmtree(directory, ignore_errors=True)
+    if cleanup_error is not None:
+        if result_error is not None:
+            raise WorkerError(f"{result_error}; container cleanup unverified: {cleanup_error}") from result_error
+        raise cleanup_error
+    if result_error is not None:
+        raise result_error
+    return result
 
 
 def run_opencode_assignment(objective, workspace_root, artifact_root, image, model_id,
