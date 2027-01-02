@@ -79,6 +79,7 @@ CHECK_KINDS = {
     "artifact.text_contains": {"version": "1", "parameters": ("path", "text")},
 }
 MAX_CHECK_TEXT = 500
+MAX_WAIT_SECONDS = 3600
 MAX_ARTIFACT_PATH = 240
 ARTIFACT_PATH_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,239}")
 
@@ -299,6 +300,15 @@ def _validate_steps(steps, limits, errors):
             _text(step.get("objective"), MAX_OBJECTIVE, f"{step_id}.objective", errors)
             if not needs:
                 errors.append(f"{step_id} must depend on an upstream artifact producer")
+        elif kind == "wait":
+            if set(step) - {"id", "type", "kind", "objective", "seconds", "needs"}:
+                errors.append(f"{step_id} has unsupported fields for wait")
+            if step.get("kind") != "timer":
+                errors.append(f"{step_id}.kind must be timer")
+            seconds = step.get("seconds")
+            if type(seconds) is not int or not 1 <= seconds <= MAX_WAIT_SECONDS:
+                errors.append(f"{step_id}.seconds must be an integer between 1 and {MAX_WAIT_SECONDS}")
+            _text(step.get("objective"), MAX_OBJECTIVE, f"{step_id}.objective", errors)
         elif kind == "human_question":
             if set(step) - {"id", "type", "question", "choices", "needs"}:
                 errors.append(f"{step_id} has unsupported fields for human_question")
@@ -363,9 +373,9 @@ def _validate_steps(steps, limits, errors):
             label = "council" if step.get("type") == "council_review" else "review_cycle"
             for dependency in dependencies.get(step_id, []):
                 target = by_id.get(dependency)
-                if target is not None and target.get("type") not in ("agent_task", "council_review", "review_cycle"):
+                if target is not None and target.get("type") not in ("agent_task", "council_review", "review_cycle", "wait"):
                     errors.append(
-                        f"{step_id} {label} dependency {dependency} must be an agent_task, council_review, or review_cycle step"
+                        f"{step_id} {label} dependency {dependency} must be an agent_task, council_review, review_cycle, or wait step"
                     )
         if step.get("type") == "review_cycle":
             producers = [
@@ -378,9 +388,9 @@ def _validate_steps(steps, limits, errors):
             for dependency in dependencies.get(step_id, []):
                 target = by_id.get(dependency)
                 if target is not None and target.get("type") not in (
-                        "agent_task", "council_review", "review_cycle"):
+                        "agent_task", "council_review", "review_cycle", "wait"):
                     errors.append(
-                        f"{step_id} check dependency {dependency} must be an agent_task, council_review, or review_cycle step"
+                        f"{step_id} check dependency {dependency} must be an agent_task, council_review, review_cycle, or wait step"
                     )
             producers = [
                 dependency for dependency in dependencies.get(step_id, [])

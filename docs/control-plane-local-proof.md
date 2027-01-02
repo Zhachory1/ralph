@@ -13,7 +13,8 @@ credentials, or remote deployment.
   not authority.
 - `ralph_control/plans.py` — strict plan schema, role/step registries
   (including bounded `review_cycle`, durable `human_question` choices, and
-  deterministic registered `check` steps), dependency/limit validation,
+  deterministic registered `check` steps, and bounded durable `wait` timer
+  steps), dependency/limit validation,
   registered Feature Delivery, ML Experiments, Incident Management, and
   Investigation/Spike templates, and a fixture planner for synthesized plans
   that require owner acceptance.
@@ -21,7 +22,8 @@ credentials, or remote deployment.
   artifacts, actions, question bindings, Tuff events, and execution receipts.
 - `ralph_control/workflows.py`, `activities.py`, `worker.py` — generic Temporal
   plan interpreter, parallel council-review fan-out with recorded findings,
-  bounded `review_cycle` review/rework with artifact-backed rework, gate child
+  bounded `review_cycle` review/rework with artifact-backed rework, durable
+  timer `wait` steps recorded as progress comments, gate child
   workflow, and separate control/agent/gate task queues.
 - `ralph_control/tuff.py` — narrow Tuff MCP adapter for explicit questions,
   durable answers, comments, and marker reconciliation that requires the exact
