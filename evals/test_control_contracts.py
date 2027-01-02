@@ -82,8 +82,13 @@ class PlanContractTests(unittest.TestCase):
         plan = choose_plan(self.request())
         self.assertEqual(plan["origin"], "template")
         self.assertFalse(plan["acceptance_required"])
+        self.assertIn("Ship a small proof feature", plan["steps"][0]["objective"])
         self.assertEqual(validate_plan(plan), ["implement", "publish"])
         self.assertEqual(plan_digest(plan), plan_digest(copy.deepcopy(plan)))
+        custom = copy.deepcopy(plan)
+        custom["steps"][0]["role"] = "admin"
+        with self.assertRaises(PlanValidationError):
+            validate_plan(custom)
 
     def test_synthesized_plan_requires_acceptance(self):
         plan = choose_plan(self.request(category="unknown", objective="Investigate a flaky job"))
@@ -177,6 +182,18 @@ class PlanContractTests(unittest.TestCase):
         request["plan_draft"] = {"approved": True, "steps": []}
         with self.assertRaises(PlanValidationError):
             choose_plan(request)
+
+    def test_supplied_draft_cannot_impersonate_template_without_acceptance(self):
+        template = choose_plan(self.request())
+        request = self.request(category="unknown", objective="Do the thing")
+        request["plan_draft"] = template
+        with self.assertRaisesRegex(PlanValidationError, "synthesized plans requiring owner acceptance"):
+            choose_plan(request)
+
+    def test_template_accepts_maximum_length_objective(self):
+        plan = choose_plan(self.request(objective="x" * 2000))
+        self.assertEqual(plan["steps"][0]["objective"], "x" * 2000)
+        validate_plan(plan)
 
 
 class ActionAndDecisionTests(unittest.TestCase):
