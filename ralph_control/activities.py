@@ -271,6 +271,8 @@ async def run_agent_activity(payload):
             _required_env("RALPH_GATEWAY_TOKEN"), cancel_event,
             network=os.environ.get("RALPH_WORKER_NETWORK", "none"),
             gateway_container=os.environ.get("RALPH_GATEWAY_CONTAINER", ""),
+            role=payload["role"],
+            input_root=os.environ.get("RALPH_EVIDENCE_DIR"),
         ))
     else:
         image = os.environ.get("RALPH_WORKER_IMAGE", "alpine/git:2.56.1")
@@ -300,6 +302,14 @@ async def run_agent_activity(payload):
     return result
 
 
+def _check_fixture_council(payload):
+    if payload.get("artifact_refs") or payload.get("publish_bound"):
+        raise ApplicationError(
+            "fixture council cannot review artifacts or satisfy a publish-bound run",
+            type="FixtureCouncilRejected", non_retryable=True,
+        )
+
+
 @activity.defn
 async def run_council_activity(payload):
     import threading
@@ -315,8 +325,11 @@ async def run_council_activity(payload):
             os.environ.get("RALPH_GATEWAY_URL", "http://ralph-gateway-proof:8788/api/v1"),
             _required_env("RALPH_GATEWAY_TOKEN"), cancel_event,
             gateway_container=os.environ.get("RALPH_GATEWAY_CONTAINER", ""),
+            artifact_refs=payload.get("artifact_refs"),
+            artifact_root=_required_env("RALPH_ARTIFACT_DIR"),
         ))
     else:
+        _check_fixture_council(payload)
         image = os.environ.get("RALPH_WORKER_IMAGE", "alpine/git:2.56.1")
         worker = asyncio.create_task(asyncio.to_thread(
             run_fixture_council, payload["role"], payload["objective"], workspace_root, image, cancel_event,

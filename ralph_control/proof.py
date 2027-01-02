@@ -137,13 +137,15 @@ def bootstrap(root):
         "proof_root": str(root),
         "artifact_dir": str(root / "artifacts"),
         "workspace_dir": str(root / "workspaces"),
+        "evidence_dir": str(root / "evidence"),
         "bare_repo": str(root / "bare" / "proof-main.git"),
         "worker_image": os.environ.get("RALPH_WORKER_IMAGE", "alpine/git:2.56.1"),
         "temporal_address": os.environ.get("RALPH_TEMPORAL_ADDRESS", TEMPORAL_ADDRESS),
         "temporal_namespace": os.environ.get("RALPH_TEMPORAL_NAMESPACE", TEMPORAL_NAMESPACE),
         "control_database_url": dsn,
     })
-    for directory in (state["artifact_dir"], state["workspace_dir"], str(Path(state["bare_repo"]).parent)):
+    for directory in (state["artifact_dir"], state["workspace_dir"], state["evidence_dir"],
+                      str(Path(state["bare_repo"]).parent)):
         Path(directory).mkdir(parents=True, exist_ok=True, mode=0o700)
     if not Path(state["bare_repo"]).exists():
         subprocess.run(["git", "init", "--bare", "-q", state["bare_repo"]], check=True)
@@ -168,6 +170,7 @@ def bootstrap(root):
         root / "env" / "agent.env",
         common
         + f"RALPH_WORKSPACE_DIR={shlex.quote(state['workspace_dir'])}\n"
+        + f"RALPH_EVIDENCE_DIR={shlex.quote(state['evidence_dir'])}\n"
         + f"RALPH_WORKER_IMAGE={shlex.quote(state['worker_image'])}\n",
     )
     targets = json.dumps({

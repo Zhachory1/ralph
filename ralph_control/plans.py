@@ -60,6 +60,11 @@ ROLE_REGISTRY = {
         "capabilities": {"artifact.write"},
         "read_only": True,
     },
+    "researcher": {
+        "version": "1",
+        "capabilities": {"artifact.write", "propose_action"},
+        "read_only": True,
+    },
     "reviewer": {
         "version": "1",
         "capabilities": {"artifact.read", "findings.write"},
@@ -100,7 +105,54 @@ TEMPLATES = {
             "max_workers": 2,
             "max_spend_cents": 100,
         },
-    }
+    },
+    ("ml-experiment", 1): {
+        "schema_version": SCHEMA_VERSION,
+        "plan_id": "ml-experiment",
+        "plan_version": 1,
+        "origin": "template",
+        "template": {"id": "ml-experiment", "version": 1},
+        "acceptance_required": False,
+        "steps": [
+            {"id": "implement", "type": "agent_task", "role": "software_engineer",
+             "objective": "Implement the requested ML experiment change in the isolated workspace."},
+            {"id": "review", "type": "council_review", "review_roles": ["reviewer", "sre"],
+             "objective": "Review experiment reproducibility, risk, and evaluation evidence.", "needs": ["implement"]},
+            {"id": "publish", "type": "policy_action", "kind": "git.publish_branch",
+             "target": "proof-main", "branch": "ralph-proof", "needs": ["implement", "review"]},
+        ],
+        "limits": {"max_steps": 4, "max_attempts": 2, "max_workers": 2, "max_spend_cents": 150},
+    },
+    ("incident-management", 1): {
+        "schema_version": SCHEMA_VERSION,
+        "plan_id": "incident-management",
+        "plan_version": 1,
+        "origin": "template",
+        "template": {"id": "incident-management", "version": 1},
+        "acceptance_required": False,
+        "steps": [
+            {"id": "implement", "type": "agent_task", "role": "sre",
+             "objective": "Mitigate the incident and document evidence in the isolated workspace."},
+            {"id": "publish", "type": "policy_action", "kind": "git.publish_branch",
+             "target": "proof-main", "branch": "ralph-proof", "needs": ["implement"]},
+        ],
+        "limits": {"max_steps": 4, "max_attempts": 2, "max_workers": 2, "max_spend_cents": 150},
+    },
+    ("investigation-spike", 1): {
+        "schema_version": SCHEMA_VERSION,
+        "plan_id": "investigation-spike",
+        "plan_version": 1,
+        "origin": "template",
+        "template": {"id": "investigation-spike", "version": 1},
+        "acceptance_required": False,
+        "steps": [
+            {"id": "implement", "type": "agent_task", "role": "researcher",
+             "objective": "Investigate the question and document findings in the isolated workspace."},
+            {"id": "review", "type": "council_review", "review_roles": ["reviewer", "project_manager"],
+             "objective": "Review the investigation evidence and recommendation.", "needs": ["implement"]},
+        ],
+        "limits": {"max_steps": 4, "max_attempts": 2, "max_workers": 2, "max_spend_cents": 100},
+    },
 }
 
 
@@ -204,6 +256,15 @@ def _validate_steps(steps, limits, errors):
             if dependency == step_id:
                 errors.append(f"{step_id} depends on itself")
 
+    for step_id, step in by_id.items():
+        if step.get("type") == "council_review":
+            for dependency in dependencies.get(step_id, []):
+                target = by_id.get(dependency)
+                if target is not None and target.get("type") not in ("agent_task", "council_review"):
+                    errors.append(
+                        f"{step_id} council dependency {dependency} must be an agent_task or council_review step"
+                    )
+
     # Kahn's algorithm both rejects cycles and states a deterministic order.
     order = []
     remaining = {key: set(value) for key, value in dependencies.items()}
@@ -250,27 +311,31 @@ def validate_plan(plan, organization_limits=None):
         errors.append("origin must be template or synthesized")
     if origin == "template":
         template = plan.get("template")
-        if (not isinstance(template, dict)
-                or template not in ({"id": "feature-delivery", "version": 1},)):
+        template_key = (template.get("id"), template.get("version")) if isinstance(template, dict) else None
+        if template_key not in TEMPLATES:
             errors.append("template must identify a registered template and version")
+            definition = None
         elif plan.get("acceptance_required") is not False:
             errors.append("template plan must not require synthesized-plan acceptance")
-        definition = TEMPLATES[("feature-delivery", 1)]
-        if plan.get("plan_id") != definition["plan_id"] or plan.get("plan_version") != definition["plan_version"]:
-            errors.append("template plan id/version does not match its template")
-        # A template cannot change steps, roles, dependencies, or gates; its
-        # agent objectives carry the request's content and may vary.
-        plan_shape = [
-            {k: v for k, v in step.items() if not (step.get("type") == "agent_task" and k == "objective")}
-            for step in (plan.get("steps") if isinstance(plan.get("steps"), list) else [])
-            if isinstance(step, dict)
-        ]
-        definition_shape = [
-            {k: v for k, v in step.items() if not (step.get("type") == "agent_task" and k == "objective")}
-            for step in definition["steps"]
-        ]
-        if plan_shape != definition_shape:
-            errors.append("template steps do not match the registered template")
+            definition = TEMPLATES[template_key]
+        else:
+            definition = TEMPLATES[template_key]
+        if definition is not None:
+            if plan.get("plan_id") != definition["plan_id"] or plan.get("plan_version") != definition["plan_version"]:
+                errors.append("template plan id/version does not match its template")
+            # A template cannot change steps, roles, dependencies, or gates; its
+            # agent objectives carry the request's content and may vary.
+            plan_shape = [
+                {k: v for k, v in step.items() if not (step.get("type") == "agent_task" and k == "objective")}
+                for step in (plan.get("steps") if isinstance(plan.get("steps"), list) else [])
+                if isinstance(step, dict)
+            ]
+            definition_shape = [
+                {k: v for k, v in step.items() if not (step.get("type") == "agent_task" and k == "objective")}
+                for step in definition["steps"]
+            ]
+            if plan_shape != definition_shape:
+                errors.append("template steps do not match the registered template")
     elif origin == "synthesized":
         if plan.get("template") is not None:
             errors.append("synthesized plan cannot claim a template")
@@ -294,11 +359,21 @@ def effective_step_limits(plan, step):
     return dict(step.get("limits", plan["limits"]))
 
 
-def feature_delivery_plan(request):
-    definition = copy.deepcopy(TEMPLATES[("feature-delivery", 1)])
+def template_plan(template_id, request):
+    definition = copy.deepcopy(TEMPLATES[(template_id, 1)])
     definition["objective"] = request["objective"]
-    definition["steps"][0]["objective"] = request["objective"]
+    for step in definition["steps"]:
+        if step.get("type") == "agent_task":
+            if ROLE_REGISTRY[step["role"]]["read_only"]:
+                prefix = step["objective"].rstrip() + "\nRequest: "
+                step["objective"] = prefix + request["objective"][:MAX_OBJECTIVE - len(prefix)]
+            else:
+                step["objective"] = request["objective"]
     return definition
+
+
+def feature_delivery_plan(request):
+    return template_plan("feature-delivery", request)
 
 
 def synthesize_plan(request):
@@ -353,8 +428,8 @@ def synthesize_plan(request):
 def choose_plan(request):
     """Choose the known template or ask the fixture planner for a new plan."""
     category = request.get("category")
-    if category == "feature-delivery":
-        plan = feature_delivery_plan(request)
+    if category in ("feature-delivery", "ml-experiment", "incident-management", "investigation-spike"):
+        plan = template_plan(category, request)
     elif isinstance(request.get("plan_draft"), dict):
         plan = copy.deepcopy(request["plan_draft"])
         if plan.get("origin") != "synthesized" or plan.get("acceptance_required") is not True:

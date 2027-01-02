@@ -110,30 +110,94 @@ exact action question. Deny either question to verify no side effect.
 
 ## Model gateway boundary
 
-`ralph_control/model_gateway.py` is the host-side OpenRouter proxy for future
-OpenCode workers. The host holds the provider key, accepts only a worker's
-short-lived gateway token, enforces an explicit model allowlist, and replaces
-the token with the provider key upstream. The worker never receives the
-OpenRouter credential.
+`ralph_control/model_gateway.py` is the OpenRouter proxy for OpenCode workers.
+The gateway process holds the provider key, accepts only a worker's short-lived
+gateway token, enforces an explicit model allowlist, persists a durable request
+budget, and replaces the token with the provider key upstream. The worker never
+receives the OpenRouter credential.
+
+For worker runs the gateway must be a named Docker container. OpenCode workers
+require `RALPH_WORKER_NETWORK` to name a confined internal Docker network and
+`RALPH_GATEWAY_CONTAINER` to name its sole endpoint (the gateway container);
+the ordinary Docker bridge and any network with another endpoint are refused.
+The gateway process must bind inside the container to `0.0.0.0`; the default
+`127.0.0.1` only works for a host process and is unreachable from the worker.
+The gateway container also needs a second, non-internal network for upstream
+OpenRouter egress.
+
+From the repository root, create the networks and start the gateway container:
 
 ```sh
-# Private local file (mode 600, never in Git):
-#   RALPH_OPENROUTER_API_KEY_FILE=/absolute/private/openrouter-key
-#   RALPH_GATEWAY_TOKEN=<ephemeral worker token>
-#   RALPH_GATEWAY_ALLOWED_MODELS=provider/model-id
-#   RALPH_GATEWAY_USAGE_FILE=/absolute/private/gateway-usage.json
-#   RALPH_GATEWAY_MAX_REQUESTS=20
-# Worker env also requires RALPH_GATEWAY_CONTAINER=<gateway container name>
-# and RALPH_WORKER_NETWORK=<internal network containing only that gateway>.
-.venv/bin/python -m ralph_control.model_gateway
+set -eu
+NET=ralph-worker-proof
+GW=ralph-gateway-proof
+EGRESS=ralph-gateway-egress
+MODEL="provider/model-id"   # replace with the exact allowed provider/model ID
+docker network inspect "$NET" >/dev/null 2>&1 || docker network create --internal "$NET"
+docker network inspect "$EGRESS" >/dev/null 2>&1 || docker network create "$EGRESS"
+mkdir -p "$RALPH_PROOF_ROOT/gateway-state"
+# Private files (mode 600, never in Git):
+#   $RALPH_PROOF_ROOT/gateway-state/openrouter-key  (provider key)
+#   $RALPH_PROOF_ROOT/gateway-state/worker-token    (created below)
+#   $RALPH_PROOF_ROOT/gateway-state/usage.json      (created by gateway)
+WORKER_TOKEN_FILE="$RALPH_PROOF_ROOT/gateway-state/worker-token"
+if [ ! -s "$WORKER_TOKEN_FILE" ]; then
+  (umask 077; openssl rand -hex 24 > "$WORKER_TOKEN_FILE")
+fi
+WORKER_TOKEN="$(cat "$WORKER_TOKEN_FILE")"
+# Explicit replacement: remove only a present container and stop on any
+# failure. The token file is reused so retries keep the same token.
+if docker container inspect "$GW" >/dev/null 2>&1; then
+  docker rm -f "$GW"
+fi
+docker run -d --name "$GW" --network "$EGRESS" \
+  --read-only --tmpfs /tmp --user "$(id -u):$(id -g)" \
+  --mount "type=bind,src=$PWD,dst=/app,readonly" \
+  --mount "type=bind,src=$RALPH_PROOF_ROOT/gateway-state/openrouter-key,dst=/run/secrets/openrouter-key,readonly" \
+  --mount "type=bind,src=$RALPH_PROOF_ROOT/gateway-state,dst=/state" \
+  --workdir /app \
+  --env RALPH_GATEWAY_HOST=0.0.0.0 \
+  --env RALPH_GATEWAY_PORT=8788 \
+  --env RALPH_OPENROUTER_API_KEY_FILE=/run/secrets/openrouter-key \
+  --env RALPH_GATEWAY_TOKEN="$WORKER_TOKEN" \
+  --env RALPH_GATEWAY_ALLOWED_MODELS="$MODEL" \
+  --env RALPH_GATEWAY_USAGE_FILE=/state/usage.json \
+  --env RALPH_GATEWAY_MAX_REQUESTS=20 \
+  python:3.12-slim python -m ralph_control.model_gateway
+docker network connect "$NET" "$GW"
+# Probe from the worker network: a valid token reaches model validation (403);
+# a stale/wrong token returns 401 and stops setup before the worker switches.
+docker run --rm -i --network "$NET" --env RALPH_GATEWAY_TOKEN="$WORKER_TOKEN" \
+  python:3.12-slim python - <<'PY'
+import json, os, urllib.error, urllib.request
+request = urllib.request.Request(
+    "http://ralph-gateway-proof:8788/api/v1/chat/completions",
+    data=json.dumps({"model": "__token_probe__", "messages": []}).encode(),
+    headers={"Authorization": "Bearer " + os.environ["RALPH_GATEWAY_TOKEN"],
+             "Content-Type": "application/json"},
+    method="POST",
+)
+try:
+    with urllib.request.urlopen(request, timeout=5) as response:
+        raise SystemExit(f"unexpected HTTP {response.status}")
+except urllib.error.HTTPError as error:
+    if error.code != 403:
+        raise SystemExit(f"gateway token probe failed with HTTP {error.code}")
+    print("gateway token accepted")
+PY
 ```
+
+The non-internal `$EGRESS` network gives the gateway upstream connectivity
+(`https://openrouter.ai/api/v1/chat/completions` by default). The internal
+`$NET` network gives workers only the gateway endpoint; workers cannot egress
+elsewhere. The gateway is not published on host ports. For a direct host-only
+test, `.venv/bin/python -m ralph_control.model_gateway` still works on
+`127.0.0.1`, but OpenCode worker runs will reject it because it is not the sole
+container on an internal network.
 
 The gateway filters the forwarded body to an explicit chat-completion field
 allowlist (stripping OpenRouter routing/fallback fields) and persists a durable
-request budget in the usage file. OpenCode workers require
-`RALPH_WORKER_NETWORK` to name a confined internal Docker network and
-`RALPH_GATEWAY_CONTAINER` to name its sole endpoint (the gateway container);
-the ordinary Docker bridge and any network with another endpoint are refused. No `.git` directory is mounted into the
+request budget in the usage file. No `.git` directory is mounted into the
 worker: only a validated `RESULT.md` is copied into a host-owned trusted
 repository before the host commits and bundles it.
 
@@ -151,6 +215,120 @@ commit `c8eba0665580d44fbf41a49525c8e23356f908aa`, and the generated artifact
 bundle was fetched and inspected. The temporary exported key, gateway token,
 process, and test artifacts were deleted after the test; the stored OpenCode
 credential was not changed.
+
+## OpenCode worker setup for council templates
+
+Fixture mode is deliberately rejected for artifact-backed council reviews and
+for any council in a publish-bound plan, so the ML Experiments and
+Investigation/Spike templates require the OpenCode worker path. Do not weaken
+that rejection; configure the real worker instead:
+
+1. Start the gateway container, its `$EGRESS` network, and the internal
+   `$NET` network from the section above. The gateway image mounts this
+   repository at `/app`, binds `0.0.0.0:8788`, and is connected to `$NET` as
+   `ralph-gateway-proof`. Only the gateway container receives the provider key.
+2. Append these private values once to `$RALPH_PROOF_ROOT/env/agent.env`
+   (mode 600, never in Git). Set `MODEL` to the exact same model ID used for
+   `RALPH_GATEWAY_ALLOWED_MODELS` above; the token is read from the private
+   file written during gateway startup:
+
+   ```sh
+   MODEL="provider/model-id"   # replace with the exact gateway allowlist ID
+   WORKER_TOKEN="$(cat "$RALPH_PROOF_ROOT/gateway-state/worker-token")"
+   umask 077
+   cat >> "$RALPH_PROOF_ROOT/env/agent.env" <<EOF
+   RALPH_WORKER_MODE=opencode
+   RALPH_OPENCODE_IMAGE=ghcr.io/anomalyco/opencode:2.4.5
+   RALPH_OPENCODE_MODEL=$MODEL
+   RALPH_GATEWAY_URL="http://ralph-gateway-proof:8788/api/v1"
+   RALPH_GATEWAY_TOKEN=$WORKER_TOKEN
+   RALPH_WORKER_NETWORK=ralph-worker-proof
+   RALPH_GATEWAY_CONTAINER=ralph-gateway-proof
+   RALPH_EVIDENCE_DIR="$RALPH_PROOF_ROOT/evidence"
+   EOF
+   ```
+
+   The appended entries override the bootstrap defaults when the file is
+   sourced; append them only once to avoid duplicates. To rotate the worker
+   token later, pause new worker jobs and preserve the previous gateway
+   configuration and token privately before removing anything:
+
+   ```sh
+   set -eu
+   ENV_BACKUP="$RALPH_PROOF_ROOT/env/agent.env.previous"
+   TOKEN_BACKUP="$RALPH_PROOF_ROOT/gateway-state/worker-token.previous"
+   if [ -e "$ENV_BACKUP" ] || [ -e "$TOKEN_BACKUP" ]; then
+     echo "existing rotation backups present; verify or remove them explicitly" >&2
+     exit 1
+   fi
+   umask 077
+   if ! cp -p "$RALPH_PROOF_ROOT/env/agent.env" "$ENV_BACKUP" \
+      || ! cp -p "$RALPH_PROOF_ROOT/gateway-state/worker-token" "$TOKEN_BACKUP" \
+      || ! chmod 600 "$ENV_BACKUP" "$TOKEN_BACKUP" \
+      || ! cmp -s "$RALPH_PROOF_ROOT/env/agent.env" "$ENV_BACKUP" \
+      || ! cmp -s "$RALPH_PROOF_ROOT/gateway-state/worker-token" "$TOKEN_BACKUP"; then
+     echo "backup verification failed; do not delete the live token" >&2
+     exit 1
+   fi
+   echo "rotation backups verified; keep them until rotation and worker verification finish"
+   ```
+
+   Both backups must exist and match the live files before deleting
+   `$RALPH_PROOF_ROOT/gateway-state/worker-token`. Never overwrite an existing
+   backup pair on retry; inspect it first and remove it only when deliberately
+   starting a fresh rotation. Record the previous `MODEL`/allowlist values from
+   the saved env file. Remove `$RALPH_PROOF_ROOT/gateway-state/worker-token`,
+   rerun the gateway container setup, and wait for the probe to print
+   `gateway token accepted`. If replacement, network attach, or the probe
+   fails, restore the old token from `$TOKEN_BACKUP` and rerun the gateway
+   setup with the previous gateway parameters, then wait for the probe to
+   accept the old token again before resuming worker jobs; leave `agent.env`
+   on the previous values.
+
+   Only after the new token probe succeeds, update the `RALPH_GATEWAY_TOKEN`
+   and `RALPH_OPENCODE_MODEL` lines in `agent.env`, restart the agent worker,
+   and verify work resumes. If that restart or post-switch worker verification
+   fails, stop the agent worker, restore `agent.env` from `$ENV_BACKUP`, restore
+   the token from `$TOKEN_BACKUP`, rerun the gateway setup with the previous
+   gateway parameters, wait for the old-token probe to succeed, then restart
+   and verify the old worker before resuming jobs. Never switch `agent.env`
+   while an old gateway container may still be serving the previous token, and
+   remove the `.previous` copies only after the rotation and worker
+   verification succeed.
+
+3. For Investigation/Spike, stage only approved, non-secret project or
+   evidence files in `$RALPH_PROOF_ROOT/evidence/` before submitting. The
+   researcher runs read-only: `/inputs` is mounted read-only, its workspace is
+   read-only except for `RESULT.md`, and an empty evidence directory is
+   rejected. Never stage credentials or unrelated private material.
+4. Restart the agent worker after updating its environment so it loads the new
+   `RALPH_WORKER_MODE`, gateway, network, and evidence settings:
+
+   ```sh
+   set -a; . "$RALPH_PROOF_ROOT/env/agent.env"; set +a
+   .venv/bin/python -m ralph_control.worker --role agent
+   ```
+
+   Keep the control and gate workers running from their own env files. Submit
+   only after the restarted agent worker is connected to Temporal.
+5. Submit the template and inspect the run as usual:
+
+   ```sh
+   .venv/bin/python -m ralph_control.proof submit --root "$RALPH_PROOF_ROOT" \
+     --category ml-experiment --objective "Local proof: evaluate the change"
+   .venv/bin/python -m ralph_control.proof submit --root "$RALPH_PROOF_ROOT" \
+     --category investigation-spike --objective "Local proof: investigate the job"
+   ```
+
+For ML Experiments, the council reviewers receive the implement commit extracted
+from its verified bundle at `/review/implement/` read-only; missing or tampered
+artifacts fail before publication, and any blocking finding halts the gate.
+For Investigation/Spike, the researcher reads staged evidence at `/inputs` and
+writes only findings to `RESULT.md`; its review council inspects that evidence
+artifact at `/review/implement/`. The OpenCode-backed template path is covered
+by control tests for artifact mounts, read-only role mounts, evidence staging,
+fixture rejection, and template ordering; a separate paid live model run is
+still required before claiming live template execution.
 
 ## Checks run locally
 
