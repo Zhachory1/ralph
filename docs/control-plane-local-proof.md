@@ -128,6 +128,7 @@ OpenRouter egress.
 From the repository root, create the networks and start the gateway container:
 
 ```sh
+set -eu
 NET=ralph-worker-proof
 GW=ralph-gateway-proof
 EGRESS=ralph-gateway-egress
@@ -144,9 +145,11 @@ if [ ! -s "$WORKER_TOKEN_FILE" ]; then
   (umask 077; openssl rand -hex 24 > "$WORKER_TOKEN_FILE")
 fi
 WORKER_TOKEN="$(cat "$WORKER_TOKEN_FILE")"
-# Explicit replacement: the old gateway is removed before the new one starts,
-# and the token file is reused so retries keep the same token.
-docker rm -f "$GW" >/dev/null 2>&1 || true
+# Explicit replacement: remove only a present container and stop on any
+# failure. The token file is reused so retries keep the same token.
+if docker container inspect "$GW" >/dev/null 2>&1; then
+  docker rm -f "$GW"
+fi
 docker run -d --name "$GW" --network "$EGRESS" \
   --read-only --tmpfs /tmp --user "$(id -u):$(id -g)" \
   --mount "type=bind,src=$PWD,dst=/app,readonly" \
@@ -162,6 +165,26 @@ docker run -d --name "$GW" --network "$EGRESS" \
   --env RALPH_GATEWAY_MAX_REQUESTS=20 \
   python:3.12-slim python -m ralph_control.model_gateway
 docker network connect "$NET" "$GW"
+# Probe from the worker network: a valid token reaches model validation (403);
+# a stale/wrong token returns 401 and stops setup before the worker switches.
+docker run --rm -i --network "$NET" --env RALPH_GATEWAY_TOKEN="$WORKER_TOKEN" \
+  python:3.12-slim python - <<'PY'
+import json, os, urllib.error, urllib.request
+request = urllib.request.Request(
+    "http://ralph-gateway-proof:8788/api/v1/chat/completions",
+    data=json.dumps({"model": "__token_probe__", "messages": []}).encode(),
+    headers={"Authorization": "Bearer " + os.environ["RALPH_GATEWAY_TOKEN"],
+             "Content-Type": "application/json"},
+    method="POST",
+)
+try:
+    with urllib.request.urlopen(request, timeout=5) as response:
+        raise SystemExit(f"unexpected HTTP {response.status}")
+except urllib.error.HTTPError as error:
+    if error.code != 403:
+        raise SystemExit(f"gateway token probe failed with HTTP {error.code}")
+    print("gateway token accepted")
+PY
 ```
 
 The non-internal `$EGRESS` network gives the gateway upstream connectivity
@@ -228,10 +251,12 @@ that rejection; configure the real worker instead:
    The appended entries override the bootstrap defaults when the file is
    sourced; append them only once to avoid duplicates. To rotate the worker
    token later, remove `$RALPH_PROOF_ROOT/gateway-state/worker-token`, rerun
-   the gateway container setup so the replacement gateway starts with the new
-   token, update the `RALPH_GATEWAY_TOKEN` line in `agent.env`, and then
-   restart the agent worker. Never replace only the token file while an old
-   gateway container is still serving the previous token.
+   the gateway container setup, and wait for the probe to print
+   `gateway token accepted` before continuing. Then update the
+   `RALPH_GATEWAY_TOKEN` line in `agent.env` to the new token file value and
+   restart the agent worker. If replacement, network attach, or the probe
+   fails, leave the worker on its current token; never switch `agent.env`
+   while an old gateway container may still be serving the previous token.
 
 3. For Investigation/Spike, stage only approved, non-secret project or
    evidence files in `$RALPH_PROOF_ROOT/evidence/` before submitting. The
