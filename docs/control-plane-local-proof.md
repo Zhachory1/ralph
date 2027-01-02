@@ -123,14 +123,17 @@ OpenRouter credential.
 #   RALPH_GATEWAY_ALLOWED_MODELS=provider/model-id
 #   RALPH_GATEWAY_USAGE_FILE=/absolute/private/gateway-usage.json
 #   RALPH_GATEWAY_MAX_REQUESTS=20
+# Worker env also requires RALPH_GATEWAY_CONTAINER=<gateway container name>
+# and RALPH_WORKER_NETWORK=<internal network containing only that gateway>.
 .venv/bin/python -m ralph_control.model_gateway
 ```
 
 The gateway filters the forwarded body to an explicit chat-completion field
 allowlist (stripping OpenRouter routing/fallback fields) and persists a durable
 request budget in the usage file. OpenCode workers require
-`RALPH_WORKER_NETWORK` to name a confined network containing the gateway; the
-ordinary Docker bridge is refused. No `.git` directory is mounted into the
+`RALPH_WORKER_NETWORK` to name a confined internal Docker network and
+`RALPH_GATEWAY_CONTAINER` to name its sole endpoint (the gateway container);
+the ordinary Docker bridge and any network with another endpoint are refused. No `.git` directory is mounted into the
 worker: only a validated `RESULT.md` is copied into a host-owned trusted
 repository before the host commits and bundles it.
 
