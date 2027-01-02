@@ -297,9 +297,7 @@ def effective_step_limits(plan, step):
 def feature_delivery_plan(request):
     definition = copy.deepcopy(TEMPLATES[("feature-delivery", 1)])
     definition["objective"] = request["objective"]
-    definition["steps"][0]["objective"] = (
-        "Implement this request in the isolated workspace: " + request["objective"]
-    )
+    definition["steps"][0]["objective"] = request["objective"]
     return definition
 
 
@@ -359,6 +357,8 @@ def choose_plan(request):
         plan = feature_delivery_plan(request)
     elif isinstance(request.get("plan_draft"), dict):
         plan = copy.deepcopy(request["plan_draft"])
+        if plan.get("origin") != "synthesized" or plan.get("acceptance_required") is not True:
+            raise PlanValidationError(["supplied plan drafts must be synthesized plans requiring owner acceptance"])
     else:
         plan = synthesize_plan(request)
     validate_plan(plan)

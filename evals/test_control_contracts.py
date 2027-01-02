@@ -183,6 +183,18 @@ class PlanContractTests(unittest.TestCase):
         with self.assertRaises(PlanValidationError):
             choose_plan(request)
 
+    def test_supplied_draft_cannot_impersonate_template_without_acceptance(self):
+        template = choose_plan(self.request())
+        request = self.request(category="unknown", objective="Do the thing")
+        request["plan_draft"] = template
+        with self.assertRaisesRegex(PlanValidationError, "synthesized plans requiring owner acceptance"):
+            choose_plan(request)
+
+    def test_template_accepts_maximum_length_objective(self):
+        plan = choose_plan(self.request(objective="x" * 2000))
+        self.assertEqual(plan["steps"][0]["objective"], "x" * 2000)
+        validate_plan(plan)
+
 
 class ActionAndDecisionTests(unittest.TestCase):
     def test_action_identity_changes_with_any_authorized_field(self):
