@@ -115,15 +115,18 @@ sync and verification.
   `outcome_unknown` gate action against the target ref before restoring old
   intake. Do not re-enable legacy triggers while a running Temporal workflow or
   unresolved external action could still mutate state.
-- [ ] Only after Temporal execution is quiescent and external actions are
-  reconciled, restore the previous versioned configuration and re-enable old
-  triggers as an explicit rollback action.
-- [ ] Restore memory/documents from the preserved source only if destination
-  verification failed; never replay a completed external action merely to
-  finish rollback.
+- [ ] Keep legacy intake triggers disabled until any necessary memory/document
+  restore is complete. Restore memory/documents from the preserved source only
+  if destination verification failed, then verify the restored data through
+  the legacy runtime while legacy triggers remain disabled. Never replay a
+  completed external action merely to finish rollback.
+- [ ] Only after Temporal execution is quiescent, external actions are
+  reconciled, and any necessary restore is verified, restore the previous
+  versioned configuration and re-enable old triggers as an explicit rollback
+  action.
 - [ ] Record the rollback reason, resulting trigger state, fence/drain
-  evidence, reconciled actions, and any completed external actions that remain
-  recorded.
+  evidence, reconciled actions, restore verification, and any completed
+  external actions that remain recorded.
 
 ## 8. Private cutover record
 
