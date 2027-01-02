@@ -5,7 +5,7 @@ from datetime import timedelta
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import ActivityError
+from temporalio.exceptions import ActivityError, ApplicationError
 
 from .contracts import make_action, public_gate_error
 from .plans import ARTIFACT_STEP_TYPES, MAX_OBJECTIVE, effective_step_limits
@@ -148,9 +148,13 @@ def _recover_gate_result(latest, error_name):
     return {**latest, "error": detail}
 
 
-def _finalize_failure_result(status, error):
+def _finalize_failure_error(error):
     cause = getattr(error, "cause", None) or getattr(error, "__cause__", None) or error
-    return {"status": status, "persisted": False, "error": type(cause).__name__}
+    return ApplicationError(
+        "workflow finalization unconfirmed; persisted outcome is unknown: " + type(cause).__name__,
+        type="FinalizationUnconfirmed",
+        non_retryable=True,
+    )
 
 
 def _gate_failure(descriptor, gate_result):
@@ -560,4 +564,4 @@ class RalphRunWorkflow:
                 retry_policy=RetryPolicy(maximum_attempts=2),
             )
         except (ActivityError, TimeoutError) as error:
-            return _finalize_failure_result(status, error)
+            raise _finalize_failure_error(error) from error

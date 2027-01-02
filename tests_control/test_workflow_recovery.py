@@ -2,7 +2,9 @@
 
 import unittest
 
-from ralph_control.workflows import _finalize_failure_result, _gate_failure, _recover_gate_result
+from temporalio.exceptions import ApplicationError
+
+from ralph_control.workflows import _finalize_failure_error, _gate_failure, _recover_gate_result
 
 
 class WorkflowRecoveryTests(unittest.TestCase):
@@ -23,16 +25,12 @@ class WorkflowRecoveryTests(unittest.TestCase):
             result = _recover_gate_result({"action_id": "a", "state": state}, "TimeoutError")
             self.assertEqual(result["state"], state)
 
-    def test_unpersisted_finalize_never_claims_blocked_state_was_stored(self):
-        class Cause(TimeoutError):
-            pass
-
-        result = _finalize_failure_result("blocked", TimeoutError())
-        self.assertEqual(result["status"], "blocked")
-        self.assertFalse(result["persisted"])
-        self.assertEqual(result["error"], "TimeoutError")
-        result = _finalize_failure_result("blocked", RuntimeError("outer", Cause()))
-        self.assertFalse(result["persisted"])
+    def test_unpersisted_finalize_is_distinct_nonretryable_failure(self):
+        error = _finalize_failure_error(TimeoutError())
+        self.assertIsInstance(error, ApplicationError)
+        self.assertEqual(error.type, "FinalizationUnconfirmed")
+        self.assertTrue(error.non_retryable)
+        self.assertIn("persisted outcome is unknown", str(error))
 
     def test_gate_failure_summary_carries_replanning_reason(self):
         status, summary = _gate_failure(
@@ -58,6 +56,23 @@ class WorkflowRecoveryTests(unittest.TestCase):
         self.assertNotIn("/private/host/secret", summary)
         self.assertNotIn("secret", summary.lower())
         self.assertIn("inspect gate logs", summary)
+
+    def test_proof_wait_exits_nonzero_on_unconfirmed_finalization(self):
+        from unittest.mock import patch
+        from ralph_control import proof
+
+        class Failure(Exception):
+            cause = ApplicationError(
+                "workflow finalization unconfirmed", type="FinalizationUnconfirmed",
+                non_retryable=True,
+            )
+
+        with patch.object(proof, "_state", return_value={}), \
+                patch.object(proof, "_wait", side_effect=Failure("workflow failed")):
+            with self.assertRaises(SystemExit) as caught:
+                proof.wait("unused", "workflow-id", 5)
+        self.assertIn("finalization unconfirmed", str(caught.exception))
+        self.assertIn("reconcile", str(caught.exception))
 
 
 if __name__ == "__main__":
