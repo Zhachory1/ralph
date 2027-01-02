@@ -196,6 +196,32 @@ class Store:
             connection.commit()
             return row
 
+    def claim_event_created(self, operation_key, run_id, task_id, body):
+        with self.connection() as (connection, cursor):
+            cursor.execute(
+                """
+                INSERT INTO tuff_events (operation_key, run_id, task_id, body)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT (operation_key) DO NOTHING
+                RETURNING *
+                """,
+                (operation_key, run_id, task_id, body),
+            )
+            row = _row(cursor)
+            created = row is not None
+            if not created:
+                cursor.execute("SELECT * FROM tuff_events WHERE operation_key = %s", (operation_key,))
+                row = _row(cursor)
+                if (row is None or row["run_id"] != run_id or row["task_id"] != task_id
+                        or row["body"] != body):
+                    raise Conflict("event key is already bound to another event")
+                connection.commit()
+                return False, row
+            cursor.execute("SELECT * FROM tuff_events WHERE operation_key = %s", (operation_key,))
+            row = _row(cursor)
+            connection.commit()
+            return True, row
+
     def mark_event_sent(self, operation_key, comment_id):
         with self.connection() as (connection, cursor):
             cursor.execute(

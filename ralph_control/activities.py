@@ -9,7 +9,7 @@ from temporalio.exceptions import ApplicationError
 
 from .agent_runner import WorkerError, run_fixture_assignment, run_fixture_council
 from .contracts import CleanupUnverified, ContractError, canonical_json, sha256_text
-from .plans import PlanValidationError, choose_plan, plan_digest, validate_plan
+from .plans import PlanValidationError, choose_plan, human_question_text, plan_digest, validate_plan
 from .store import Conflict, Store
 from .tuff import TuffAdapter, TuffClient
 
@@ -201,10 +201,11 @@ def _human_question_marker(run_id, plan_row, step_id):
 
 
 def _human_question_text(step):
-    return (
-        f"Ralph needs a decision for step `{step['id']}`.\n\n{step['question']}\n\n"
-        "Choose one:\n" + "\n".join("- " + choice for choice in step["choices"])
-    )
+    return human_question_text(step)
+
+
+def _human_question_intent_key(run_id, plan_row, step_id):
+    return f"human-intent:{run_id}:v{plan_row['plan_version']}:{plan_row['plan_digest']}:{step_id}"
 
 
 @activity.defn
@@ -225,13 +226,38 @@ async def prepare_human_question_activity(run_id, step_id):
         adapter = _control_adapter(request["work_item_ref"])
         text = _human_question_text(step)
         choices = tuple(step["choices"])
+        key = _human_question_intent_key(run_id, plan, step_id)
+        try:
+            created, intent = store.claim_event_created(
+                key, run_id, request["work_item_ref"], text,
+            )
+        except Conflict:
+            return {"state": "blocked", "error": "human question intent conflicts with an earlier attempt"}
+        if intent.get("state") == "sent":
+            return {"state": "blocked", "error": "human question intent is sent without a question binding"}
         found = adapter.find_choice_question(marker, choices, text)
-        if found is None:
-            found = adapter.ask_choice(text, marker, choices)
+        if found is not None:
+            store.record_plan_question(
+                found, marker, request["work_item_ref"], run_id, "human_question",
+                {"question": text, "choices": list(choices)},
+            )
+            try:
+                store.mark_event_sent(key, found)
+            except Conflict:
+                return {"state": "blocked", "error": "human question intent could not be reconciled"}
+            return {"state": "ready", "question_id": found, "marker": marker}
+        if not created:
+            return {"state": "blocked",
+                    "error": "human question creation is uncertain; reconcile it in Tuff before retrying"}
+        found = adapter.ask_choice(text, marker, choices)
         store.record_plan_question(
             found, marker, request["work_item_ref"], run_id, "human_question",
             {"question": text, "choices": list(choices)},
         )
+        try:
+            store.mark_event_sent(key, found)
+        except Conflict:
+            return {"state": "blocked", "error": "human question intent could not be reconciled"}
         return {"state": "ready", "question_id": found, "marker": marker}
     return await asyncio.to_thread(work)
 

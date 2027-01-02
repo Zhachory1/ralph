@@ -1,11 +1,15 @@
 """Durable human-question step validation and Tuff card recovery."""
 
+import asyncio
 import unittest
+from unittest.mock import patch
 
+from ralph_control import activities
 from ralph_control.activities import (
     _answer_label, _human_question_marker, _human_question_text, _plan_question,
 )
 from ralph_control.plans import PlanValidationError, plan_digest, synthesize_plan, validate_plan
+from ralph_control.store import Conflict
 from ralph_control.tuff import TuffAdapter, TuffError
 
 
@@ -58,6 +62,11 @@ class HumanQuestionPlanTests(unittest.TestCase):
         bad = question_plan()
         bad["steps"][1]["question"] = " "
         with self.assertRaisesRegex(PlanValidationError, "question must be non-empty"):
+            validate_plan(bad)
+
+        bad = question_plan()
+        bad["steps"][1]["question"] = "x" * 2000
+        with self.assertRaisesRegex(PlanValidationError, "rendered prompt exceeds"):
             validate_plan(bad)
 
     def test_question_prompt_marker_and_answer_binding_are_exact(self):
@@ -135,6 +144,146 @@ class HumanQuestionAdapterTests(unittest.TestCase):
                 adapter.ask_choice("Pick one", "m-1", choices)
         with self.assertRaisesRegex(TuffError, "question marker"):
             adapter.ask_choice("Pick one", "bad`marker", ("Blue", "Green"))
+
+
+class QuestionStore:
+    def __init__(self, plan):
+        self.requests = {"run-1": {"work_item_ref": "task-1"}}
+        self.plan = {"plan": plan, "plan_version": 1, "plan_digest": plan_digest(plan)}
+        self.questions = {}
+        self.events = {}
+
+    def get_request(self, run_id):
+        return self.requests.get(run_id)
+
+    def get_plan(self, run_id):
+        return self.plan if run_id == "run-1" else None
+
+    def find_question(self, marker):
+        return next((row for row in self.questions.values()
+                     if row["question_marker"] == marker), None)
+
+    def record_plan_question(self, question_id, marker, task_id, run_id, purpose, question, action_id=None):
+        row = {
+            "question_id": question_id, "question_marker": marker, "task_id": task_id,
+            "run_id": run_id, "purpose": purpose, "question": question, "action_id": action_id,
+        }
+        if question_id in self.questions and self.questions[question_id]["question_marker"] != marker:
+            raise Conflict("question conflict")
+        self.questions.setdefault(question_id, row)
+
+    def get_question(self, question_id):
+        return self.questions.get(question_id)
+
+    def claim_event_created(self, key, run_id, task_id, body):
+        if key in self.events:
+            row = self.events[key]
+            if row["run_id"] != run_id or row["task_id"] != task_id or row["body"] != body:
+                raise Conflict("event conflict")
+            return False, row
+        row = {"operation_key": key, "run_id": run_id, "task_id": task_id,
+               "body": body, "state": "pending", "comment_id": None}
+        self.events[key] = row
+        return True, row
+
+    def mark_event_sent(self, key, question_id):
+        row = self.events[key]
+        if row.get("comment_id") not in (None, question_id):
+            raise Conflict("event mismatch")
+        row["comment_id"] = question_id
+        row["state"] = "sent"
+        return row
+
+
+class QuestionAdapter:
+    def __init__(self):
+        self.cards = {}
+        self.answers = {}
+        self.asks = 0
+        self.fail_after_create = False
+        self.fail_without_card = False
+
+    def find_choice_question(self, marker, choices, expected_question):
+        return self.cards.get(marker)
+
+    def ask_choice(self, question, marker, choices):
+        self.asks += 1
+        qid = f"q-{self.asks}"
+        if self.fail_after_create:
+            self.fail_after_create = False
+            self.cards[marker] = qid
+            raise TuffError("response lost after create")
+        if self.fail_without_card:
+            self.fail_without_card = False
+            raise TuffError("unavailable before create")
+        self.cards[marker] = qid
+        return qid
+
+    def get_answer(self, question_id):
+        return self.answers.get(question_id, {"question_id": question_id, "answered": False})
+
+
+class HumanQuestionActivityTests(unittest.TestCase):
+    def setUp(self):
+        self.plan = question_plan()
+        self.store = QuestionStore(self.plan)
+        self.adapter = QuestionAdapter()
+
+    def prepare(self):
+        with patch.object(activities, "_control_store", return_value=self.store), \
+                patch.object(activities, "_control_adapter", return_value=self.adapter):
+            return asyncio.run(activities.prepare_human_question_activity("run-1", "clarify"))
+
+    def test_prepare_is_idempotent_and_retry_recovers_lost_response(self):
+        first = self.prepare()
+        self.assertEqual(first["state"], "ready")
+        self.assertEqual(self.adapter.asks, 1)
+        self.assertEqual(self.prepare()["question_id"], first["question_id"])
+        self.assertEqual(self.adapter.asks, 1)
+
+        self.store = QuestionStore(self.plan)
+        self.adapter = QuestionAdapter()
+        self.adapter.fail_after_create = True
+        with self.assertRaises(TuffError):
+            self.prepare()
+        self.assertEqual(self.adapter.asks, 1)
+        recovered = self.prepare()
+        self.assertEqual(recovered["state"], "ready")
+        self.assertEqual(self.adapter.asks, 1)
+        self.assertEqual(len(self.store.questions), 1)
+
+    def test_uncertain_send_never_reposts_without_reconciliation(self):
+        self.adapter.fail_without_card = True
+        with self.assertRaises(TuffError):
+            self.prepare()
+        self.assertEqual(self.adapter.asks, 1)
+        blocked = self.prepare()
+        self.assertEqual(blocked["state"], "blocked")
+        self.assertIn("uncertain", blocked["error"])
+        self.assertEqual(self.adapter.asks, 1)
+
+    def test_poll_requires_exact_bound_choice_answer(self):
+        prepared = self.prepare()
+        qid = prepared["question_id"]
+        self.adapter.answers[qid] = {
+            "question_id": qid, "answered": True, "label": "Switch approach",
+            "text": None, "answered_by": "owner",
+        }
+        with patch.object(activities, "_control_store", return_value=self.store), \
+                patch.object(activities, "_control_adapter", return_value=self.adapter):
+            result = asyncio.run(activities.poll_human_question_activity("run-1", "clarify", qid))
+            self.assertEqual(result["state"], "answered")
+            self.assertEqual(result["answer"], "Switch approach")
+            self.adapter.answers[qid] = {
+                "question_id": qid, "answered": True, "label": "Switch approach",
+                "text": "free form", "answered_by": "owner",
+            }
+            blocked = asyncio.run(activities.poll_human_question_activity("run-1", "clarify", qid))
+            self.assertEqual(blocked["state"], "blocked")
+            self.store.plan = {**self.store.plan, "plan_digest": "0" * 64}
+            stale = asyncio.run(activities.poll_human_question_activity("run-1", "clarify", qid))
+            self.assertEqual(stale["state"], "blocked")
+            self.assertIn("not bound", stale["error"])
 
 
 if __name__ == "__main__":

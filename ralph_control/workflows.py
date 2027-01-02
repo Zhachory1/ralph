@@ -294,10 +294,18 @@ class RalphRunWorkflow:
                     f"(artifact `{artifact['artifact_digest']}`).",
                 )
             elif step["type"] == "human_question":
-                prepared = await workflow.execute_activity(
-                    "prepare_human_question_activity", args=[run_id, step_id],
-                    task_queue=TASK_QUEUE_CONTROL, start_to_close_timeout=timedelta(seconds=30),
-                )
+                try:
+                    prepared = await workflow.execute_activity(
+                        "prepare_human_question_activity", args=[run_id, step_id],
+                        task_queue=TASK_QUEUE_CONTROL, start_to_close_timeout=timedelta(seconds=30),
+                        retry_policy=RetryPolicy(maximum_attempts=3),
+                    )
+                except ActivityError as error:
+                    cause = error.__cause__ or error
+                    return await self._finalize(
+                        run_id, "blocked",
+                        f"Human question `{step_id}` could not be prepared: {type(cause).__name__}.",
+                    )
                 if prepared.get("state") != "ready":
                     return await self._finalize(
                         run_id, "blocked",
@@ -305,18 +313,35 @@ class RalphRunWorkflow:
                         f"{prepared.get('error', 'unavailable')}.",
                     )
                 while True:
-                    answer = await workflow.execute_activity(
-                        "poll_human_question_activity",
-                        args=[run_id, step_id, prepared["question_id"]],
-                        task_queue=TASK_QUEUE_CONTROL, start_to_close_timeout=timedelta(seconds=15),
-                    )
-                    if answer.get("state") == "answered":
-                        artifact = await workflow.execute_activity(
-                            "record_human_answer_artifact_activity",
-                            args=[run_id, step_id, prepared["question_id"], answer["answer"],
-                                  answer.get("answered_by", "unknown")],
-                            task_queue=TASK_QUEUE_CONTROL, start_to_close_timeout=timedelta(seconds=30),
+                    try:
+                        answer = await workflow.execute_activity(
+                            "poll_human_question_activity",
+                            args=[run_id, step_id, prepared["question_id"]],
+                            task_queue=TASK_QUEUE_CONTROL, start_to_close_timeout=timedelta(seconds=15),
+                            retry_policy=RetryPolicy(maximum_attempts=3),
                         )
+                    except ActivityError as error:
+                        cause = error.__cause__ or error
+                        return await self._finalize(
+                            run_id, "blocked",
+                            f"Human question `{step_id}` could not be answered: {type(cause).__name__}.",
+                        )
+                    if answer.get("state") == "answered":
+                        try:
+                            artifact = await workflow.execute_activity(
+                                "record_human_answer_artifact_activity",
+                                args=[run_id, step_id, prepared["question_id"], answer["answer"],
+                                      answer.get("answered_by", "unknown")],
+                                task_queue=TASK_QUEUE_CONTROL, start_to_close_timeout=timedelta(seconds=30),
+                                retry_policy=RetryPolicy(maximum_attempts=3),
+                            )
+                        except ActivityError as error:
+                            cause = error.__cause__ or error
+                            return await self._finalize(
+                                run_id, "blocked",
+                                f"Human question `{step_id}` answer could not be recorded: "
+                                f"{type(cause).__name__}.",
+                            )
                         results[step_id] = {
                             "answer": answer["answer"],
                             "question_id": prepared["question_id"],

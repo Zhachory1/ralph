@@ -202,6 +202,13 @@ def _validate_limits(limits, defaults, label, errors, allow_less=True):
     return ok
 
 
+def human_question_text(step):
+    return (
+        f"Ralph needs a decision for step `{step['id']}`.\n\n{step['question']}\n\n"
+        "Choose one:\n" + "\n".join("- " + choice for choice in step["choices"])
+    )
+
+
 def _validate_review_roles(step_id, roles, limits, errors):
     if (not isinstance(roles, list) or len(roles) < 2
             or len(roles) > limits["max_workers"]):
@@ -276,6 +283,8 @@ def _validate_steps(steps, limits, errors):
                 errors.append(f"{step_id}.choices must be single-line labels up to 120 characters without backticks")
             elif len(set(choices)) != len(choices):
                 errors.append(f"{step_id}.choices must be unique")
+            elif len(human_question_text(step)) > MAX_OBJECTIVE:
+                errors.append(f"{step_id}.question rendered prompt exceeds {MAX_OBJECTIVE} characters")
         elif kind == "review_cycle":
             if set(step) - {"id", "type", "review_roles", "rework_role", "objective", "needs", "max_rounds", "limits"}:
                 errors.append(f"{step_id} has unsupported fields for review_cycle")
