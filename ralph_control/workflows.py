@@ -456,8 +456,46 @@ class RalphRunWorkflow:
                 if gate_result["state"] != "succeeded":
                     status, summary = _gate_failure(descriptor, gate_result)
                     return await self._finalize(run_id, status, summary)
-            elif step["type"] in ("review", "review_cycle", "council_review"):
-                legacy_council = step["type"] == "council_review"
+            elif step["type"] == "council_review":
+                artifact_refs, missing_artifacts = _council_artifact_refs(step, steps, results)
+                if missing_artifacts:
+                    return await self._finalize(
+                        run_id, "blocked",
+                        f"Council step `{step_id}` lacks inspectable upstream artifacts: "
+                        + ", ".join(missing_artifacts) + ".",
+                    )
+                publish_bound = any(item.get("type") == "policy_action" for item in steps.values())
+                try:
+                    findings = await self._council_findings(
+                        run_id, step_id, step["review_roles"], step["objective"],
+                        artifact_refs, publish_bound,
+                    )
+                except CouncilFailure as error:
+                    status = "pending_reconciliation" if error.cleanup_unverified else "failed_worker"
+                    return await self._finalize(
+                        run_id, status,
+                        f"Council step `{step_id}` failed: {error}."
+                        + (" Reviewer cleanup could not be verified; reconcile before any retry."
+                           if error.cleanup_unverified else ""),
+                    )
+                council = await workflow.execute_activity(
+                    "record_council_artifact_activity",
+                    args=[run_id, step_id, step["objective"], list(findings)],
+                    task_queue=TASK_QUEUE_CONTROL, start_to_close_timeout=timedelta(seconds=30),
+                )
+                results[step_id] = {"council": council}
+                await self._comment(
+                    run_id, f"step-{step_id}-council",
+                    f"Council `{step_id}` returned {len(findings)} findings; "
+                    f"artifact `{council['artifact_digest']}`.",
+                )
+                if _blocking_findings(findings):
+                    return await self._finalize(
+                        run_id, "blocked",
+                        f"Council step `{step_id}` found blocking issues; publication halted.",
+                    )
+            elif step["type"] in ("review", "review_cycle"):
+                legacy_cycle = step["type"] == "review_cycle"
                 publish_bound = any(item.get("type") == "policy_action" for item in steps.values())
                 if not step.get("needs"):
                     try:
@@ -504,8 +542,9 @@ class RalphRunWorkflow:
                         )
                     producer_id, current_ref = next(iter(artifact_refs.items()))
                     current_ref = dict(current_ref)
-                    max_rounds = 1 if legacy_council else step.get("max_rounds", 1)
-                    rework_role = None if legacy_council else step.get("rework_role")
+                    max_rounds = step.get("max_rounds", 1)
+                    rework_role = step.get("rework_role")
+                    label = "Review cycle" if legacy_cycle else "Review"
                     for round_no in range(1, max_rounds + 1):
                         try:
                             findings = await self._council_findings(
@@ -528,20 +567,17 @@ class RalphRunWorkflow:
                         blocking = _blocking_findings(findings)
                         await self._comment(
                             run_id, f"step-{step_id}-round-{round_no}-council",
-                            f"Review `{step_id}` round {round_no}/{max_rounds} returned "
+                            f"{label} `{step_id}` round {round_no}/{max_rounds} returned "
                             f"{len(findings)} findings ({len(blocking)} blocking); "
                             f"artifact `{council['artifact_digest']}`.",
                         )
                         if not blocking:
-                            results[step_id] = (
-                                {"council": council} if legacy_council
-                                else {**current_ref, "council": council}
-                            )
+                            results[step_id] = {**current_ref, "council": council}
                             break
                         if round_no == max_rounds or not rework_role:
                             return await self._finalize(
                                 run_id, "blocked",
-                                f"Review step `{step_id}` still has blocking issues after "
+                                f"{label} `{step_id}` still has blocking issues after "
                                 f"{round_no} rounds; publication halted.",
                             )
                         rework_objective = _rework_objective(step["objective"], findings)
@@ -579,7 +615,7 @@ class RalphRunWorkflow:
                         }
                         await self._comment(
                             run_id, f"step-{step_id}-round-{round_no}-rework",
-                            f"Review `{step_id}` rework round {round_no} produced commit "
+                            f"{label} `{step_id}` rework round {round_no} produced commit "
                             f"`{current_ref['commit']}` (artifact `{current_ref['artifact_digest']}`).",
                         )
             else:

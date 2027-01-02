@@ -211,6 +211,40 @@ class ReviewCycleTests(unittest.TestCase):
         self.assertEqual(validate_plan(old_council, allow_legacy=True),
                          ["implement", "review"])
 
+        multi = cycle_plan()
+        multi["steps"] = [
+            multi["steps"][0],
+            {"id": "implement_two", "type": "agent_task", "role": "software_engineer",
+             "objective": "Second artifact"},
+            {"id": "review", "type": "council_review",
+             "review_roles": ["reviewer", "sre"], "objective": "Review both",
+             "needs": ["implement", "implement_two"]},
+        ]
+        self.assertEqual(validate_plan(multi, allow_legacy=True),
+                         ["implement", "implement_two", "review"])
+        artifact = {"commit": "a" * 40, "artifact_digest": "b" * 64,
+                    "artifact_file": "b" * 64 + ".bundle"}
+        steps = {step["id"]: step for step in multi["steps"]}
+        refs, missing = _council_artifact_refs(
+            steps["review"], steps, {"implement": artifact, "implement_two": artifact},
+        )
+        self.assertEqual(len(refs), 2)
+        self.assertEqual(missing, [])
+
+        ordering_only = cycle_plan()
+        ordering_only["steps"] = [
+            {"id": "z_pause", "type": "wait", "kind": "timer", "seconds": 1,
+             "objective": "Wait first"},
+            {"id": "review", "type": "council_review",
+             "review_roles": ["reviewer", "sre"], "objective": "Review after wait",
+             "needs": ["z_pause"]},
+        ]
+        self.assertEqual(validate_plan(ordering_only, allow_legacy=True),
+                         ["z_pause", "review"])
+        steps = {step["id"]: step for step in ordering_only["steps"]}
+        refs, missing = _council_artifact_refs(steps["review"], steps, {})
+        self.assertEqual((refs, missing), ({}, []))
+
     def test_design_only_review_validates_but_cannot_satisfy_publication(self):
         plan = cycle_plan()
         plan["steps"].insert(0, {
