@@ -74,6 +74,13 @@ ROLE_REGISTRY = {
     },
 }
 REGISTERED_ACTIONS = {"git.publish_branch"}
+CHECK_KINDS = {
+    "artifact.file_nonempty": {"version": "1", "parameters": ("path",)},
+    "artifact.text_contains": {"version": "1", "parameters": ("path", "text")},
+}
+MAX_CHECK_TEXT = 500
+MAX_ARTIFACT_PATH = 240
+ARTIFACT_PATH_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,239}")
 
 # A template is a known shape. New plans are validated using the same strict
 # fields, but their origin and required acceptance make them explicit drafts.
@@ -268,6 +275,30 @@ def _validate_steps(steps, limits, errors):
                 errors.append(f"{step_id} has unsupported fields for council_review")
             _validate_review_roles(step_id, step.get("review_roles"), limits, errors)
             _text(step.get("objective"), MAX_OBJECTIVE, f"{step_id}.objective", errors)
+        elif kind == "check":
+            if set(step) - {"id", "type", "kind", "objective", "parameters", "needs"}:
+                errors.append(f"{step_id} has unsupported fields for check")
+            check_kind = step.get("kind")
+            if not isinstance(check_kind, str) or check_kind not in CHECK_KINDS:
+                errors.append(f"{step_id} uses an unregistered check kind")
+            else:
+                parameters = step.get("parameters")
+                required = set(CHECK_KINDS[check_kind]["parameters"])
+                if not isinstance(parameters, dict) or set(parameters) != required:
+                    errors.append(f"{step_id}.parameters must use exactly {sorted(required)}")
+                else:
+                    path = parameters.get("path")
+                    if (not isinstance(path, str) or not ARTIFACT_PATH_RE.fullmatch(path)
+                            or any(part in (".", "..") for part in path.split("/"))):
+                        errors.append(f"{step_id}.parameters.path is invalid")
+                    if "text" in required:
+                        text = parameters.get("text")
+                        if (not isinstance(text, str) or not text.strip()
+                                or len(text) > MAX_CHECK_TEXT or "\0" in text):
+                            errors.append(f"{step_id}.parameters.text is invalid")
+            _text(step.get("objective"), MAX_OBJECTIVE, f"{step_id}.objective", errors)
+            if not needs:
+                errors.append(f"{step_id} must depend on an upstream artifact producer")
         elif kind == "human_question":
             if set(step) - {"id", "type", "question", "choices", "needs"}:
                 errors.append(f"{step_id} has unsupported fields for human_question")
@@ -343,6 +374,20 @@ def _validate_steps(steps, limits, errors):
             ]
             if len(producers) != 1:
                 errors.append(f"{step_id} review_cycle must depend on exactly one upstream artifact producer")
+        if step.get("type") == "check":
+            for dependency in dependencies.get(step_id, []):
+                target = by_id.get(dependency)
+                if target is not None and target.get("type") not in (
+                        "agent_task", "council_review", "review_cycle"):
+                    errors.append(
+                        f"{step_id} check dependency {dependency} must be an agent_task, council_review, or review_cycle step"
+                    )
+            producers = [
+                dependency for dependency in dependencies.get(step_id, [])
+                if by_id.get(dependency, {}).get("type") in ARTIFACT_STEP_TYPES
+            ]
+            if len(producers) != 1:
+                errors.append(f"{step_id} check must depend on exactly one upstream artifact producer")
 
     # Kahn's algorithm both rejects cycles and states a deterministic order.
     order = []

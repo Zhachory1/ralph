@@ -3,13 +3,18 @@
 import asyncio
 import json
 import os
+from pathlib import Path
+import shutil
+import stat
 
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from .agent_runner import WorkerError, run_fixture_assignment, run_fixture_council
 from .contracts import CleanupUnverified, ContractError, canonical_json, sha256_text
-from .plans import PlanValidationError, choose_plan, human_question_text, plan_digest, validate_plan
+from .plans import (
+    CHECK_KINDS, PlanValidationError, choose_plan, human_question_text, plan_digest, validate_plan,
+)
 from .store import Conflict, Store
 from .tuff import TuffAdapter, TuffClient
 
@@ -61,6 +66,9 @@ def _plan_question(plan):
         elif step["type"] == "human_question":
             detail = (f"{step['id']}: human_question needs={needs} "
                       f"question={step['question']} choices={','.join(step['choices'])}")
+        elif step["type"] == "check":
+            detail = (f"{step['id']}: check {step['kind']} needs={needs} objective={objective} "
+                      f"parameters={json.dumps(step.get('parameters', {}), sort_keys=True)}")
         else:
             detail = f"{step['id']}: {step['type']} needs={needs}"
         if step.get("limits"):
@@ -481,6 +489,97 @@ async def run_council_activity(payload):
         if failure is not None:
             raise failure from error
         raise ApplicationError(str(error), non_retryable=False) from error
+
+
+MAX_CHECK_BYTES = 1024 * 1024
+
+
+def _run_registered_check(kind, parameters, review_root, producer_id):
+    if kind not in CHECK_KINDS:
+        raise WorkerError("unregistered check kind")
+    path = parameters.get("path")
+    root = (Path(review_root) / producer_id).resolve()
+    if not isinstance(path, str) or not path:
+        return False, {"path": path}, "path is invalid"
+    raw = root / path
+    parent = raw.parent.resolve()
+    if parent != root and root not in parent.parents:
+        return False, {"path": path}, "path escapes artifact"
+    try:
+        info = os.lstat(raw)
+    except OSError:
+        return False, {"path": path}, "file is missing or is a symlink"
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        return False, {"path": path}, "file is missing or is a symlink"
+    try:
+        fd = os.open(str(raw), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return False, {"path": path}, "file is missing or is a symlink"
+    try:
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode):
+            return False, {"path": path}, "file is not a regular file"
+        data = os.read(fd, MAX_CHECK_BYTES + 1)
+    finally:
+        os.close(fd)
+    if len(data) > MAX_CHECK_BYTES:
+        return False, {"path": path}, "file is too large"
+    if kind == "artifact.file_nonempty":
+        if not data:
+            return False, {"path": path, "bytes": 0}, "file is empty"
+        return True, {"path": path, "bytes": len(data)}, None
+    if kind == "artifact.text_contains":
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            return False, {"path": path}, "file is not UTF-8"
+        matched = parameters["text"] in text
+        return matched, {"path": path, "matched": matched}, None if matched else "required text not found"
+    raise WorkerError("unregistered check kind")
+
+
+@activity.defn
+async def run_check_activity(payload):
+    def work():
+        workspace_root = _required_env("RALPH_WORKSPACE_DIR")
+        artifact_root = _required_env("RALPH_ARTIFACT_DIR")
+        refs = payload.get("artifact_refs")
+        if (not isinstance(refs, dict) or len(refs) != 1
+                or not isinstance(next(iter(refs)), str)):
+            raise WorkerError("check requires exactly one artifact")
+        producer_id = next(iter(refs))
+        from .opencode_runner import _prepare_review_tree
+        review_root = None
+        try:
+            review_root = _prepare_review_tree(artifact_root, refs, workspace_root)
+            passed, details, reason = _run_registered_check(
+                payload["kind"], payload.get("parameters", {}), review_root, producer_id,
+            )
+            return {"passed": passed, "details": details, "reason": reason}
+        finally:
+            if review_root is not None:
+                shutil.rmtree(review_root, ignore_errors=True)
+    worker = asyncio.create_task(asyncio.to_thread(work))
+    try:
+        return await _await_with_heartbeats(worker, payload, activity.heartbeat)
+    except WorkerError as error:
+        raise ApplicationError(str(error), type="CheckError", non_retryable=True) from error
+
+
+@activity.defn
+async def record_check_artifact_activity(run_id, step_id, kind, objective, passed, details, reason):
+    def work():
+        data = {
+            "kind": kind, "objective": objective, "passed": passed,
+            "details": details, "reason": reason,
+        }
+        digest = sha256_text(canonical_json(data))
+        artifact = _control_store().record_artifact(
+            run_id, step_id, "check_result", digest, "check:" + digest, data,
+        )
+        return {"artifact_id": artifact["artifact_id"], "artifact_digest": digest,
+                "passed": passed, "details": details, "reason": reason}
+    return await asyncio.to_thread(work)
 
 
 @activity.defn

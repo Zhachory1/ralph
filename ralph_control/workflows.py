@@ -372,6 +372,54 @@ class RalphRunWorkflow:
                             f"{answer.get('error', 'invalid answer')}.",
                         )
                     await workflow.sleep(timedelta(seconds=GATE_POLL_SECONDS))
+            elif step["type"] == "check":
+                artifact_refs, missing_artifacts = _council_artifact_refs(step, steps, results)
+                if missing_artifacts or len(artifact_refs) != 1:
+                    return await self._finalize(
+                        run_id, "blocked",
+                        f"Check `{step_id}` lacks exactly one inspectable upstream artifact.",
+                    )
+                try:
+                    check_result = await workflow.execute_activity(
+                        "run_check_activity",
+                        {"run_id": run_id, "step_id": step_id, "kind": step["kind"],
+                         "parameters": step.get("parameters", {}), "artifact_refs": artifact_refs},
+                        task_queue=TASK_QUEUE_AGENT,
+                        start_to_close_timeout=timedelta(minutes=2),
+                        schedule_to_close_timeout=timedelta(minutes=5),
+                        heartbeat_timeout=timedelta(seconds=30),
+                        retry_policy=RetryPolicy(maximum_attempts=1),
+                    )
+                except ActivityError as error:
+                    cause = error.__cause__ or error
+                    status = "pending_reconciliation" if _is_unconfirmed_failure(cause) else "failed_worker"
+                    return await self._finalize(
+                        run_id, status,
+                        f"Check `{step_id}` failed to run: {type(cause).__name__}."
+                        + (" Cleanup or timeout outcome is unconfirmed; reconcile before retry."
+                           if status == "pending_reconciliation" else ""),
+                    )
+                recorded = await workflow.execute_activity(
+                    "record_check_artifact_activity",
+                    args=[run_id, step_id, step["kind"], step["objective"],
+                          check_result["passed"], check_result.get("details", {}),
+                          check_result.get("reason")],
+                    task_queue=TASK_QUEUE_CONTROL, start_to_close_timeout=timedelta(seconds=30),
+                    schedule_to_close_timeout=timedelta(seconds=60),
+                    retry_policy=RetryPolicy(maximum_attempts=2),
+                )
+                results[step_id] = {"check": recorded, "passed": recorded["passed"]}
+                await self._comment(
+                    run_id, f"step-{step_id}-check",
+                    f"Check `{step_id}` ({step['kind']}) "
+                    + ("passed" if recorded["passed"] else "failed")
+                    + f"; artifact `{recorded['artifact_digest']}`.",
+                )
+                if not recorded["passed"]:
+                    return await self._finalize(
+                        run_id, "blocked",
+                        f"Check `{step_id}` failed: {check_result.get('reason') or 'verification failed'}.",
+                    )
             elif step["type"] == "policy_action":
                 producer = _policy_artifact_producer(step, steps, results)
                 if producer is None:
