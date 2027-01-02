@@ -12,16 +12,18 @@ credentials, or remote deployment.
   digest, question, and approving actor; standing approvals and free text are
   not authority.
 - `ralph_control/plans.py` — strict plan schema, role/step registries
-  (including unified bounded `review`, durable `human_question` choices, and
-  deterministic registered `check` steps), dependency/limit validation,
+  (including unified bounded `review`, durable `human_question` choices,
+  deterministic registered `check` steps, and bounded durable `wait` timer
+  steps), dependency/limit validation,
   registered Feature Delivery, ML Experiments, Incident Management, and
   Investigation/Spike templates, and a fixture planner for synthesized plans
   that require owner acceptance.
 - `ralph_control/store.py` and `migrations/` — PostgreSQL receipts, plans,
   artifacts, actions, question bindings, Tuff events, and execution receipts.
 - `ralph_control/workflows.py`, `activities.py`, `worker.py` — generic Temporal
-  plan interpreter, parallel council-review fan-out with recorded findings,
-  unified `review` fan-out and bounded review/rework with artifact-backed rework, gate child
+  plan interpreter, parallel review fan-out with recorded findings, unified
+  bounded review/rework with artifact-backed rework, durable timer `wait` steps
+  recorded as progress comments, gate child
   workflow, and separate control/agent/gate task queues.
 - `ralph_control/tuff.py` — narrow Tuff MCP adapter for explicit questions,
   durable answers, comments, and marker reconciliation that requires the exact

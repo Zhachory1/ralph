@@ -90,6 +90,7 @@ CHECK_KINDS = {
     "artifact.text_contains": {"version": "1", "parameters": ("path", "text")},
 }
 MAX_CHECK_TEXT = 500
+MAX_WAIT_SECONDS = 3600
 MAX_ARTIFACT_PATH = 240
 ARTIFACT_PATH_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,239}")
 
@@ -356,6 +357,15 @@ def _validate_steps(steps, limits, errors, allow_legacy=False):
             _text(step.get("objective"), MAX_OBJECTIVE, f"{step_id}.objective", errors)
             if not needs:
                 errors.append(f"{step_id} must depend on an upstream artifact producer")
+        elif kind == "wait":
+            if set(step) - {"id", "type", "kind", "objective", "seconds", "needs"}:
+                errors.append(f"{step_id} has unsupported fields for wait")
+            if step.get("kind") != "timer":
+                errors.append(f"{step_id}.kind must be timer")
+            seconds = step.get("seconds")
+            if type(seconds) is not int or not 1 <= seconds <= MAX_WAIT_SECONDS:
+                errors.append(f"{step_id}.seconds must be an integer between 1 and {MAX_WAIT_SECONDS}")
+            _text(step.get("objective"), MAX_OBJECTIVE, f"{step_id}.objective", errors)
         elif kind == "human_question":
             if set(step) - {"id", "type", "question", "choices", "needs"}:
                 errors.append(f"{step_id} has unsupported fields for human_question")
@@ -396,11 +406,11 @@ def _validate_steps(steps, limits, errors, allow_legacy=False):
                 errors.append(f"{step_id} depends on itself")
 
     review_kinds = ("review", "review_cycle", "council_review")
-    allowed_review_deps = ("agent_task", "review")
-    allowed_check_deps = ("agent_task", "review")
+    allowed_review_deps = ("agent_task", "review", "wait")
+    allowed_check_deps = ("agent_task", "review", "wait")
     if allow_legacy:
-        allowed_review_deps = ("agent_task", "review", "council_review", "review_cycle")
-        allowed_check_deps = ("agent_task", "review", "council_review", "review_cycle")
+        allowed_review_deps = ("agent_task", "review", "council_review", "review_cycle", "wait")
+        allowed_check_deps = ("agent_task", "review", "council_review", "review_cycle", "wait")
     for step_id, step in by_id.items():
         if step.get("type") in review_kinds:
             for dependency in dependencies.get(step_id, []):

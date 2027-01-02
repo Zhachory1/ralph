@@ -71,6 +71,9 @@ def _plan_question(plan):
         elif step["type"] == "check":
             detail = (f"{step['id']}: check {step['kind']} needs={needs} objective={objective} "
                       f"parameters={json.dumps(step.get('parameters', {}), sort_keys=True)}")
+        elif step["type"] == "wait":
+            detail = (f"{step['id']}: wait kind={step['kind']} seconds={step['seconds']} "
+                      f"needs={needs} objective={objective}")
         else:
             detail = f"{step['id']}: {step['type']} needs={needs}"
         if step.get("limits"):
