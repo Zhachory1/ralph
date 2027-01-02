@@ -99,6 +99,11 @@ def _reserve_request(config):
                     file.flush()
                     os.fsync(file.fileno())
                 os.replace(temp, path)
+                directory_fd = os.open(os.path.dirname(path) or ".", os.O_RDONLY)
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
             finally:
                 if os.path.exists(temp):
                     os.unlink(temp)

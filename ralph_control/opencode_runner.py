@@ -62,9 +62,11 @@ def _git(args, cwd=None, timeout=15):
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
 
 
-def _verify_worker_network(network):
+def _verify_worker_network(network, gateway_container=None):
     if not isinstance(network, str) or not network or network in ("bridge", "host", "none"):
         raise WorkerError("a confined worker network is required (not bridge)")
+    if not isinstance(gateway_container, str) or not gateway_container:
+        raise WorkerError("an expected gateway container name is required")
     try:
         result = subprocess.run(
             ["docker", "network", "inspect", network], text=True,
@@ -75,9 +77,15 @@ def _verify_worker_network(network):
         raise WorkerError("worker network could not be verified") from None
     if (not isinstance(details, list) or len(details) != 1 or not isinstance(details[0], dict)
             or details[0].get("Internal") is not True
-            or not isinstance(details[0].get("Containers"), dict)
-            or not details[0]["Containers"]):
-        raise WorkerError("worker network must be internal with a gateway container")
+            or not isinstance(details[0].get("Containers"), dict)):
+        raise WorkerError("worker network must be internal with one gateway endpoint")
+    names = []
+    for endpoint in details[0]["Containers"].values():
+        name = endpoint.get("Name") if isinstance(endpoint, dict) else None
+        if isinstance(name, str):
+            names.append(name.lstrip("/"))
+    if names != [gateway_container]:
+        raise WorkerError("worker network must contain only the expected gateway container")
 
 
 def import_worker_result(workspace, trusted, initial=INITIAL_RESULT):
@@ -125,12 +133,13 @@ def commit_trusted_result(trusted, workspace, initial=INITIAL_RESULT):
 
 def run_opencode_assignment(objective, workspace_root, artifact_root, image, model_id,
                             gateway_url, gateway_token, cancel_event=None, container_name=None,
-                            network="none", deadline_seconds=150, script=OPENCODE_SCRIPT):
+                            network="none", gateway_container=None, deadline_seconds=150,
+                            script=OPENCODE_SCRIPT):
     if not isinstance(objective, str) or not objective.strip() or len(objective) > 2000:
         raise WorkerError("assignment objective is invalid")
     if not gateway_token or not gateway_url or not model_id:
         raise WorkerError("gateway URL, token, and model are required")
-    _verify_worker_network(network)
+    _verify_worker_network(network, gateway_container)
     _check_cancel(cancel_event)
     roots = [Path(workspace_root), Path(artifact_root)]
     for root in roots:

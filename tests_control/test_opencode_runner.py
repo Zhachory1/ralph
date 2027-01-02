@@ -7,8 +7,9 @@ import tempfile
 import unittest
 
 from ralph_control.agent_runner import WorkerError
+from unittest.mock import patch
 from ralph_control.opencode_runner import (
-    INITIAL_RESULT, _docker_command, commit_trusted_result, opencode_config,
+    INITIAL_RESULT, _docker_command, _verify_worker_network, commit_trusted_result, opencode_config,
 )
 
 
@@ -54,6 +55,24 @@ class OpenCodeRunnerTests(unittest.TestCase):
             with self.assertRaisesRegex(WorkerError, "symlink"):
                 commit_trusted_result(trusted, workspace)
 
+    def test_network_must_be_internal_and_only_expected_gateway(self):
+        def inspected(internal, names):
+            payload = [{"Internal": internal, "Containers": {
+                str(i): {"Name": "/" + name} for i, name in enumerate(names)
+            }}]
+            return subprocess.CompletedProcess([], 0, json.dumps(payload), "")
+        with patch("ralph_control.opencode_runner.subprocess.run", return_value=inspected(True, ["ralph-gateway"])):
+            _verify_worker_network("ralph-net", "ralph-gateway")
+        with patch("ralph_control.opencode_runner.subprocess.run", return_value=inspected(False, ["ralph-gateway"])):
+            with self.assertRaisesRegex(WorkerError, "must be internal"):
+                _verify_worker_network("ralph-net", "ralph-gateway")
+        with patch("ralph_control.opencode_runner.subprocess.run", return_value=inspected(True, ["ralph-gateway", "other"])):
+            with self.assertRaisesRegex(WorkerError, "only the expected gateway"):
+                _verify_worker_network("ralph-net", "ralph-gateway")
+        with patch("ralph_control.opencode_runner.subprocess.run", return_value=inspected(True, ["other"])):
+            with self.assertRaisesRegex(WorkerError, "only the expected gateway"):
+                _verify_worker_network("ralph-net", "ralph-gateway")
+
     def test_bridge_network_is_refused(self):
         command = " ".join(_docker_command(
             Path("/tmp/w"), Path("/tmp/c"), "obj", "img", "ralph-worker-x", "none", "true",
@@ -65,7 +84,7 @@ class OpenCodeRunnerTests(unittest.TestCase):
             # network is validated before any container starts
             from ralph_control.opencode_runner import run_opencode_assignment
             run_opencode_assignment("o", "/tmp/ws", "/tmp/a", "img", "model",
-                                    "http://g", "token", network="bridge")
+                                    "http://g", "token", network="bridge", gateway_container="gw")
 
 
 if __name__ == "__main__":

@@ -262,6 +262,7 @@ async def run_agent_activity(payload):
             os.environ.get("RALPH_GATEWAY_URL", "http://host.docker.internal:8788/api/v1"),
             _required_env("RALPH_GATEWAY_TOKEN"), cancel_event,
             network=os.environ.get("RALPH_WORKER_NETWORK", "none"),
+            gateway_container=os.environ.get("RALPH_GATEWAY_CONTAINER", ""),
         ))
     else:
         image = os.environ.get("RALPH_WORKER_IMAGE", "alpine/git:2.56.1")
