@@ -254,25 +254,41 @@ that rejection; configure the real worker instead:
    configuration and token privately before removing anything:
 
    ```sh
+   ENV_BACKUP="$RALPH_PROOF_ROOT/env/agent.env.previous"
+   TOKEN_BACKUP="$RALPH_PROOF_ROOT/gateway-state/worker-token.previous"
+   if [ -e "$ENV_BACKUP" ] || [ -e "$TOKEN_BACKUP" ]; then
+     echo "existing rotation backups present; verify or remove them explicitly" >&2
+     exit 1
+   fi
    umask 077
-   cp -p "$RALPH_PROOF_ROOT/env/agent.env" "$RALPH_PROOF_ROOT/env/agent.env.previous"
-   cp -p "$RALPH_PROOF_ROOT/gateway-state/worker-token" \
-     "$RALPH_PROOF_ROOT/gateway-state/worker-token.previous"
-   chmod 600 "$RALPH_PROOF_ROOT/env/agent.env.previous" \
-     "$RALPH_PROOF_ROOT/gateway-state/worker-token.previous"
+   cp -p "$RALPH_PROOF_ROOT/env/agent.env" "$ENV_BACKUP"
+   cp -p "$RALPH_PROOF_ROOT/gateway-state/worker-token" "$TOKEN_BACKUP"
+   chmod 600 "$ENV_BACKUP" "$TOKEN_BACKUP"
+   cmp -s "$RALPH_PROOF_ROOT/env/agent.env" "$ENV_BACKUP"
+   cmp -s "$RALPH_PROOF_ROOT/gateway-state/worker-token" "$TOKEN_BACKUP"
    ```
 
-   Record the previous `MODEL`/allowlist values from the saved env file. Remove
-   `$RALPH_PROOF_ROOT/gateway-state/worker-token`, rerun the gateway container
-   setup, and wait for the probe to print `gateway token accepted`. If
-   replacement, network attach, or the probe fails, restore the old token and
-   rerun the gateway setup with the previous gateway parameters, then wait for
-   the probe to accept the old token again before resuming worker jobs; leave
-   `agent.env` on the previous values. Only after the new token probe succeeds,
-   update the `RALPH_GATEWAY_TOKEN` and `RALPH_OPENCODE_MODEL` lines in
-   `agent.env`, restart the agent worker, and verify work resumes. Never switch
-   `agent.env` while an old gateway container may still be serving the previous
-   token, and remove the `.previous` copies only after the rotation and worker
+   Both backups must exist and match the live files before deleting
+   `$RALPH_PROOF_ROOT/gateway-state/worker-token`. Never overwrite an existing
+   backup pair on retry; inspect it first and remove it only when deliberately
+   starting a fresh rotation. Record the previous `MODEL`/allowlist values from
+   the saved env file. Remove `$RALPH_PROOF_ROOT/gateway-state/worker-token`,
+   rerun the gateway container setup, and wait for the probe to print
+   `gateway token accepted`. If replacement, network attach, or the probe
+   fails, restore the old token from `$TOKEN_BACKUP` and rerun the gateway
+   setup with the previous gateway parameters, then wait for the probe to
+   accept the old token again before resuming worker jobs; leave `agent.env`
+   on the previous values.
+
+   Only after the new token probe succeeds, update the `RALPH_GATEWAY_TOKEN`
+   and `RALPH_OPENCODE_MODEL` lines in `agent.env`, restart the agent worker,
+   and verify work resumes. If that restart or post-switch worker verification
+   fails, stop the agent worker, restore `agent.env` from `$ENV_BACKUP`, restore
+   the token from `$TOKEN_BACKUP`, rerun the gateway setup with the previous
+   gateway parameters, wait for the old-token probe to succeed, then restart
+   and verify the old worker before resuming jobs. Never switch `agent.env`
+   while an old gateway container may still be serving the previous token, and
+   remove the `.previous` copies only after the rotation and worker
    verification succeed.
 
 3. For Investigation/Spike, stage only approved, non-secret project or
