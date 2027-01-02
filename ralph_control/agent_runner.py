@@ -48,17 +48,36 @@ def docker_command(workspace, objective, image, name="ralph-worker", script=FIXT
     ]
 
 
+def _container_state(name):
+    try:
+        result = subprocess.run(
+            ["docker", "inspect", name], text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10, check=False,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return "unknown"
+    if result.returncode == 0:
+        return "present"
+    message = (result.stderr or "").lower()
+    if "no such object" in message or "no such container" in message or "no such" in message:
+        return "absent"
+    return "unknown"
+
+
 def _stop_container(name):
-    subprocess.run(
-        ["docker", "rm", "-f", name], stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL, timeout=15, check=False,
-    )
-    present = subprocess.run(
-        ["docker", "inspect", name], stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL, timeout=10, check=False,
-    )
-    if present.returncode == 0:
+    try:
+        subprocess.run(
+            ["docker", "rm", "-f", name], text=True, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, timeout=15, check=False,
+        )
+    except (subprocess.SubprocessError, OSError) as error:
+        raise WorkerError("container cleanup could not be verified") from error
+    state = _container_state(name)
+    if state == "absent":
+        return
+    if state == "present":
         raise WorkerError("worker container could not be stopped")
+    raise WorkerError("container cleanup could not be verified")
 
 
 def _check_cancel(cancel_event):
@@ -67,7 +86,7 @@ def _check_cancel(cancel_event):
 
 
 def run_fixture_assignment(role, objective, workspace_root, artifact_root, image,
-                           cancel_event=None, script=FIXTURE_SCRIPT):
+                           cancel_event=None, script=FIXTURE_SCRIPT, container_name=None):
     """Run one assignment in Docker with no host network or shared secret.
 
     The only host directory visible to the container is a fresh workspace.
@@ -84,11 +103,16 @@ def run_fixture_assignment(role, objective, workspace_root, artifact_root, image
     workspace_root.mkdir(parents=True, exist_ok=True, mode=0o700)
     artifact_root.mkdir(parents=True, exist_ok=True, mode=0o700)
     workspace = Path(tempfile.mkdtemp(prefix="ralph-agent-", dir=workspace_root))
-    container_name = "ralph-worker-" + uuid.uuid4().hex[:16]
+    name = container_name or ("ralph-worker-" + uuid.uuid4().hex[:16])
+    if not isinstance(name, str) or not name.startswith("ralph-worker-"):
+        raise WorkerError("invalid container name")
     process = None
+    result = None
+    result_error = None
+    cleanup_error = None
     try:
         process = subprocess.Popen(
-            docker_command(workspace, objective, image, name=container_name, script=script),
+            docker_command(workspace, objective, image, name=name, script=script),
             text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         deadline = time.monotonic() + 60
@@ -96,12 +120,10 @@ def run_fixture_assignment(role, objective, workspace_root, artifact_root, image
             if cancel_event is not None and cancel_event.is_set():
                 process.kill()
                 process.communicate()
-                _stop_container(container_name)
                 raise WorkerError("worker cancelled")
             if time.monotonic() > deadline:
                 process.kill()
                 process.communicate()
-                _stop_container(container_name)
                 raise WorkerError("worker timed out")
             try:
                 stdout, _ = process.communicate(timeout=0.25)
@@ -130,21 +152,32 @@ def run_fixture_assignment(role, objective, workspace_root, artifact_root, image
         bundle_dir = artifact_root / "bundles"
         bundle_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         bundle_path = bundle_dir / (digest + ".bundle")
+        _check_cancel(cancel_event)
         if not bundle_path.exists():
             bundle_path.write_bytes(bundle.stdout)
             os.chmod(bundle_path, 0o600)
-        return {
+        result = {
             "commit": commit,
             "artifact_digest": digest,
             "artifact_file": digest + ".bundle",
             "worker": "fixture-isolated",
         }
+    except BaseException as error:
+        result_error = error
     finally:
         if process is not None and process.poll() is None:
             process.kill()
             process.communicate()
         try:
-            _stop_container(container_name)
-        except (WorkerError, subprocess.SubprocessError):
-            pass
-        shutil.rmtree(workspace, ignore_errors=True)
+            _stop_container(name)
+        except (WorkerError, subprocess.SubprocessError) as error:
+            cleanup_error = error
+        if cleanup_error is None:
+            shutil.rmtree(workspace, ignore_errors=True)
+    if cleanup_error is not None:
+        if result_error is not None:
+            raise WorkerError(f"{result_error}; container cleanup unverified: {cleanup_error}") from result_error
+        raise cleanup_error
+    if result_error is not None:
+        raise result_error
+    return result

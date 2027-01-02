@@ -30,12 +30,15 @@ credentials, or remote deployment.
   and reconciles unknown or timed-out outcomes explicitly without retrying a
   write or reporting a false blocked state. Execution activity timeout is
   longer than its bounded command budget and is not retried blindly; a timed-out
-  publisher stays `pending_reconciliation` until the target is checked.
+  publisher stays `pending_reconciliation` until the target is checked, and an
+  approved snapshot after timeout is treated as unknown rather than blocked.
 - `ralph_control/agent_runner.py` — isolated Docker fixture worker with no host
   network, no privileged environment, read-only root, and only its fresh
-  workspace mounted. Cancellation stops the actual named container and removes
-  its workspace; artifact creation checks cancellation too. This is a
-  deterministic proof worker, not a live model call.
+  workspace mounted. Cancellation stops the actual named container, verifies
+  absence through Docker (distinguishing absence from an unavailable daemon),
+  and removes its workspace only when cleanup is confirmed; artifact creation
+  checks cancellation too. This is a deterministic proof worker, not a live
+  model call.
 - `ralph_control/proof.py` — operator commands for bootstrap, submit, inspect,
   answer, and wait.
 

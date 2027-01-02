@@ -16,6 +16,13 @@ from .runtime import (
 )
 
 
+def _recover_gate_result(latest, error_name):
+    """A timed-out execute may still be alive in its thread; never call it blocked."""
+    if latest.get("state") == "approved":
+        return {**latest, "state": "outcome_unknown", "error": error_name}
+    return {**latest, "error": error_name}
+
+
 @workflow.defn
 class GateWorkflow:
     @workflow.run
@@ -52,7 +59,7 @@ class GateWorkflow:
                     task_queue=TASK_QUEUE_GATE, start_to_close_timeout=timedelta(seconds=15),
                     retry_policy=RetryPolicy(maximum_attempts=1),
                 )
-                return {**latest, "error": type(error.__cause__).__name__}
+                return _recover_gate_result(latest, type(error.__cause__).__name__)
             except ActivityError:
                 return {"action_id": action_id, "state": "outcome_unknown",
                         "error": type(error.__cause__).__name__}

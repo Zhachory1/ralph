@@ -263,6 +263,10 @@ async def run_agent_activity(payload):
         cancel_event.set()
         try:
             await worker
+        except WorkerError as cleanup_error:
+            message = str(cleanup_error)
+            if "cleanup" in message or "could not be stopped" in message:
+                raise RuntimeError("worker cancellation cleanup unverified: " + message) from cleanup_error
         except Exception:
             pass
         raise

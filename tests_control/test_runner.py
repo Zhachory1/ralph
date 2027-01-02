@@ -1,5 +1,6 @@
 """Checks that the proof worker has only its workspace and no host network."""
 
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -47,10 +48,7 @@ class RunnerTests(unittest.TestCase):
         if subprocess.run(["docker", "info"], stdout=subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL, check=False).returncode != 0:
             self.skipTest("Docker daemon is unavailable")
-        before = set(subprocess.run(
-            ["docker", "ps", "-a", "--format", "{{.Names}}"], text=True,
-            stdout=subprocess.PIPE, check=False,
-        ).stdout.split())
+        container_name = "ralph-worker-test-" + str(os.getpid())
         with tempfile.TemporaryDirectory(dir=str(Path.home())) as tmp:
             root = Path(tmp)
             cancel = threading.Event()
@@ -62,25 +60,36 @@ class RunnerTests(unittest.TestCase):
                         "software_engineer", "cancelled assignment", root / "ws",
                         root / "artifacts", "alpine/git:2.56.1",
                         cancel_event=cancel, script="sleep 30",
+                        container_name=container_name,
                     )
                 except Exception as exc:
                     error.append(exc)
 
             thread = threading.Thread(target=work)
             thread.start()
-            time_module.sleep(0.4)
+            observed = False
+            deadline = time_module.monotonic() + 10
+            while time_module.monotonic() < deadline:
+                state = subprocess.run(
+                    ["docker", "inspect", container_name], stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, check=False,
+                )
+                if state.returncode == 0:
+                    observed = True
+                    break
+                time_module.sleep(0.1)
+            self.assertTrue(observed, "worker container was never observed")
             cancel.set()
             thread.join(timeout=15)
             self.assertFalse(thread.is_alive())
             self.assertTrue(any(isinstance(exc, WorkerError) and "cancelled" in str(exc) for exc in error))
             self.assertEqual(list((root / "ws").glob("ralph-agent-*")), [])
-            after = set(subprocess.run(
-                ["docker", "ps", "-a", "--format", "{{.Names}}"], text=True,
-                stdout=subprocess.PIPE, check=False,
-            ).stdout.split())
-            self.assertEqual(
-                {name for name in after - before if name.startswith("ralph-worker-")}, set(),
+            after = subprocess.run(
+                ["docker", "inspect", container_name], text=True,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
             )
+            self.assertNotEqual(after.returncode, 0)
+            self.assertIn("no such", (after.stderr or "").lower())
 
 
 if __name__ == "__main__":
