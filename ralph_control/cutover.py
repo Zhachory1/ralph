@@ -383,6 +383,27 @@ def _git(path, *args, text=True):
     )
 
 
+def _worktree_dirty_errors(path, phase):
+    try:
+        status = _git(path, "status", "--porcelain", "--untracked-files=all")
+    except OSError as exc:
+        return [f"target checkout: cannot run git status: {exc}"]
+    if status.returncode != 0:
+        detail = status.stderr.strip() or "unknown error"
+        return [f"target checkout: git status failed: {detail}"]
+    if not status.stdout.strip():
+        return []
+    if phase == "before":
+        return [
+            "target checkout: worktree has uncommitted or untracked changes; "
+            "clean and commit the target checkout before verification"
+        ]
+    return [
+        "target checkout: worktree has uncommitted or untracked changes after verification; "
+        "worktree changed during verification"
+    ]
+
+
 def _snapshot_revision(path, revision):
     result = _git(path, "archive", "--format=tar", revision, text=False)
     if result.returncode != 0:
@@ -414,18 +435,9 @@ def checkout_revision(target_checkout):
 def probe_checkout_manifest(target_checkout, revision):
     path = Path(target_checkout).resolve()
     errors = []
-    try:
-        status = _git(path, "status", "--porcelain")
-    except OSError as exc:
-        return None, [f"target checkout: cannot run git status: {exc}"]
-    if status.returncode != 0:
-        detail = status.stderr.strip() or "unknown error"
-        return None, [f"target checkout: git status failed: {detail}"]
-    if status.stdout.strip():
-        return None, [
-            "target checkout: worktree has uncommitted or untracked changes; "
-            "clean and commit the target checkout before verification"
-        ]
+    dirty_errors = _worktree_dirty_errors(path, "before")
+    if dirty_errors:
+        return None, dirty_errors
     try:
         snapshot_dir = _snapshot_revision(path, revision)
     except (OSError, ValueError, tarfile.TarError) as exc:
@@ -491,6 +503,10 @@ def probe_checkout_manifest(target_checkout, revision):
         errors.append(
             f"target checkout: HEAD changed during verification; expected {revision}, got {current or 'unknown'}"
         )
+        manifest_digest = None
+    dirty_errors = _worktree_dirty_errors(path, "after")
+    if dirty_errors:
+        errors.extend(dirty_errors)
         manifest_digest = None
     return manifest_digest, errors
 

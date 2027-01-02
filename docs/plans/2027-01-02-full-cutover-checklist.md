@@ -63,9 +63,10 @@ temporary directory, extracts it with path-escape checks, and reads the manifest
 in an isolated Python process from the snapshot only, never executing code from
 the mutable worktree. That process ignores `PYTHONPATH` and user site packages,
 and both `ralph_control` and `ralph_control.versions` must resolve to regular
-files inside the snapshot after symlink resolution. After probing, the verifier
-rechecks that target HEAD still equals the pinned revision and fails closed if
-it changed. Pre and post bind the target to `pins.versions`; rollback binds it
+files inside the snapshot after symlink resolution. The verifier checks worktree
+cleanliness before and after probing (including untracked files), rechecks that
+target HEAD still equals the pinned revision after probing, and fails closed on
+any worktree or HEAD change. Pre and post bind the target to `pins.versions`; rollback binds it
 to `pins.rollback_versions`. If the target cannot produce
 `ralph_control.versions.version_manifest()` (for example a pre-cutover
 restored checkout), the verifier fails closed and tells the operator to pin and

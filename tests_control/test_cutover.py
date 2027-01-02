@@ -873,6 +873,35 @@ class CheckoutIdentityTests(unittest.TestCase):
         self.assertIsNone(manifest_digest)
         self.assertTrue(any("HEAD changed during verification" in error for error in errors), errors)
 
+    def test_worktree_change_during_probe_without_head_move_fails_closed(self):
+        digest = "sha256:computed"
+        cases = (("tracked", "README.md"), ("untracked", "nested/new.txt"))
+        for kind, relative in cases:
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as directory:
+                target = Path(directory) / "target"
+                changed_path = target / relative
+                code = (
+                    "import pathlib\n"
+                    "def version_manifest():\n"
+                    "    path = pathlib.Path(%r)\n"
+                    "    path.parent.mkdir(parents=True, exist_ok=True)\n"
+                    "    path.write_text('changed during probe', encoding='utf-8')\n"
+                    "    return {'manifest_digest': %r}\n"
+                ) % (str(changed_path), digest)
+                head = self.make_git_repo(
+                    target,
+                    {
+                        "README.md": "clean\n",
+                        "ralph_control/__init__.py": "",
+                        "ralph_control/versions.py": code,
+                    },
+                )
+                revision, manifest_digest, errors = checkout_identity(target)
+            self.assertEqual(revision, head)
+            self.assertIsNone(manifest_digest)
+            self.assertTrue(any("uncommitted or untracked changes" in error for error in errors), errors)
+            self.assertTrue(any("changed during verification" in error for error in errors), errors)
+
     def test_snapshot_extraction_rejects_escaping_entries(self):
         with tempfile.TemporaryDirectory() as directory:
             destination = Path(directory) / "snapshot"
