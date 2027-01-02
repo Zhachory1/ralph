@@ -7,7 +7,7 @@ from ralph_control.activities import _plan_question
 from ralph_control.opencode_runner import _assignment_prompt, _docker_command
 from ralph_control.plans import PlanValidationError, plan_digest, synthesize_plan, validate_plan
 from ralph_control.workflows import (
-    _blocking_findings, _council_artifact_refs, _rework_objective,
+    _blocking_findings, _council_artifact_refs, _policy_artifact_producer, _rework_objective,
 )
 
 
@@ -86,6 +86,62 @@ class ReviewCycleTests(unittest.TestCase):
         bad["steps"][1]["needs"] = ["publish"]
         with self.assertRaisesRegex(PlanValidationError, "review_cycle dependency"):
             validate_plan(bad)
+
+        bad = cycle_plan()
+        bad["steps"][1]["limits"] = {
+            "max_steps": 4, "max_attempts": 2, "max_workers": 1, "max_spend_cents": 100,
+        }
+        with self.assertRaisesRegex(PlanValidationError, "within max_workers"):
+            validate_plan(bad)
+
+        bad = cycle_plan()
+        bad["steps"][2]["needs"] = ["implement", "review"]
+        with self.assertRaisesRegex(PlanValidationError, "exactly one upstream artifact producer"):
+            validate_plan(bad)
+
+        bad = cycle_plan()
+        bad["steps"][0]["role"] = {"unexpected": "object"}
+        with self.assertRaisesRegex(PlanValidationError, "unregistered role"):
+            validate_plan(bad)
+
+        bad = cycle_plan()
+        bad["steps"][1]["review_roles"] = ["reviewer", {"unexpected": "object"}]
+        with self.assertRaisesRegex(PlanValidationError, "review_roles must contain role names"):
+            validate_plan(bad)
+
+        bad = cycle_plan()
+        bad["steps"][1]["rework_role"] = []
+        with self.assertRaisesRegex(PlanValidationError, "non-write rework role"):
+            validate_plan(bad)
+
+        bad = cycle_plan()
+        bad["steps"][2]["kind"] = {}
+        with self.assertRaisesRegex(PlanValidationError, "unregistered action kind"):
+            validate_plan(bad)
+
+        bad = cycle_plan()
+        bad["origin"] = "template"
+        bad["acceptance_required"] = False
+        bad["template"] = {"id": {"unexpected": "object"}, "version": 1}
+        with self.assertRaisesRegex(PlanValidationError, "registered template"):
+            validate_plan(bad)
+
+    def test_policy_action_uses_only_the_single_reviewed_artifact(self):
+        artifact = {"commit": "a" * 40, "artifact_digest": "b" * 64, "artifact_file": "b" * 64 + ".bundle"}
+        reworked = {"commit": "c" * 40, "artifact_digest": "d" * 64, "artifact_file": "d" * 64 + ".bundle"}
+        steps = {
+            "implement": {"type": "agent_task"},
+            "review": {"type": "review_cycle"},
+            "publish": {"type": "policy_action"},
+        }
+        ambiguous = {"needs": ["implement", "review"]}
+        self.assertIsNone(_policy_artifact_producer(
+            ambiguous, steps, {"implement": artifact, "review": reworked},
+        ))
+        self.assertEqual(_policy_artifact_producer(
+            {"needs": ["review"]}, steps, {"implement": artifact, "review": reworked},
+        ), reworked)
+        self.assertIsNone(_policy_artifact_producer({"needs": ["review"]}, steps, {}))
 
     def test_rework_objective_is_bounded_and_uses_blocking_findings_only(self):
         findings = [

@@ -189,7 +189,13 @@ def _validate_limits(limits, defaults, label, errors, allow_less=True):
 
 def _validate_review_roles(step_id, roles, limits, errors):
     if (not isinstance(roles, list) or len(roles) < 2
-            or len(roles) > limits["max_workers"] or len(set(roles)) != len(roles)):
+            or len(roles) > limits["max_workers"]):
+        errors.append(f"{step_id}.review_roles must list unique roles within max_workers")
+        return
+    if any(not isinstance(role, str) for role in roles):
+        errors.append(f"{step_id}.review_roles must contain role names")
+        return
+    if len(set(roles)) != len(roles):
         errors.append(f"{step_id}.review_roles must list unique roles within max_workers")
         return
     for role in roles:
@@ -230,7 +236,7 @@ def _validate_steps(steps, limits, errors):
             if set(step) - {"id", "type", "role", "objective", "needs", "limits"}:
                 errors.append(f"{step_id} has unsupported fields for agent_task")
             role = step.get("role")
-            if role not in ROLE_REGISTRY:
+            if not isinstance(role, str) or role not in ROLE_REGISTRY:
                 errors.append(f"{step_id} uses an unregistered role")
             _text(step.get("objective"), MAX_OBJECTIVE, f"{step_id}.objective", errors)
             if "limits" in step:
@@ -243,9 +249,14 @@ def _validate_steps(steps, limits, errors):
         elif kind == "review_cycle":
             if set(step) - {"id", "type", "review_roles", "rework_role", "objective", "needs", "max_rounds", "limits"}:
                 errors.append(f"{step_id} has unsupported fields for review_cycle")
-            _validate_review_roles(step_id, step.get("review_roles"), limits, errors)
+            step_limits = limits
+            if "limits" in step and not _validate_limits(step["limits"], limits, f"{step_id}.limits", errors):
+                step_limits = limits
+            elif "limits" in step:
+                step_limits = step["limits"]
+            _validate_review_roles(step_id, step.get("review_roles"), step_limits, errors)
             rework_role = step.get("rework_role")
-            if (rework_role not in ROLE_REGISTRY
+            if (not isinstance(rework_role, str) or rework_role not in ROLE_REGISTRY
                     or ROLE_REGISTRY[rework_role]["read_only"]
                     or "sandbox.write" not in ROLE_REGISTRY[rework_role]["capabilities"]):
                 errors.append(f"{step_id} uses a non-write rework role: {rework_role}")
@@ -255,12 +266,11 @@ def _validate_steps(steps, limits, errors):
             _text(step.get("objective"), MAX_OBJECTIVE, f"{step_id}.objective", errors)
             if not needs:
                 errors.append(f"{step_id} must depend on an upstream artifact producer")
-            if "limits" in step:
-                _validate_limits(step["limits"], limits, f"{step_id}.limits", errors)
         elif kind == "policy_action":
             if set(step) - {"id", "type", "kind", "target", "branch", "needs"}:
                 errors.append(f"{step_id} has unsupported fields for policy_action")
-            if step.get("kind") not in REGISTERED_ACTIONS:
+            kind_value = step.get("kind")
+            if not isinstance(kind_value, str) or kind_value not in REGISTERED_ACTIONS:
                 errors.append(f"{step_id} uses an unregistered action kind")
             if not isinstance(step.get("target"), str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", step["target"]):
                 errors.append(f"{step_id}.target is invalid")
@@ -320,6 +330,12 @@ def _validate_steps(steps, limits, errors):
                         frontier.append(parent)
             if not any(by_id.get(node, {}).get("type") == "agent_task" for node in ancestors):
                 errors.append(f"{step_id} has no upstream agent_task producer")
+            producers = [
+                dependency for dependency in dependencies.get(step_id, [])
+                if by_id.get(dependency, {}).get("type") in ARTIFACT_STEP_TYPES
+            ]
+            if len(producers) != 1:
+                errors.append(f"{step_id} policy_action must depend on exactly one upstream artifact producer")
     return order
 
 
@@ -341,8 +357,12 @@ def validate_plan(plan, organization_limits=None):
         errors.append("origin must be template or synthesized")
     if origin == "template":
         template = plan.get("template")
-        template_key = (template.get("id"), template.get("version")) if isinstance(template, dict) else None
-        if template_key not in TEMPLATES:
+        if (not isinstance(template, dict) or not isinstance(template.get("id"), str)
+                or type(template.get("version")) is not int):
+            template_key = None
+        else:
+            template_key = (template["id"], template["version"])
+        if template_key is None or template_key not in TEMPLATES:
             errors.append("template must identify a registered template and version")
             definition = None
         elif plan.get("acceptance_required") is not False:

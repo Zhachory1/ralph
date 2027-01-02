@@ -100,6 +100,20 @@ def _council_artifact_refs(step, steps, results):
     return refs, missing
 
 
+def _policy_artifact_producer(step, steps, results):
+    producers = []
+    for needed in step.get("needs", []):
+        if steps.get(needed, {}).get("type") in ARTIFACT_STEP_TYPES:
+            producers.append(results.get(needed))
+    if len(producers) != 1:
+        return None
+    producer = producers[0]
+    if (not isinstance(producer, dict) or not producer.get("commit")
+            or not producer.get("artifact_digest") or not producer.get("artifact_file")):
+        return None
+    return producer
+
+
 def _blocking_findings(findings):
     return [finding for finding in findings
             if isinstance(finding, dict) and finding.get("blocking") is True]
@@ -258,14 +272,11 @@ class RalphRunWorkflow:
                     f"(artifact `{artifact['artifact_digest']}`).",
                 )
             elif step["type"] == "policy_action":
-                producer = None
-                for needed in step["needs"]:
-                    if needed in results and results[needed].get("commit"):
-                        producer = results[needed]
-                        break
+                producer = _policy_artifact_producer(step, steps, results)
                 if producer is None:
                     return await self._finalize(
-                        run_id, "blocked", f"Policy step `{step_id}` lacks an upstream artifact."
+                        run_id, "blocked",
+                        f"Policy step `{step_id}` requires exactly one inspectable upstream artifact.",
                     )
                 descriptor = make_action(
                     kind=step["kind"], target=step["target"], branch=step["branch"],
