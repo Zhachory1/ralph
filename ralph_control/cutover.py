@@ -6,8 +6,6 @@ from pathlib import Path
 import subprocess
 import sys
 
-from .versions import version_manifest
-
 DEFAULT_TARGET_CHECKOUT = Path(__file__).resolve().parents[1]
 
 # Initial known launchd labels from the runbook; completeness comes from the
@@ -127,41 +125,23 @@ def _validate_version_values(obj, path, errors):
             _check_string(obj, key, path, errors)
 
 
-def _validate_versions_section(section, path, errors, manifest_digest=None):
+def _validate_versions_section(section, path, errors):
     versions = _object_with_keys(section, VERSION_KEYS, path, errors)
     if versions is None:
         return None
     _validate_version_values(versions, path, errors)
-    if manifest_digest is not None and "manifest_digest" in versions:
-        digest = versions["manifest_digest"]
-        if _nonempty_string(digest) and digest != manifest_digest:
-            errors.append(f"{path}.manifest_digest: does not match the pinned version manifest digest")
     return versions
 
 
-def validate_pins(pins, expected_manifest_digest=None, stage="pre"):
-    if stage not in STAGES:
-        return [f"stage: expected one of {', '.join(STAGES)}"]
-    if expected_manifest_digest is None:
-        expected_manifest_digest = version_manifest()["manifest_digest"]
+def validate_pins(pins):
     errors = []
     obj = _object_with_keys(pins, PINS_KEYS, "pins", errors)
     if obj is None:
         return errors
     if "versions" in obj:
-        _validate_versions_section(
-            obj["versions"],
-            "pins.versions",
-            errors,
-            manifest_digest=None if stage == "rollback" else expected_manifest_digest,
-        )
+        _validate_versions_section(obj["versions"], "pins.versions", errors)
     if "rollback_versions" in obj:
-        _validate_versions_section(
-            obj["rollback_versions"],
-            "pins.rollback_versions",
-            errors,
-            manifest_digest=expected_manifest_digest if stage == "rollback" else None,
-        )
+        _validate_versions_section(obj["rollback_versions"], "pins.rollback_versions", errors)
     if "legacy_triggers" in obj:
         _validate_legacy_triggers(obj["legacy_triggers"], errors)
     if "replacement_schedules" in obj:
@@ -418,11 +398,11 @@ def _validate_rollback(obj, pins_versions, errors):
     _check_bool(obj, "document_read_verified", path, errors)
 
 
-def validate_cutover_record(record, pins, stage, expected_manifest_digest=None, target_identity=None):
+def validate_cutover_record(record, pins, stage, target_identity=None):
     errors = []
     if stage not in STAGES:
         return [f"stage: expected one of {', '.join(STAGES)}"]
-    pins_errors = validate_pins(pins, expected_manifest_digest, stage)
+    pins_errors = validate_pins(pins)
     if pins_errors:
         return pins_errors
     if target_identity is not None:
@@ -476,21 +456,24 @@ def main(argv=None):
     args = parser.parse_args(argv)
     errors = []
     record = pins = None
+    record_loaded = pins_loaded = False
     try:
         record = _load_json(args.record, "record")
+        record_loaded = True
     except OSError as exc:
         errors.append(f"record: cannot read {args.record}: {exc.strerror or exc}")
     except ValueError as exc:
         errors.append(f"record: invalid JSON in {args.record}: {exc}")
     try:
         pins = _load_json(args.pins, "pins")
+        pins_loaded = True
     except OSError as exc:
         errors.append(f"pins: cannot read {args.pins}: {exc.strerror or exc}")
     except ValueError as exc:
         errors.append(f"pins: invalid JSON in {args.pins}: {exc}")
     revision, manifest_digest, identity_errors = checkout_identity(args.target_checkout)
     errors.extend(identity_errors)
-    if record is not None and pins is not None:
+    if record_loaded and pins_loaded:
         target_identity = None if identity_errors else (revision, manifest_digest)
         errors.extend(validate_cutover_record(record, pins, args.stage, target_identity=target_identity))
     print(json.dumps({"valid": not errors, "errors": errors}, sort_keys=True))

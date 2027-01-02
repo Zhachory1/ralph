@@ -143,8 +143,8 @@ def record_for(stage, pins=None):
 
 
 class PinsValidationTests(unittest.TestCase):
-    def assert_pins_invalid(self, pins, fragment=None, expected_digest=None):
-        errors = validate_pins(pins, expected_digest)
+    def assert_pins_invalid(self, pins, fragment=None):
+        errors = validate_pins(pins)
         self.assertTrue(errors, "expected pins validation errors")
         if fragment is not None:
             self.assertTrue(
@@ -155,11 +155,26 @@ class PinsValidationTests(unittest.TestCase):
     def test_valid_pins(self):
         self.assertEqual(validate_pins(valid_pins()), [])
 
-    def test_pins_manifest_digest_mismatch(self):
+    def test_pins_reject_null_and_non_object(self):
+        self.assert_pins_invalid(None, "pins: expected an object")
+        self.assert_pins_invalid([], "pins: expected an object")
+        self.assert_pins_invalid("pins", "pins: expected an object")
+
+    def test_pins_manifest_digest_shape_is_not_bound_to_verifier_checkout(self):
         pins = valid_pins()
-        pins["versions"]["manifest_digest"] = "0" * 64
-        self.assert_pins_invalid(pins, "manifest_digest")
-        self.assert_pins_invalid(valid_pins(), "manifest_digest", expected_digest="0" * 64)
+        pins["versions"]["manifest_digest"] = "sha256:target-checkout-only"
+        pins["rollback_versions"]["manifest_digest"] = "sha256:restored-checkout-only"
+        self.assertNotEqual(pins["versions"]["manifest_digest"], version_manifest()["manifest_digest"])
+        self.assertNotEqual(pins["rollback_versions"]["manifest_digest"], version_manifest()["manifest_digest"])
+        self.assertEqual(validate_pins(pins), [])
+        self.assertEqual(validate_cutover_record(valid_pre_record(pins), pins, "pre"), [])
+        self.assertEqual(validate_cutover_record(valid_rollback_record(pins), pins, "rollback"), [])
+        pins = valid_pins()
+        pins["versions"]["manifest_digest"] = ""
+        self.assert_pins_invalid(pins, "pins.versions.manifest_digest")
+        pins = valid_pins()
+        pins["rollback_versions"]["manifest_digest"] = ""
+        self.assert_pins_invalid(pins, "pins.rollback_versions.manifest_digest")
 
     def test_pins_shape_and_keys(self):
         self.assert_pins_invalid([], "expected an object")
@@ -191,26 +206,6 @@ class PinsValidationTests(unittest.TestCase):
         pins["rollback_versions"]["temporal"] = ""
         self.assert_pins_invalid(pins, "pins.rollback_versions.temporal")
 
-    def test_pins_rollback_versions_manifest_checked_only_for_rollback_stage(self):
-        pins = valid_pins()
-        pins["rollback_versions"]["manifest_digest"] = "0" * 64
-        self.assertEqual(validate_pins(pins), [])
-        self.assertEqual(validate_pins(pins, stage="pre"), [])
-        self.assertEqual(validate_pins(pins, stage="post"), [])
-        errors = validate_pins(pins, stage="rollback")
-        self.assertTrue(any("pins.rollback_versions.manifest_digest" in error for error in errors), errors)
-        errors = validate_pins(valid_pins(), expected_manifest_digest="0" * 64, stage="rollback")
-        self.assertTrue(any("pins.rollback_versions.manifest_digest" in error for error in errors), errors)
-
-    def test_pins_versions_manifest_checked_only_for_forward_stages(self):
-        pins = valid_pins()
-        pins["versions"]["manifest_digest"] = "0" * 64
-        errors = validate_pins(pins, stage="pre")
-        self.assertTrue(any("pins.versions.manifest_digest" in error for error in errors), errors)
-        errors = validate_pins(pins, stage="post")
-        self.assertTrue(any("pins.versions.manifest_digest" in error for error in errors), errors)
-        self.assertEqual(validate_pins(pins, stage="rollback"), [])
-
     def test_pins_inventory_validation(self):
         pins = valid_pins()
         pins["legacy_triggers"] = []
@@ -239,8 +234,8 @@ class PinsValidationTests(unittest.TestCase):
 
 
 class StageRecordValidationTests(unittest.TestCase):
-    def assert_invalid(self, record, stage, fragment=None, pins=None, expected_digest=None):
-        errors = validate_cutover_record(record, pins if pins is not None else valid_pins(), stage, expected_digest)
+    def assert_invalid(self, record, stage, fragment=None, pins=None):
+        errors = validate_cutover_record(record, pins if pins is not None else valid_pins(), stage)
         self.assertTrue(errors, "expected validation errors")
         if fragment is not None:
             self.assertTrue(
@@ -259,8 +254,19 @@ class StageRecordValidationTests(unittest.TestCase):
 
     def test_pins_errors_are_reported(self):
         pins = valid_pins()
-        pins["versions"]["manifest_digest"] = "0" * 64
-        self.assert_invalid(valid_pre_record(), "pre", "manifest_digest", pins=pins)
+        pins["versions"]["repository_revision"] = "bad-revision"
+        self.assert_invalid(valid_pre_record(), "pre", "repository_revision", pins=pins)
+
+    def test_null_and_malformed_record_rejected(self):
+        for stage in STAGES:
+            self.assert_invalid(None, stage, f"record ({stage}): expected an object")
+            self.assert_invalid([], stage, f"record ({stage}): expected an object")
+            self.assert_invalid("null", stage, f"record ({stage}): expected an object")
+        for stage in STAGES:
+            errors = validate_cutover_record(record_for(stage), None, stage)
+            self.assertTrue(any("pins: expected an object" in error for error in errors), errors)
+            errors = validate_cutover_record(record_for(stage), [], stage)
+            self.assertTrue(any("pins: expected an object" in error for error in errors), errors)
 
     def test_stage_specific_keys_are_exact(self):
         pre = valid_pre_record()
@@ -509,27 +515,48 @@ class RollbackRecordValidationTests(unittest.TestCase):
     def test_rollback_succeeds_from_matching_restored_manifest(self):
         pins = valid_pins()
         record = valid_rollback_record(pins)
-        self.assertEqual(validate_cutover_record(record, pins, "rollback"), [])
+        identity = (
+            pins["rollback_versions"]["repository_revision"],
+            pins["rollback_versions"]["manifest_digest"],
+        )
+        self.assertEqual(validate_cutover_record(record, pins, "rollback", target_identity=identity), [])
 
-    def test_rollback_fails_from_forward_checkout_manifest(self):
+    def test_rollback_succeeds_with_known_good_verifier_from_different_manifest(self):
+        pins = valid_pins()
+        pins["versions"]["manifest_digest"] = "sha256:target-forward-only"
+        pins["rollback_versions"]["manifest_digest"] = "sha256:target-restored-only"
+        record = valid_rollback_record(pins)
+        identity = (
+            pins["rollback_versions"]["repository_revision"],
+            pins["rollback_versions"]["manifest_digest"],
+        )
+        self.assertEqual(validate_cutover_record(record, pins, "rollback", target_identity=identity), [])
+
+    def test_rollback_fails_when_target_manifest_differs_from_rollback_pin(self):
         pins = valid_pins()
         record = valid_rollback_record(pins)
-        # Rollback verifier run from the forward checkout sees its own digest,
-        # which differs from the pins' rollback manifest.
-        errors = validate_cutover_record(record, pins, "rollback", expected_manifest_digest="1" * 64)
-        self.assertTrue(any("pins.rollback_versions.manifest_digest" in error for error in errors), errors)
+        identity = (pins["rollback_versions"]["repository_revision"], "0" * 64)
+        errors = validate_cutover_record(record, pins, "rollback", target_identity=identity)
+        self.assertTrue(any("version_manifest() digest" in error for error in errors), errors)
 
-    def test_rollback_fails_when_rollback_manifest_differs_from_checkout(self):
+    def test_rollback_fails_when_target_revision_differs_from_rollback_pin(self):
         pins = valid_pins()
-        pins["rollback_versions"]["manifest_digest"] = "0" * 64
         record = valid_rollback_record(pins)
-        self.assert_invalid(record, "rollback", "pins.rollback_versions.manifest_digest", pins=pins)
+        identity = ("b" * 40, pins["rollback_versions"]["manifest_digest"])
+        errors = validate_cutover_record(record, pins, "rollback", target_identity=identity)
+        self.assertTrue(any("Git HEAD revision" in error for error in errors), errors)
 
-    def test_pre_post_ignore_rollback_manifest_digest(self):
+    def test_pre_post_ignore_rollback_manifest_pins(self):
         pins = valid_pins()
         pins["rollback_versions"]["manifest_digest"] = "0" * 64
-        self.assertEqual(validate_cutover_record(valid_pre_record(pins), pins, "pre"), [])
-        self.assertEqual(validate_cutover_record(valid_post_record(pins), pins, "post"), [])
+        pins["rollback_versions"]["repository_revision"] = "e" * 40
+        forward_identity = (pins["versions"]["repository_revision"], pins["versions"]["manifest_digest"])
+        self.assertEqual(
+            validate_cutover_record(valid_pre_record(pins), pins, "pre", target_identity=forward_identity), []
+        )
+        self.assertEqual(
+            validate_cutover_record(valid_post_record(pins), pins, "post", target_identity=forward_identity), []
+        )
 
     def test_restored_versions_mismatch_per_field(self):
         for key in VERSION_KEYS:
@@ -768,7 +795,85 @@ class CutoverCliTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         payload = json.loads(result.stdout)
         self.assertFalse(payload["valid"])
-        self.assertTrue(any("pins.rollback_versions.manifest_digest" in error for error in payload["errors"]))
+        self.assertTrue(any("version_manifest() digest" in error for error in payload["errors"]), payload["errors"])
+
+    def make_target(self, directory, digest):
+        target = Path(directory) / "custom-target"
+        (target / "ralph_control").mkdir(parents=True)
+        (target / "ralph_control" / "__init__.py").write_text("", encoding="utf-8")
+        (target / "ralph_control" / "versions.py").write_text(
+            "def version_manifest():\n    return {'manifest_digest': %r}\n" % digest, encoding="utf-8",
+        )
+        result = subprocess.run(
+            ["git", "-C", str(target), "init", "-q"],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run_git(target, "add", ".")
+        run_git(target, "commit", "-q", "-m", "custom target")
+        return target, run_git(target, "rev-parse", "HEAD").stdout.strip()
+
+    def test_known_good_verifier_with_different_manifest_succeeds(self):
+        digest = "sha256:target-only-manifest"
+        self.assertNotEqual(digest, version_manifest()["manifest_digest"])
+        with tempfile.TemporaryDirectory() as directory:
+            target, head = self.make_target(directory, digest)
+            pins = valid_pins()
+            pins["versions"].update(repository_revision=head, manifest_digest=digest)
+            pins["rollback_versions"].update(repository_revision=head, manifest_digest=digest)
+            pins_path = self.write_private(directory, "pins.json", pins)
+            for stage in STAGES:
+                with self.subTest(stage=stage):
+                    record_path = self.write_private(directory, f"{stage}.json", record_for(stage, pins))
+                    result = self.run_cli(record_path, pins_path, stage, target_checkout=target)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(json.loads(result.stdout), {"valid": True, "errors": []})
+
+    def test_null_and_malformed_record_and_pins_files_exit_nonzero(self):
+        pins = self.cli_pins()
+        with tempfile.TemporaryDirectory() as directory:
+            pins_path = self.write_private(directory, "pins.json", pins)
+            record_path = Path(directory) / "null-record.json"
+            record_path.write_text("null", encoding="utf-8")
+            result = self.run_cli(record_path, pins_path, "pre")
+            self.assertEqual(result.returncode, 1)
+            payload = json.loads(result.stdout)
+            self.assertFalse(payload["valid"])
+            self.assertTrue(any("expected an object" in error for error in payload["errors"]), payload["errors"])
+
+            good_record = self.write_private(directory, "pre.json", valid_pre_record(pins))
+            null_pins = Path(directory) / "null-pins.json"
+            null_pins.write_text("null", encoding="utf-8")
+            result = self.run_cli(good_record, null_pins, "pre")
+            self.assertEqual(result.returncode, 1)
+            payload = json.loads(result.stdout)
+            self.assertFalse(payload["valid"])
+            self.assertTrue(any("pins: expected an object" in error for error in payload["errors"]), payload["errors"])
+
+            result = self.run_cli(record_path, null_pins, "pre")
+            self.assertEqual(result.returncode, 1)
+            payload = json.loads(result.stdout)
+            self.assertFalse(payload["valid"])
+            self.assertTrue(payload["errors"])
+
+            list_record = Path(directory) / "list-record.json"
+            list_record.write_text("[1, 2]", encoding="utf-8")
+            result = self.run_cli(list_record, pins_path, "pre")
+            self.assertEqual(result.returncode, 1)
+            payload = json.loads(result.stdout)
+            self.assertFalse(payload["valid"])
+            self.assertTrue(any("expected an object" in error for error in payload["errors"]), payload["errors"])
+
+            list_pins = Path(directory) / "list-pins.json"
+            list_pins.write_text("[1, 2]", encoding="utf-8")
+            result = self.run_cli(good_record, list_pins, "pre")
+            self.assertEqual(result.returncode, 1)
+            payload = json.loads(result.stdout)
+            self.assertFalse(payload["valid"])
+            self.assertTrue(any("pins: expected an object" in error for error in payload["errors"]), payload["errors"])
 
     def test_revision_mismatch_exits_nonzero(self):
         pins = self.cli_pins()
