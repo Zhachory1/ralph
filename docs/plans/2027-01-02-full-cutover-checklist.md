@@ -1,0 +1,144 @@
+# Full-cutover checklist: Ralph to Temporal control plane
+
+- **Status:** Runbook ready; execute only after every workflow migration task is
+  complete and the owner approves the cutover window.
+- **Design:** [Temporal control plane](2027-01-01-temporal-control-plane-design.md)
+- **PRD:** [Ralph as a durable, multi-workflow agent organization](2027-01-01-temporal-control-plane-prd.md)
+- **Boundary:** This checklist changes live intake, schedules, and the human
+  board. It is not part of the isolated local proof. No secrets, host paths, or
+  live identifiers belong in this repository or its commits.
+
+## 1. Readiness gate
+
+Do not schedule the window until every item has recorded evidence:
+
+- [ ] Local offline tests pass: `python3 -m unittest discover -s evals -p 'test_*.py'`
+  and `python -m unittest discover -s tests_control -p 'test_*.py'`.
+- [ ] Every live Ralph workflow and schedule has a migrated Temporal equivalent
+  and verified cadence/healthy-path behavior. The current local proof covers the
+  control plane, four templates, review cycles, and the gate; watch schedules,
+  live privileged targets, and the remaining integrations are separate
+  prerequisites.
+- [ ] The OpenCode gateway container is healthy on the internal worker network
+  with upstream egress, and the agent env points at the expected container and
+  evidence directory.
+- [ ] The privileged gate target map is reviewed, and no test target or
+  synthetic endpoint remains in production configuration.
+- [ ] No legacy unreviewed plan can publish: the gate blocks legacy/missing
+  plans and returns a replanning reason. Reconcile any `executing`,
+  `publishing`, or `outcome_unknown` action before the window.
+- [ ] Owner approval for the exact deployment change and cutover window is
+  recorded in the private operations record.
+
+## 2. Freeze the old path
+
+- [ ] Pause new old-path intake before draining. Account for every active run:
+  let it finish or explicitly pause/cancel it and record the disposition.
+- [ ] Disable every old Multica handler, Autopilot, Issue Wakeup, and launchd
+  trigger. The known launchd labels are:
+  - `ai.ralph.pr-review-discovery`
+  - `ai.ralph.pr-maintenance-discovery`
+  - `ai.ralph.gmail-code-intake`
+  - `ai.ralph.chat-code-intake`
+  Check the actual host inventory too; do not rely on this list alone.
+- [ ] Verify disabled/absent state for every old trigger with readback. Do not
+  leave a per-workflow fallback armed.
+- [ ] Wait until every old-path run is quiescent or explicitly paused/cancelled
+  and no legacy process or trigger can still write memory or documents. Record
+  that the old path is frozen and quiescent.
+
+## 3. Preserve memory and documents
+
+Preparation copies before the window are allowed, but the final snapshot or
+sync and verification must happen only after section 2 confirms old writers are
+quiescent. If any old writer runs again, return to section 2 and redo the final
+sync and verification.
+
+- [ ] Identify the configured durable memory (for example Hindsight) and every
+  document store Ralph reads or writes. Record source and destination
+  identifiers in the private cutover record.
+- [ ] After legacy writers are quiescent, take the final copy or sync to the
+  destination, keeping the original export or revision as the rollback source.
+- [ ] Verify a non-secret read from the destination runtime and record the
+  query, result summary, timestamp, and version.
+- [ ] Confirm originals remain intact and no raw private messages, credentials,
+  or unrelated private material are copied into public docs or commit history.
+
+## 4. Pin versions
+
+- [ ] Record the repository revision: `git rev-parse HEAD`.
+- [ ] Record the deterministic control-plane manifest from that revision:
+
+  ```sh
+  python -m ralph_control.versions > "$CUTOVER_RECORD/versions.json"
+  ```
+
+  The manifest pins the contract schema, every template/role version and
+  canonical digest, organization limits, and the manifest digest.
+- [ ] Record pinned Temporal Server, PostgreSQL, Tuff, OpenCode image digest,
+  gateway image, deployment revision, and worker environment versions.
+- [ ] Abort the window if any application, template, role, service, or
+  deployment version is unpinned or differs from the tested revision.
+
+## 5. One-window switch
+
+- [ ] Start the pinned Temporal workers (control, agent, gate) with their
+  separate env files and confirm connectivity to the pinned Temporal namespace.
+- [ ] Confirm the gateway container, internal worker network, and gate target
+  map match the pinned manifest.
+- [ ] Activate Temporal intake and all migrated Temporal schedules in the same
+  planned window, and make Tuff Ralph's sole human board.
+- [ ] Record start time, commit, manifest digest, and active schedule/trigger
+  inventory. No Ralph workflow may remain on the old runtime.
+
+## 6. Post-cutover verification
+
+- [ ] Run a memory read and document read through the new runtime; compare with
+  the pre-cutover evidence.
+- [ ] Submit one real request through the normal path: validated plan -> bounded
+  `review_cycle` -> exact-revision approval gate -> one action. Confirm a denied
+  or stale approval changes nothing.
+- [ ] Confirm every migrated schedule has the expected cadence, a zero-model
+  healthy path with no candidates, and exactly one active trigger.
+- [ ] Confirm old triggers remain disabled, Tuff shows the work, and no
+  unreviewed or legacy plan reaches publication.
+- [ ] Record smoke-check results. If any check fails, stop and execute rollback.
+
+## 7. Rollback
+
+- [ ] Pause new Temporal intake and disable every Temporal schedule trigger.
+- [ ] Fence Temporal execution: stop dispatch from Temporal workers or drain
+  every running workflow, letting active work finish or explicitly pausing or
+  cancelling it and recording each disposition. Confirm no Temporal workflow,
+  child gate, or worker can dispatch new work.
+- [ ] Inspect and reconcile every `executing`, `publishing`, or
+  `outcome_unknown` gate action against the target ref before restoring old
+  intake. Do not re-enable legacy triggers while a running Temporal workflow or
+  unresolved external action could still mutate state.
+- [ ] Keep legacy intake fenced independently with all legacy triggers disabled
+  until rollback verification finishes. Restore memory/documents from the
+  preserved source only if destination verification failed. Never replay a
+  completed external action merely to finish rollback.
+- [ ] With Temporal execution quiescent, external actions reconciled, and any
+  data restore complete, restore the previous versioned configuration.
+- [ ] Under that exact restored configuration, with legacy triggers still
+  disabled, verify memory and document reads against the recorded sources and
+  confirm they pass before enabling dispatch.
+- [ ] Only after the restored configuration's read checks pass, re-enable old
+  triggers as an explicit rollback action.
+- [ ] Record the rollback reason, resulting trigger state, fence/drain
+  evidence, reconciled actions, restore verification, and any completed
+  external actions that remain recorded.
+
+## 8. Private cutover record
+
+Keep this outside the public repository and attach it to the owner's change
+record:
+
+- date and cutover window, operators, approving owner;
+- repository revision, `versions.json` manifest digest, service/deployment
+  versions;
+- memory/document source, destination, verification evidence, rollback source;
+- old-trigger freeze readback and active Temporal schedule/trigger inventory;
+- first-request path, approval/denial smoke results, post-cutover checks;
+- rollback decision and final state.
