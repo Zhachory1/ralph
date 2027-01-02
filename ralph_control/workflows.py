@@ -298,6 +298,7 @@ class RalphRunWorkflow:
                     prepared = await workflow.execute_activity(
                         "prepare_human_question_activity", args=[run_id, step_id],
                         task_queue=TASK_QUEUE_CONTROL, start_to_close_timeout=timedelta(seconds=30),
+                        schedule_to_close_timeout=timedelta(minutes=2),
                         retry_policy=RetryPolicy(maximum_attempts=3),
                     )
                 except ActivityError as error:
@@ -318,6 +319,7 @@ class RalphRunWorkflow:
                             "poll_human_question_activity",
                             args=[run_id, step_id, prepared["question_id"]],
                             task_queue=TASK_QUEUE_CONTROL, start_to_close_timeout=timedelta(seconds=15),
+                            schedule_to_close_timeout=timedelta(seconds=60),
                             retry_policy=RetryPolicy(maximum_attempts=3),
                         )
                     except ActivityError as error:
@@ -333,6 +335,7 @@ class RalphRunWorkflow:
                                 args=[run_id, step_id, prepared["question_id"], answer["answer"],
                                       answer.get("answered_by", "unknown")],
                                 task_queue=TASK_QUEUE_CONTROL, start_to_close_timeout=timedelta(seconds=30),
+                                schedule_to_close_timeout=timedelta(minutes=2),
                                 retry_policy=RetryPolicy(maximum_attempts=3),
                             )
                         except ActivityError as error:

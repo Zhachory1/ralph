@@ -271,7 +271,7 @@ def _validate_steps(steps, limits, errors):
         elif kind == "human_question":
             if set(step) - {"id", "type", "question", "choices", "needs"}:
                 errors.append(f"{step_id} has unsupported fields for human_question")
-            _text(step.get("question"), MAX_OBJECTIVE, f"{step_id}.question", errors)
+            question_ok = _text(step.get("question"), MAX_OBJECTIVE, f"{step_id}.question", errors)
             choices = step.get("choices")
             if not isinstance(choices, list) or not 2 <= len(choices) <= 8:
                 errors.append(f"{step_id}.choices must list 2 to 8 explicit choices")
@@ -283,7 +283,7 @@ def _validate_steps(steps, limits, errors):
                 errors.append(f"{step_id}.choices must be single-line labels up to 120 characters without backticks")
             elif len(set(choices)) != len(choices):
                 errors.append(f"{step_id}.choices must be unique")
-            elif len(human_question_text(step)) > MAX_OBJECTIVE:
+            elif question_ok and len(human_question_text(step)) > MAX_OBJECTIVE:
                 errors.append(f"{step_id}.question rendered prompt exceeds {MAX_OBJECTIVE} characters")
         elif kind == "review_cycle":
             if set(step) - {"id", "type", "review_roles", "rework_role", "objective", "needs", "max_rounds", "limits"}:

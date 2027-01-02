@@ -65,6 +65,11 @@ class HumanQuestionPlanTests(unittest.TestCase):
             validate_plan(bad)
 
         bad = question_plan()
+        del bad["steps"][1]["question"]
+        with self.assertRaisesRegex(PlanValidationError, "question must be non-empty"):
+            validate_plan(bad)
+
+        bad = question_plan()
         bad["steps"][1]["question"] = "x" * 2000
         with self.assertRaisesRegex(PlanValidationError, "rendered prompt exceeds"):
             validate_plan(bad)
