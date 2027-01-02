@@ -113,7 +113,7 @@ TEMPLATES = {
             },
             {
                 "id": "review",
-                "type": "review",
+                "type": "review_cycle",
                 "review_roles": ["reviewer", "sre"],
                 "rework_role": "software_engineer",
                 "max_rounds": 2,
@@ -146,7 +146,7 @@ TEMPLATES = {
         "steps": [
             {"id": "implement", "type": "agent_task", "role": "software_engineer",
              "objective": "Implement the requested ML experiment change in the isolated workspace."},
-            {"id": "review", "type": "review", "review_roles": ["reviewer", "sre"],
+            {"id": "review", "type": "review_cycle", "review_roles": ["reviewer", "sre"],
              "rework_role": "software_engineer", "max_rounds": 2,
              "objective": "Review experiment reproducibility, risk, and evaluation evidence and revise blocking findings.",
              "needs": ["implement"]},
@@ -165,7 +165,7 @@ TEMPLATES = {
         "steps": [
             {"id": "implement", "type": "agent_task", "role": "sre",
              "objective": "Mitigate the incident and document evidence in the isolated workspace."},
-            {"id": "review", "type": "review", "review_roles": ["reviewer", "sre"],
+            {"id": "review", "type": "review_cycle", "review_roles": ["reviewer", "sre"],
              "rework_role": "software_engineer", "max_rounds": 2,
              "objective": "Review incident mitigation evidence and revise blocking findings.",
              "needs": ["implement"]},
@@ -180,6 +180,98 @@ TEMPLATES = {
         "plan_version": 1,
         "origin": "template",
         "template": {"id": "investigation-spike", "version": 1},
+        "acceptance_required": False,
+        "steps": [
+            {"id": "implement", "type": "agent_task", "role": "researcher",
+             "objective": "Investigate the question and document findings in the isolated workspace."},
+            {"id": "review", "type": "council_review", "review_roles": ["reviewer", "project_manager"],
+             "objective": "Review the investigation evidence and recommendation.", "needs": ["implement"]},
+        ],
+        "limits": {"max_steps": 4, "max_attempts": 2, "max_workers": 2, "max_spend_cents": 100},
+    },
+    ("feature-delivery", 2): {
+        "schema_version": SCHEMA_VERSION,
+        "plan_id": "feature-delivery",
+        "plan_version": 2,
+        "origin": "template",
+        "template": {"id": "feature-delivery", "version": 2},
+        "acceptance_required": False,
+        "steps": [
+            {
+                "id": "implement",
+                "type": "agent_task",
+                "role": "software_engineer",
+                "objective": "Implement the requested change in the isolated workspace and return a commit artifact.",
+            },
+            {
+                "id": "review",
+                "type": "review",
+                "review_roles": ["reviewer", "sre"],
+                "rework_role": "software_engineer",
+                "max_rounds": 2,
+                "objective": "Review the change and revise blocking findings.",
+                "needs": ["implement"],
+            },
+            {
+                "id": "publish",
+                "type": "policy_action",
+                "kind": "git.publish_branch",
+                "target": "proof-main",
+                "branch": "ralph-proof",
+                "needs": ["review"],
+            },
+        ],
+        "limits": {
+            "max_steps": 4,
+            "max_attempts": 2,
+            "max_workers": 2,
+            "max_spend_cents": 100,
+        },
+    },
+    ("ml-experiment", 2): {
+        "schema_version": SCHEMA_VERSION,
+        "plan_id": "ml-experiment",
+        "plan_version": 2,
+        "origin": "template",
+        "template": {"id": "ml-experiment", "version": 2},
+        "acceptance_required": False,
+        "steps": [
+            {"id": "implement", "type": "agent_task", "role": "software_engineer",
+             "objective": "Implement the requested ML experiment change in the isolated workspace."},
+            {"id": "review", "type": "review", "review_roles": ["reviewer", "sre"],
+             "rework_role": "software_engineer", "max_rounds": 2,
+             "objective": "Review experiment reproducibility, risk, and evaluation evidence and revise blocking findings.",
+             "needs": ["implement"]},
+            {"id": "publish", "type": "policy_action", "kind": "git.publish_branch",
+             "target": "proof-main", "branch": "ralph-proof", "needs": ["review"]},
+        ],
+        "limits": {"max_steps": 4, "max_attempts": 2, "max_workers": 2, "max_spend_cents": 150},
+    },
+    ("incident-management", 2): {
+        "schema_version": SCHEMA_VERSION,
+        "plan_id": "incident-management",
+        "plan_version": 2,
+        "origin": "template",
+        "template": {"id": "incident-management", "version": 2},
+        "acceptance_required": False,
+        "steps": [
+            {"id": "implement", "type": "agent_task", "role": "sre",
+             "objective": "Mitigate the incident and document evidence in the isolated workspace."},
+            {"id": "review", "type": "review", "review_roles": ["reviewer", "sre"],
+             "rework_role": "software_engineer", "max_rounds": 2,
+             "objective": "Review incident mitigation evidence and revise blocking findings.",
+             "needs": ["implement"]},
+            {"id": "publish", "type": "policy_action", "kind": "git.publish_branch",
+             "target": "proof-main", "branch": "ralph-proof", "needs": ["review"]},
+        ],
+        "limits": {"max_steps": 4, "max_attempts": 2, "max_workers": 2, "max_spend_cents": 150},
+    },
+    ("investigation-spike", 2): {
+        "schema_version": SCHEMA_VERSION,
+        "plan_id": "investigation-spike",
+        "plan_version": 2,
+        "origin": "template",
+        "template": {"id": "investigation-spike", "version": 2},
         "acceptance_required": False,
         "steps": [
             {"id": "implement", "type": "agent_task", "role": "researcher",
@@ -611,7 +703,8 @@ def effective_step_limits(plan, step):
 
 
 def template_plan(template_id, request):
-    definition = copy.deepcopy(TEMPLATES[(template_id, 1)])
+    version = max(version for (name, version) in TEMPLATES if name == template_id)
+    definition = copy.deepcopy(TEMPLATES[(template_id, version)])
     definition["objective"] = request["objective"]
     for step in definition["steps"]:
         if step.get("type") == "agent_task":

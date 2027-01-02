@@ -1,11 +1,14 @@
 """Bounded review/rework cycles and artifact-backed rework prompts."""
 
+import copy
 from pathlib import Path
 import unittest
 
 from ralph_control.activities import _plan_question
 from ralph_control.opencode_runner import _assignment_prompt, _docker_command
-from ralph_control.plans import PlanValidationError, plan_digest, synthesize_plan, validate_plan
+from ralph_control.plans import (
+    PlanValidationError, TEMPLATES, plan_digest, synthesize_plan, template_plan, validate_plan,
+)
 from ralph_control.workflows import (
     _blocking_findings, _council_artifact_refs, _policy_artifact_producer, _rework_objective,
 )
@@ -244,6 +247,19 @@ class ReviewCycleTests(unittest.TestCase):
         steps = {step["id"]: step for step in ordering_only["steps"]}
         refs, missing = _council_artifact_refs(steps["review"], steps, {})
         self.assertEqual((refs, missing), ({}, []))
+
+    def test_persisted_legacy_templates_validate_only_for_existing_runs(self):
+        for template_id in ("feature-delivery", "ml-experiment",
+                            "incident-management", "investigation-spike"):
+            legacy = copy.deepcopy(TEMPLATES[(template_id, 1)])
+            legacy["objective"] = "Legacy request"
+            with self.assertRaisesRegex(PlanValidationError, "unregistered step type"):
+                validate_plan(legacy)
+            validate_plan(legacy, allow_legacy=True)
+            current = template_plan(template_id, {"objective": "New request"})
+            self.assertEqual(current["plan_version"], 2)
+            self.assertEqual(current["template"]["version"], 2)
+            validate_plan(current)
 
     def test_design_only_review_validates_but_cannot_satisfy_publication(self):
         plan = cycle_plan()
