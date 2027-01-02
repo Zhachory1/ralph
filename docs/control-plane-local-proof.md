@@ -108,6 +108,50 @@ Use `--category unknown` for a synthesized plan. It first asks an explicit
 plan-acceptance question; after approval it runs the worker and asks a separate
 exact action question. Deny either question to verify no side effect.
 
+## Model gateway boundary
+
+`ralph_control/model_gateway.py` is the host-side OpenRouter proxy for future
+OpenCode workers. The host holds the provider key, accepts only a worker's
+short-lived gateway token, enforces an explicit model allowlist, and replaces
+the token with the provider key upstream. The worker never receives the
+OpenRouter credential.
+
+```sh
+# Private local file (mode 600, never in Git):
+#   RALPH_OPENROUTER_API_KEY_FILE=/absolute/private/openrouter-key
+#   RALPH_GATEWAY_TOKEN=<ephemeral worker token>
+#   RALPH_GATEWAY_ALLOWED_MODELS=provider/model-id
+#   RALPH_GATEWAY_USAGE_FILE=/absolute/private/gateway-usage.json
+#   RALPH_GATEWAY_MAX_REQUESTS=20
+# Worker env also requires RALPH_GATEWAY_CONTAINER=<gateway container name>
+# and RALPH_WORKER_NETWORK=<internal network containing only that gateway>.
+.venv/bin/python -m ralph_control.model_gateway
+```
+
+The gateway filters the forwarded body to an explicit chat-completion field
+allowlist (stripping OpenRouter routing/fallback fields) and persists a durable
+request budget in the usage file. OpenCode workers require
+`RALPH_WORKER_NETWORK` to name a confined internal Docker network and
+`RALPH_GATEWAY_CONTAINER` to name its sole endpoint (the gateway container);
+the ordinary Docker bridge and any network with another endpoint are refused. No `.git` directory is mounted into the
+worker: only a validated `RESULT.md` is copied into a host-owned trusted
+repository before the host commits and bundles it.
+
+`ralph_control/opencode_runner.py` adds the real worker path. With
+`RALPH_WORKER_MODE=opencode`, an agent activity runs pinned
+`ghcr.io/anomalyco/opencode:2.4.5` in a temporary container with a generated
+OpenCode config pointing only at the gateway, edits `RESULT.md`, creates a Git
+commit/bundle, and returns the normal artifact contract. Set
+`RALPH_OPENCODE_MODEL` and the gateway token/URL in the agent environment; the
+provider key stays only in the host gateway.
+
+Locally verified with a real OpenRouter-backed `openai/gpt-5.4-mini` completion:
+the worker edited `RESULT.md` to `# Local Temporal OpenCode proof.`, returned
+commit `c8eba0665580d44fbf41a49525c8e23356f908aa`, and the generated artifact
+bundle was fetched and inspected. The temporary exported key, gateway token,
+process, and test artifacts were deleted after the test; the stored OpenCode
+credential was not changed.
+
 ## Checks run locally
 
 From the repository root:
