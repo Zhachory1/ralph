@@ -1,0 +1,290 @@
+"""Temporal activities for plan handling, Tuff projection, and sandboxed work."""
+
+import asyncio
+import json
+import os
+
+from temporalio import activity
+
+from .agent_runner import WorkerError, run_fixture_assignment
+from .contracts import ContractError
+from .plans import PlanValidationError, choose_plan, plan_digest, validate_plan
+from .store import Conflict, Store
+from .tuff import TuffAdapter, TuffClient
+
+
+CONTROL_ENV = (
+    "RALPH_CONTROL_DATABASE_URL",
+    "RALPH_CONTROL_TUFF_URL",
+    "RALPH_CONTROL_TUFF_TOKEN",
+)
+
+
+def _required_env(name):
+    value = os.environ.get(name)
+    if not value:
+        raise RuntimeError(f"missing required control environment: {name}")
+    return value
+
+
+def _control_store():
+    return Store(_required_env("RALPH_CONTROL_DATABASE_URL"))
+
+
+def _control_adapter(task_id):
+    client = TuffClient(
+        _required_env("RALPH_CONTROL_TUFF_URL"),
+        _required_env("RALPH_CONTROL_TUFF_TOKEN"),
+        os.environ.get("RALPH_CONTROL_TUFF_CAFILE"),
+    )
+    return TuffAdapter(client, task_id, _required_env("RALPH_CONTROL_TUFF_AGENT_ID"))
+
+
+def _plan_question(plan):
+    details = []
+    for step in plan["plan"]["steps"]:
+        needs = ",".join(step.get("needs", [])) or "none"
+        objective = step.get("objective", "")
+        if step["type"] == "agent_task":
+            detail = f"{step['id']}: agent_task role={step['role']} needs={needs} objective={objective}"
+        elif step["type"] == "policy_action":
+            detail = (f"{step['id']}: policy_action {step['kind']} target={step['target']} "
+                      f"branch={step['branch']} needs={needs}")
+        elif step["type"] == "council_review":
+            detail = (f"{step['id']}: council_review roles={','.join(step['review_roles'])} "
+                      f"needs={needs} objective={objective}")
+        else:
+            detail = f"{step['id']}: {step['type']} needs={needs}"
+        if step.get("limits"):
+            detail += " limits=" + json.dumps(step["limits"], sort_keys=True)
+        details.append("- " + detail)
+    limits = json.dumps(plan["plan"]["limits"], sort_keys=True)
+    return (
+        "Ralph composed a new workflow plan for this request.\n\n"
+        f"- Plan: `{plan['plan']['plan_id']}` v{plan['plan']['plan_version']}\n"
+        f"- Plan digest: `{plan['plan_digest']}`\n"
+        f"- Objective: {plan['plan']['objective']}\n"
+        f"- Limits: `{limits}`\n"
+        "- Steps:\n" + "\n".join(details) + "\n\n"
+        "Approve this exact plan version to let non-read-only steps run, or deny it."
+    )
+
+
+def _answer_label(answer, question_id, labels):
+    if not isinstance(answer, dict):
+        return None
+    if answer.get("question_id") != question_id:
+        return None
+    if answer.get("answered") is not True:
+        return None
+    if answer.get("closed") or answer.get("closed_why") or answer.get("replaced"):
+        return None
+    if answer.get("standing") is True or answer.get("approved") is False:
+        return None
+    if answer.get("text") not in (None, ""):
+        return None
+    if not (answer.get("answered_by") or answer.get("answered_by_name")):
+        return None
+    label = answer.get("label")
+    return label if label in labels else None
+
+
+@activity.defn
+async def plan_request_activity(request):
+    def work():
+        store = _control_store()
+        run_id = request["workflow_id"]
+        try:
+            plan = choose_plan(request)
+            digest = plan_digest(plan)
+            order = validate_plan(plan)
+            row = store.record_plan(
+                run_id, plan, digest, plan["origin"], plan["acceptance_required"]
+            )
+            store.set_request_status(run_id, "planning")
+            return {
+                "ok": True,
+                "plan": row["plan"],
+                "plan_digest": row["plan_digest"],
+                "origin": row["origin"],
+                "acceptance_required": row["acceptance_required"],
+                "order": order,
+                "plan_version": row["plan_version"],
+            }
+        except (PlanValidationError, ContractError) as error:
+            store.set_request_status(run_id, "blocked_plan")
+            return {"ok": False, "error": str(error)}
+    return await asyncio.to_thread(work)
+
+
+@activity.defn
+async def prepare_plan_question_activity(run_id):
+    def work():
+        store = _control_store()
+        request = store.get_request(run_id)
+        plan = store.get_plan(run_id)
+        marker = f"plan:{run_id}:v{plan['plan_version']}:{plan['plan_digest']}"
+        existing = store.find_question(marker)
+        if existing:
+            return {"question_id": existing["question_id"], "marker": marker}
+        adapter = _control_adapter(request["work_item_ref"])
+        question = _plan_question(plan)
+        found = adapter.find_question(marker, ("Approve current plan", "Deny"), question)
+        if found is None:
+            found = adapter.ask(question, marker, choices=("Approve current plan", "Deny"))
+        store.record_plan_question(
+            found, marker, request["work_item_ref"], run_id, "plan_acceptance",
+            {"question": question, "choices": ["Approve current plan", "Deny"]},
+        )
+        return {"question_id": found, "marker": marker}
+    return await asyncio.to_thread(work)
+
+
+@activity.defn
+async def poll_plan_question_activity(run_id, question_id):
+    def work():
+        store = _control_store()
+        plan = store.get_plan(run_id)
+        if not plan:
+            return {"state": "blocked", "error": "plan is missing"}
+        marker = f"plan:{run_id}:v{plan['plan_version']}:{plan['plan_digest']}"
+        question = store.get_question(question_id)
+        if (not question or question["run_id"] != run_id
+                or question["purpose"] != "plan_acceptance"
+                or question["question_marker"] != marker):
+            return {"state": "blocked", "error": "plan question is not bound to this plan"}
+        if plan["accepted_at"]:
+            if plan["acceptance_question_id"] == question_id:
+                return {"state": "approved"}
+            return {"state": "blocked", "error": "plan was accepted by another question"}
+        request = store.get_request(run_id)
+        adapter = _control_adapter(request["work_item_ref"])
+        answer = adapter.get_answer(question_id)
+        label = _answer_label(answer, question_id, ("Approve current plan", "Deny"))
+        if label == "Approve current plan":
+            actor = answer.get("answered_by") or answer.get("answered_by_name") or "unknown"
+            try:
+                store.accept_plan(run_id, plan["plan_version"], plan["plan_digest"], question_id, actor)
+            except Conflict:
+                store.set_request_status(run_id, "blocked_plan")
+                return {"state": "blocked", "error": "plan changed before acceptance"}
+            store.set_request_status(run_id, "plan_accepted")
+            return {"state": "approved", "answered_by": actor}
+        if label == "Deny":
+            store.set_request_status(run_id, "plan_denied")
+            return {"state": "denied"}
+        if answer.get("answered") is True or answer.get("closed") or answer.get("closed_why"):
+            store.set_request_status(run_id, "blocked_plan")
+            return {"state": "blocked", "error": "invalid answer to plan question"}
+        return {"state": "asking"}
+    return await asyncio.to_thread(work)
+
+
+@activity.defn
+async def append_tuff_comment_activity(run_id, event_key, body):
+    def work():
+        store = _control_store()
+        request = store.get_request(run_id)
+        key = run_id + ":" + event_key
+        row = store.claim_event(key, run_id, request["work_item_ref"], body)
+        if row["state"] == "sent":
+            return {"comment_id": row["comment_id"]}
+        adapter = _control_adapter(request["work_item_ref"])
+        found = adapter.find_comment(key)
+        if found is None:
+            found = adapter.comment(body + "\n\nEvent reference: `" + key + "`")
+        store.mark_event_sent(key, found)
+        return {"comment_id": found}
+    return await asyncio.to_thread(work)
+
+
+@activity.defn
+async def record_artifact_activity(run_id, step_id, role, result):
+    def work():
+        store = _control_store()
+        artifact = store.record_artifact(
+            run_id, step_id, "git_bundle", result["artifact_digest"],
+            result["artifact_file"],
+            {"commit": result["commit"], "role": role, "worker": result["worker"]},
+        )
+        return {
+            "artifact_id": artifact["artifact_id"],
+            "artifact_digest": artifact["digest"],
+            "artifact_file": artifact["uri"],
+            "commit": artifact["metadata"]["commit"],
+        }
+    return await asyncio.to_thread(work)
+
+
+@activity.defn
+async def finalize_activity(run_id, status, summary):
+    def work():
+        store = _control_store()
+        request = store.get_request(run_id)
+        key = run_id + ":outcome"
+        body = "Ralph run finished with status `" + status + "`.\n\n" + summary
+        row = store.claim_event(key, run_id, request["work_item_ref"], body)
+        comment_id = row["comment_id"]
+        if row["state"] != "sent":
+            adapter = _control_adapter(request["work_item_ref"])
+            comment_id = adapter.find_comment(key)
+            if comment_id is None:
+                comment_id = adapter.comment(body + "\n\nEvent reference: `" + key + "`")
+            store.mark_event_sent(key, comment_id)
+        store.set_request_status(run_id, status)
+        return {"status": status, "comment_id": comment_id}
+    return await asyncio.to_thread(work)
+
+
+async def _await_with_heartbeats(task, payload, heartbeat, interval=2.0):
+    while not task.done():
+        done, _ = await asyncio.wait({task}, timeout=interval)
+        if task in done:
+            break
+        heartbeat(payload)
+    return await task
+
+
+@activity.defn
+async def run_agent_activity(payload):
+    import threading
+    activity.heartbeat({"step_id": payload["step_id"]})
+    workspace_root = _required_env("RALPH_WORKSPACE_DIR")
+    artifact_root = _required_env("RALPH_ARTIFACT_DIR")
+    image = os.environ.get("RALPH_WORKER_IMAGE", "alpine/git:2.56.1")
+    cancel_event = threading.Event()
+    worker = asyncio.create_task(asyncio.to_thread(
+        run_fixture_assignment,
+        payload["role"], payload["objective"], workspace_root, artifact_root, image, cancel_event,
+    ))
+    try:
+        result = await _await_with_heartbeats(worker, payload, activity.heartbeat)
+    except asyncio.CancelledError:
+        cancel_event.set()
+        try:
+            await worker
+        except Exception:
+            pass
+        raise
+    except WorkerError as error:
+        raise RuntimeError(str(error)) from error
+    activity.heartbeat({"step_id": payload["step_id"], "commit": result["commit"]})
+    return result
+
+
+@activity.defn
+async def prepare_action_activity(descriptor):
+    from .gate import gate_from_env
+    return await asyncio.to_thread(gate_from_env().prepare_action, descriptor)
+
+
+@activity.defn
+async def poll_action_activity(action_id):
+    from .gate import gate_from_env
+    return await asyncio.to_thread(gate_from_env().poll_action, action_id)
+
+
+@activity.defn
+async def execute_action_activity(action_id):
+    from .gate import gate_from_env
+    return await asyncio.to_thread(gate_from_env().execute_action, action_id)

@@ -1,0 +1,2 @@
+temporalio==1.38.0
+psycopg[binary]==3.3.11

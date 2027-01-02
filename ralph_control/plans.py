@@ -1,0 +1,352 @@
+"""Workflow templates, role limits, and plan validation.
+
+Plans are data. The planner may choose registered roles and steps, but cannot
+raise ceilings, add tools, or waive approval for a privileged action.
+"""
+
+import copy
+import re
+
+from .contracts import ContractError, SCHEMA_VERSION, STEP_RE, canonical_json, sha256_text
+
+
+MAX_OBJECTIVE = 2000
+PLAN_KEYS = {
+    "schema_version",
+    "plan_id",
+    "plan_version",
+    "origin",
+    "template",
+    "objective",
+    "acceptance_required",
+    "steps",
+    "limits",
+}
+LIMIT_KEYS = {"max_steps", "max_attempts", "max_workers", "max_spend_cents"}
+ORG_LIMITS = {
+    "max_steps": 32,
+    "max_attempts": 3,
+    "max_workers": 8,
+    "max_spend_cents": 2000,
+}
+ROLE_REGISTRY = {
+    "software_engineer": {
+        "version": "1",
+        "capabilities": {"sandbox.write", "artifact.write", "propose_action"},
+        "read_only": False,
+    },
+    "project_manager": {
+        "version": "1",
+        "capabilities": {"artifact.write", "propose_action"},
+        "read_only": True,
+    },
+    "sre": {
+        "version": "1",
+        "capabilities": {"artifact.write", "propose_action"},
+        "read_only": True,
+    },
+    "cfo": {
+        "version": "1",
+        "capabilities": {"artifact.write", "propose_action"},
+        "read_only": True,
+    },
+    "coo": {
+        "version": "1",
+        "capabilities": {"artifact.write", "propose_action"},
+        "read_only": True,
+    },
+    "writer": {
+        "version": "1",
+        "capabilities": {"artifact.write"},
+        "read_only": True,
+    },
+    "reviewer": {
+        "version": "1",
+        "capabilities": {"artifact.read", "findings.write"},
+        "read_only": True,
+    },
+}
+REGISTERED_ACTIONS = {"git.publish_branch"}
+
+# A template is a known shape. New plans are validated using the same strict
+# fields, but their origin and required acceptance make them explicit drafts.
+TEMPLATES = {
+    ("feature-delivery", 1): {
+        "schema_version": SCHEMA_VERSION,
+        "plan_id": "feature-delivery",
+        "plan_version": 1,
+        "origin": "template",
+        "template": {"id": "feature-delivery", "version": 1},
+        "acceptance_required": False,
+        "steps": [
+            {
+                "id": "implement",
+                "type": "agent_task",
+                "role": "software_engineer",
+                "objective": "Implement the requested change in the isolated workspace and return a commit artifact.",
+            },
+            {
+                "id": "publish",
+                "type": "policy_action",
+                "kind": "git.publish_branch",
+                "target": "proof-main",
+                "branch": "ralph-proof",
+                "needs": ["implement"],
+            },
+        ],
+        "limits": {
+            "max_steps": 4,
+            "max_attempts": 2,
+            "max_workers": 2,
+            "max_spend_cents": 100,
+        },
+    }
+}
+
+
+class PlanValidationError(ContractError):
+    def __init__(self, errors):
+        self.errors = list(errors)
+        super().__init__("; ".join(self.errors))
+
+
+def _text(value, limit, label, errors):
+    if not isinstance(value, str) or not value.strip() or len(value) > limit:
+        errors.append(f"{label} must be non-empty text of at most {limit} characters")
+        return False
+    return True
+
+
+def _validate_limits(limits, defaults, label, errors, allow_less=True):
+    if not isinstance(limits, dict) or set(limits) != LIMIT_KEYS:
+        errors.append(f"{label} must use exactly {sorted(LIMIT_KEYS)}")
+        return False
+    ok = True
+    for key, value in limits.items():
+        ceiling = defaults[key]
+        if type(value) is not int or value < 1:
+            errors.append(f"{label}.{key} must be a positive integer")
+            ok = False
+        elif value > ceiling:
+            errors.append(f"{label}.{key} exceeds the organization ceiling")
+            ok = False
+    return ok
+
+
+def _validate_steps(steps, limits, errors):
+    if not isinstance(steps, list) or not steps or len(steps) > limits["max_steps"]:
+        errors.append("steps must be a non-empty list within max_steps")
+        return []
+    seen = set()
+    dependencies = {}
+    by_id = {}
+    for index, step in enumerate(steps):
+        if not isinstance(step, dict):
+            errors.append(f"step {index} must be an object")
+            continue
+        step_id = step.get("id")
+        if not isinstance(step_id, str) or not STEP_RE.fullmatch(step_id):
+            errors.append(f"step {index} has an invalid id")
+            continue
+        if step_id in seen:
+            errors.append(f"duplicate step id: {step_id}")
+            continue
+        seen.add(step_id)
+        by_id[step_id] = step
+        kind = step.get("type")
+        needs = step.get("needs", [])
+        if not isinstance(needs, list) or any(not isinstance(x, str) for x in needs):
+            errors.append(f"{step_id}.needs must be a list of step ids")
+            needs = []
+        if len(set(needs)) != len(needs):
+            errors.append(f"{step_id}.needs has duplicates")
+        dependencies[step_id] = list(needs)
+
+        if kind == "agent_task":
+            if set(step) - {"id", "type", "role", "objective", "needs", "limits"}:
+                errors.append(f"{step_id} has unsupported fields for agent_task")
+            role = step.get("role")
+            if role not in ROLE_REGISTRY:
+                errors.append(f"{step_id} uses an unregistered role")
+            _text(step.get("objective"), MAX_OBJECTIVE, f"{step_id}.objective", errors)
+            if "limits" in step:
+                _validate_limits(step["limits"], limits, f"{step_id}.limits", errors)
+        elif kind == "council_review":
+            if set(step) - {"id", "type", "review_roles", "objective", "needs"}:
+                errors.append(f"{step_id} has unsupported fields for council_review")
+            roles = step.get("review_roles")
+            if (not isinstance(roles, list) or len(roles) < 2
+                    or len(roles) > limits["max_workers"] or len(set(roles)) != len(roles)):
+                errors.append(f"{step_id}.review_roles must list unique roles within max_workers")
+            else:
+                for role in roles:
+                    if role not in ROLE_REGISTRY or not ROLE_REGISTRY[role]["read_only"]:
+                        errors.append(f"{step_id} uses a non-review role: {role}")
+            _text(step.get("objective"), MAX_OBJECTIVE, f"{step_id}.objective", errors)
+        elif kind == "policy_action":
+            if set(step) - {"id", "type", "kind", "target", "branch", "needs"}:
+                errors.append(f"{step_id} has unsupported fields for policy_action")
+            if step.get("kind") not in REGISTERED_ACTIONS:
+                errors.append(f"{step_id} uses an unregistered action kind")
+            if not isinstance(step.get("target"), str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", step["target"]):
+                errors.append(f"{step_id}.target is invalid")
+            if not isinstance(step.get("branch"), str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,119}", step["branch"]):
+                errors.append(f"{step_id}.branch is invalid")
+            if not needs:
+                errors.append(f"{step_id} must depend on an upstream step")
+        else:
+            errors.append(f"{step_id} uses an unregistered step type")
+
+    for step_id, needed in dependencies.items():
+        for dependency in needed:
+            if dependency not in seen:
+                errors.append(f"{step_id} depends on unknown step {dependency}")
+            if dependency == step_id:
+                errors.append(f"{step_id} depends on itself")
+
+    # Kahn's algorithm both rejects cycles and states a deterministic order.
+    order = []
+    remaining = {key: set(value) for key, value in dependencies.items()}
+    while remaining:
+        ready = sorted(key for key, values in remaining.items() if not values)
+        if not ready:
+            errors.append("steps contain a dependency cycle")
+            break
+        for key in ready:
+            order.append(key)
+            remaining.pop(key)
+        for values in remaining.values():
+            values.difference_update(ready)
+    for step_id, step in by_id.items():
+        if step.get("type") == "policy_action":
+            ancestors = set(dependencies.get(step_id, []))
+            frontier = list(ancestors)
+            while frontier:
+                node = frontier.pop()
+                for parent in dependencies.get(node, []):
+                    if parent not in ancestors:
+                        ancestors.add(parent)
+                        frontier.append(parent)
+            if not any(by_id.get(node, {}).get("type") == "agent_task" for node in ancestors):
+                errors.append(f"{step_id} has no upstream agent_task producer")
+    return order
+
+
+def validate_plan(plan, organization_limits=None):
+    """Validate a plan and return the deterministic step order by ID."""
+    ceilings = organization_limits or ORG_LIMITS
+    errors = []
+    if not isinstance(plan, dict):
+        raise PlanValidationError(["plan must be an object"])
+    if set(plan) != PLAN_KEYS:
+        errors.append("plan has unsupported or missing fields")
+    if plan.get("schema_version") != SCHEMA_VERSION:
+        errors.append("unsupported plan schema version")
+    _text(plan.get("plan_id"), 100, "plan_id", errors)
+    if type(plan.get("plan_version")) is not int or plan["plan_version"] < 1:
+        errors.append("plan_version must be a positive integer")
+    origin = plan.get("origin")
+    if origin not in ("template", "synthesized"):
+        errors.append("origin must be template or synthesized")
+    if origin == "template":
+        template = plan.get("template")
+        if (not isinstance(template, dict)
+                or template not in ({"id": "feature-delivery", "version": 1},)):
+            errors.append("template must identify a registered template and version")
+        elif plan.get("acceptance_required") is not False:
+            errors.append("template plan must not require synthesized-plan acceptance")
+        definition = TEMPLATES[("feature-delivery", 1)]
+        if plan.get("plan_id") != definition["plan_id"] or plan.get("plan_version") != definition["plan_version"]:
+            errors.append("template plan id/version does not match its template")
+        # A template cannot add or remove steps relative to the registered shape.
+        if plan.get("steps") != definition["steps"]:
+            errors.append("template steps do not match the registered template")
+    elif origin == "synthesized":
+        if plan.get("template") is not None:
+            errors.append("synthesized plan cannot claim a template")
+        if plan.get("acceptance_required") is not True:
+            errors.append("synthesized plan requires owner acceptance")
+    _text(plan.get("objective"), MAX_OBJECTIVE, "objective", errors)
+    limits = plan.get("limits")
+    if not _validate_limits(limits, ceilings, "plan.limits", errors):
+        limits = ceilings
+    order = _validate_steps(plan.get("steps"), limits, errors)
+    if errors:
+        raise PlanValidationError(errors)
+    return order
+
+
+def plan_digest(plan):
+    return sha256_text(canonical_json(plan))
+
+
+def effective_step_limits(plan, step):
+    return dict(step.get("limits", plan["limits"]))
+
+
+def feature_delivery_plan(request):
+    definition = copy.deepcopy(TEMPLATES[("feature-delivery", 1)])
+    definition["objective"] = request["objective"]
+    return definition
+
+
+def synthesize_plan(request):
+    """Fixture planner for the local proof; production planner is an activity."""
+    objective = request.get("objective")
+    if not isinstance(objective, str) or not objective.strip():
+        raise PlanValidationError(["objective is required"])
+    body = objective.lower()
+    role = "software_engineer"
+    if any(word in body for word in ("incident", "outage", "deploy", "rollback")):
+        role = "sre"
+    elif any(word in body for word in ("budget", "finance", "pricing")):
+        role = "cfo"
+    elif any(word in body for word in ("announce", "write", "brief")):
+        role = "writer"
+    elif any(word in body for word in ("plan", "schedule", "coordinate")):
+        role = "project_manager"
+    plan_id = "synthesized-" + sha256_text(canonical_json([objective, request.get("source_key", "")]))[:16]
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "plan_id": plan_id,
+        "plan_version": 1,
+        "origin": "synthesized",
+        "template": None,
+        "objective": objective,
+        "acceptance_required": True,
+        "steps": [
+            {
+                "id": "implement",
+                "type": "agent_task",
+                "role": role,
+                "objective": objective,
+            },
+            {
+                "id": "publish",
+                "type": "policy_action",
+                "kind": "git.publish_branch",
+                "target": "proof-main",
+                "branch": "ralph-proof",
+                "needs": ["implement"],
+            },
+        ],
+        "limits": {
+            "max_steps": 4,
+            "max_attempts": 2,
+            "max_workers": 2,
+            "max_spend_cents": 100,
+        },
+    }
+
+
+def choose_plan(request):
+    """Choose the known template or ask the fixture planner for a new plan."""
+    category = request.get("category")
+    if category == "feature-delivery":
+        plan = feature_delivery_plan(request)
+    elif isinstance(request.get("plan_draft"), dict):
+        plan = copy.deepcopy(request["plan_draft"])
+    else:
+        plan = synthesize_plan(request)
+    validate_plan(plan)
+    return plan

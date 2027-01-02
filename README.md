@@ -12,6 +12,9 @@ The user requested Paperclip shutdown; its stored data and source branches remai
 
 ## Start here
 
+- [Temporal control plane](docs/plans/2027-01-01-temporal-control-plane-plan.md):
+  approved design and opt-in local proof. The Multica setup below remains the
+  current live path until a full cutover; the proof does not activate agents.
 - [Expanded comparison and migration report](docs/paperclip-to-multica-migration.md):
   decision, evidence, preserved requirements, staged rollout, and acceptance.
 - [Multica setup](compose/MULTICA.md): startup, native owner login, and agent/workflow import.

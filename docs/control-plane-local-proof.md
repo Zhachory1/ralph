@@ -1,0 +1,164 @@
+# Ralph Temporal local proof
+
+This is the opt-in local proof for the [Temporal control plane](plans/2027-01-01-temporal-control-plane-design.md).
+It uses synthetic data, loopback services, and a local bare Git target. It does
+not change the existing Multica stack, launchd schedules, production
+credentials, or remote deployment.
+
+## What is implemented
+
+- `ralph_control/contracts.py` — canonical request/action identities and
+  decision validation. An explicit Tuff question answer must match the action,
+  digest, question, and approving actor; standing approvals and free text are
+  not authority.
+- `ralph_control/plans.py` — strict plan schema, role/step registries,
+  dependency/limit validation, one Feature Delivery template, and a fixture
+  planner for synthesized plans that require owner acceptance.
+- `ralph_control/store.py` and `migrations/` — PostgreSQL receipts, plans,
+  artifacts, actions, question bindings, Tuff events, and execution receipts.
+- `ralph_control/workflows.py`, `activities.py`, `worker.py` — generic Temporal
+  plan interpreter, gate child workflow, and separate control/agent/gate task
+  queues.
+- `ralph_control/tuff.py` — narrow Tuff MCP adapter for explicit questions,
+  durable answers, comments, and marker reconciliation that requires the exact
+  expected agent author, choices, and approval-card body. It fails closed on
+  malformed, changed, or duplicate markers.
+- `ralph_control/gate.py` — deterministic policy gate. It binds approval to
+  the concrete destination, branch, full ref, full action digest, and
+  destination digest; enforces per-target branch policy; fences execution
+  claims; uses create-only push; rechecks the exact reference and live answer;
+  and reconciles unknown or timed-out outcomes explicitly without retrying a
+  write or reporting a false blocked state. Execution activity timeout is
+  longer than its bounded command budget and is not retried blindly; a timed-out
+  publisher stays `pending_reconciliation` until the target is checked.
+- `ralph_control/agent_runner.py` — isolated Docker fixture worker with no host
+  network, no privileged environment, read-only root, and only its fresh
+  workspace mounted. Cancellation stops the actual named container and removes
+  its workspace; artifact creation checks cancellation too. This is a
+  deterministic proof worker, not a live model call.
+- `ralph_control/proof.py` — operator commands for bootstrap, submit, inspect,
+  answer, and wait.
+
+The shared-layer deployment repo holds the isolated Temporal/PostgreSQL
+configuration (Temporal Server 1.33.0, PostgreSQL 17, loopback ports 7234 and
+55432, separate `ralph_control` database and app role). The Tuff proof stack is
+a separate synthetic project; do not point it at real work.
+
+## Run the proof
+
+Prerequisites: Python 3.11+ with the control dependencies, Docker, git, a
+reachable synthetic Tuff HTTPS endpoint with its CA file, and the isolation
+stack from the private shared-layer repo.
+
+```sh
+uv venv .venv --python 3.12
+uv pip install --python .venv/bin/python -r ralph_control/requirements.txt
+
+# Put local-only values in the private proof root (never in this repo).
+# Required bootstrap variables:
+#   RALPH_PROOF_ROOT, RALPH_TUFF_URL, RALPH_TUFF_CAFILE,
+#   RALPH_TUFF_SETUP_TOKEN, RALPH_TUFF_OWNER_EMAIL,
+#   RALPH_TUFF_OWNER_PASSWORD, RALPH_CONTROL_DATABASE_URL
+.venv/bin/python -m ralph_control.proof bootstrap --root "$RALPH_PROOF_ROOT"
+```
+
+`bootstrap` claims/signs in the synthetic Tuff owner, creates a project, two
+MCP agent identities, a task, the local bare target, and private worker env
+files under `$RALPH_PROOF_ROOT/env/`. It also applies the control migration.
+Do not commit `$RALPH_PROOF_ROOT` or its env files.
+
+Start each worker in its own terminal, sourcing only that role's env file:
+
+```sh
+set -a; . "$RALPH_PROOF_ROOT/env/control.env"; set +a
+.venv/bin/python -m ralph_control.worker --role control
+
+set -a; . "$RALPH_PROOF_ROOT/env/agent.env"; set +a
+.venv/bin/python -m ralph_control.worker --role agent
+
+set -a; . "$RALPH_PROOF_ROOT/env/gate.env"; set +a
+.venv/bin/python -m ralph_control.worker --role gate
+```
+
+The control and gate processes each get the local control PostgreSQL DSN,
+separate Tuff identities, and separate environment files. Only the gate gets the
+privileged target map; the control worker cannot publish. The agent worker has
+neither database nor Tuff nor gate-target configuration. Process separation and
+queue names alone are not treated as an authorization boundary; the Docker
+sandbox has no host network, secret, or target mount, and the gate is the only
+component that can write the target.
+
+Submit a template plan and answer its question in Tuff:
+
+```sh
+.venv/bin/python -m ralph_control.proof submit --root "$RALPH_PROOF_ROOT" \
+  --category feature-delivery --objective "Local proof: change the proof artifact"
+# use the printed workflow_id
+.venv/bin/python -m ralph_control.proof questions --root "$RALPH_PROOF_ROOT" --workflow-id "$WORKFLOW"
+.venv/bin/python -m ralph_control.proof answer --root "$RALPH_PROOF_ROOT" \
+  --question-id "$QUESTION" --choice approve
+.venv/bin/python -m ralph_control.proof inspect --root "$RALPH_PROOF_ROOT" --workflow-id "$WORKFLOW"
+.venv/bin/python -m ralph_control.proof wait --root "$RALPH_PROOF_ROOT" --workflow-id "$WORKFLOW"
+```
+
+Use `--category unknown` for a synthesized plan. It first asks an explicit
+plan-acceptance question; after approval it runs the worker and asks a separate
+exact action question. Deny either question to verify no side effect.
+
+## Checks run locally
+
+From the repository root:
+
+```sh
+python3 -m unittest discover -s evals -p 'test_*.py'          # existing offline checks
+.venv/bin/python -m unittest discover -s tests_control -p 'test_*.py'
+git diff --check
+```
+
+The control suite uses a real local bare Git repository and a live Docker
+fixture-worker check when Docker is available. The local service proof also
+exercised real Temporal 1.33.0, PostgreSQL 17, Tuff 1.14.0 MCP, and a separate
+isolated sandbox; it is not an automated service qualification.
+
+## Proof evidence and limits
+
+Locally verified outcomes:
+
+- One approved Feature Delivery action published one commit. Replaying the same
+  action left one publish and one receipt.
+- A denied question left the target branch absent and the action `denied`.
+- A synthesized plan required and received explicit plan acceptance (card showing
+  plan version, digest, roles, per-step objectives and dependencies, effects,
+  and limits), then a separate exact action approval and published once.
+- All three worker processes were stopped while a workflow waited for an
+  approval. The owner answered while they were down; after restart the same
+  workflow completed with one action and one receipt.
+- A request receipt stranded before Temporal start was resumed with the same
+  deterministic workflow ID and completed.
+- A duplicate request receipt was a no-op and starting the same Temporal
+  workflow ID again was rejected.
+- A saved Temporal history replayed through the SDK Replayer.
+- Local gate tests cover concrete destination/ref display and branch policy,
+  changed targets after approval, tampered artifacts, standing/free-text
+  answers, uncertain question creation, denied actions, unknown-outcome
+  reconciliation, late-prepare and late-failure fencing, competing write-boundary
+  refs, and Tuff author/choice/card-body checks. The plan-card test checks
+  per-step objectives, dependencies, roles, effects, and limits. The Docker
+  cancellation test verifies a real container is removed. The lost-response
+  gate regression uses a fake store; a live timed-out push after a real write
+  was not exercised.
+
+Not proved here:
+
+- **OpenCode/model execution:** the proof worker is a deterministic isolated
+  fixture. Wiring a live OpenCode assignment and its model spend is still
+  required before claiming live agent execution.
+- **Mobile push:** the loopback Tuff stack has no phone reachability. Test HTTPS
+  and a real push on the eventual deployment.
+- **Full Ralph workflow coverage:** only one Feature Delivery template, the
+  synthesized-plan path, and one publish action are proved. Councils, all
+  existing stages, skills, schedules, and other templates still need porting.
+- **Remote cutover:** no remote deployment, real GitHub/merge/deploy action,
+  Multica retirement, or full-cutover memory/document verification was done.
+- **Hostile worker:** Docker command tests verify no target network/secret mount,
+  but this is a proof boundary, not a security certification.
