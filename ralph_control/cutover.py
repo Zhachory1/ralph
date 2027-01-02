@@ -3,8 +3,12 @@
 import argparse
 import json
 from pathlib import Path
+import subprocess
+import sys
 
 from .versions import version_manifest
+
+DEFAULT_TARGET_CHECKOUT = Path(__file__).resolve().parents[1]
 
 # Initial known launchd labels from the runbook; completeness comes from the
 # trusted pins inventory, not this list.
@@ -325,6 +329,85 @@ def _validate_smoke(section, errors):
         _check_bool(obj, key, path, errors)
 
 
+def validate_checkout_identity(actual_revision, actual_manifest_digest, versions_pin):
+    if not isinstance(versions_pin, dict):
+        return ["target checkout: pinned versions are missing"]
+    errors = []
+    expected_revision = versions_pin.get("repository_revision")
+    expected_digest = versions_pin.get("manifest_digest")
+    if not isinstance(actual_revision, str) or not actual_revision:
+        errors.append("target checkout: could not determine Git HEAD revision")
+    elif actual_revision != expected_revision:
+        errors.append("target checkout: Git HEAD revision does not match pinned repository_revision")
+    if not isinstance(actual_manifest_digest, str) or not actual_manifest_digest:
+        errors.append(
+            "target checkout: could not determine version_manifest() digest from target checkout; "
+            "run the verifier from the known-good checkout and point --target-checkout at a checkout "
+            "that contains ralph_control.versions"
+        )
+    elif actual_manifest_digest != expected_digest:
+        errors.append("target checkout: version_manifest() digest does not match pinned manifest_digest")
+    return errors
+
+
+def checkout_identity(target_checkout):
+    path = Path(target_checkout)
+    errors = []
+    if not path.is_dir():
+        return None, None, [f"target checkout: directory is missing: {path}"]
+    revision = None
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(path), "rev-parse", "HEAD"],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+    except OSError as exc:
+        errors.append(f"target checkout: cannot run git rev-parse HEAD: {exc}")
+    else:
+        if result.returncode == 0 and result.stdout.strip():
+            revision = result.stdout.strip()
+        else:
+            errors.append(f"target checkout: git rev-parse HEAD failed: {result.stderr.strip() or 'no revision'}")
+    manifest_digest = None
+    snippet = (
+        "import sys; sys.path.insert(0, sys.argv[1]); "
+        "from ralph_control.versions import version_manifest; "
+        "print(version_manifest()['manifest_digest'])"
+    )
+    try:
+        result = subprocess.run(
+            [sys.executable, "-c", snippet, str(path)],
+            cwd=str(path),
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+    except OSError as exc:
+        errors.append(f"target checkout: cannot inspect version_manifest(): {exc}")
+    else:
+        lines = result.stdout.strip().splitlines()
+        if result.returncode == 0 and lines:
+            manifest_digest = lines[-1].strip()
+        else:
+            detail = result.stderr.strip().splitlines()[-1] if result.stderr.strip() else "no output"
+            errors.append(
+                f"target checkout: could not read ralph_control.versions.version_manifest() from {path} "
+                f"({detail}); run the verifier from the known-good checkout and pin/check the restored "
+                "checkout explicitly via --target-checkout"
+            )
+    return revision, manifest_digest, errors
+
+
+def _stage_versions_pin(pins, stage):
+    if not isinstance(pins, dict):
+        return None
+    return pins.get("rollback_versions" if stage == "rollback" else "versions")
+
+
 def _validate_rollback(obj, pins_versions, errors):
     path = "rollback"
     _check_string(obj, "fence_drain", path, errors)
@@ -335,13 +418,16 @@ def _validate_rollback(obj, pins_versions, errors):
     _check_bool(obj, "document_read_verified", path, errors)
 
 
-def validate_cutover_record(record, pins, stage, expected_manifest_digest=None):
+def validate_cutover_record(record, pins, stage, expected_manifest_digest=None, target_identity=None):
     errors = []
     if stage not in STAGES:
         return [f"stage: expected one of {', '.join(STAGES)}"]
     pins_errors = validate_pins(pins, expected_manifest_digest, stage)
     if pins_errors:
         return pins_errors
+    if target_identity is not None:
+        actual_revision, actual_manifest_digest = target_identity
+        errors.extend(validate_checkout_identity(actual_revision, actual_manifest_digest, _stage_versions_pin(pins, stage)))
     obj = _object_with_keys(record, STAGE_KEYS[stage], f"record ({stage})", errors)
     if obj is None:
         return errors
@@ -382,6 +468,11 @@ def main(argv=None):
     parser.add_argument("--record", required=True, help="Path to the private owner-only cutover evidence JSON record.")
     parser.add_argument("--pins", required=True, help="Path to the trusted tested deployment pins JSON file.")
     parser.add_argument("--stage", required=True, choices=STAGES, help="Cutover stage to verify.")
+    parser.add_argument(
+        "--target-checkout",
+        default=str(DEFAULT_TARGET_CHECKOUT),
+        help="Path to the checkout to verify against the stage pin (defaults to the repository containing this verifier).",
+    )
     args = parser.parse_args(argv)
     errors = []
     record = pins = None
@@ -397,8 +488,11 @@ def main(argv=None):
         errors.append(f"pins: cannot read {args.pins}: {exc.strerror or exc}")
     except ValueError as exc:
         errors.append(f"pins: invalid JSON in {args.pins}: {exc}")
-    if not errors:
-        errors = validate_cutover_record(record, pins, args.stage)
+    revision, manifest_digest, identity_errors = checkout_identity(args.target_checkout)
+    errors.extend(identity_errors)
+    if record is not None and pins is not None:
+        target_identity = None if identity_errors else (revision, manifest_digest)
+        errors.extend(validate_cutover_record(record, pins, args.stage, target_identity=target_identity))
     print(json.dumps({"valid": not errors, "errors": errors}, sort_keys=True))
     return 0 if not errors else 1
 

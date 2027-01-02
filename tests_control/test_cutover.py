@@ -9,9 +9,12 @@ import tempfile
 import unittest
 
 from ralph_control.cutover import (
+    DEFAULT_TARGET_CHECKOUT,
     KNOWN_LEGACY_TRIGGERS,
     STAGES,
     VERSION_KEYS,
+    checkout_identity,
+    validate_checkout_identity,
     validate_cutover_record,
     validate_pins,
 )
@@ -116,6 +119,19 @@ def valid_rollback_record(pins=None):
         "memory_read_verified": True,
         "document_read_verified": True,
     }
+
+
+def run_git(cwd, *args):
+    result = subprocess.run(
+        ["git", "-C", str(cwd), "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args],
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise AssertionError(result.stderr)
+    return result
 
 
 def record_for(stage, pins=None):
@@ -277,6 +293,34 @@ class StageRecordValidationTests(unittest.TestCase):
         self.assertNotIn("rollback", post)
         self.assertNotIn("fence_drain", post)
         self.assertEqual(validate_cutover_record(post, valid_pins(), "post"), [])
+
+    def test_target_identity_uses_stage_pins(self):
+        pins = valid_pins()
+        forward_identity = (pins["versions"]["repository_revision"], pins["versions"]["manifest_digest"])
+        rollback_identity = (
+            pins["rollback_versions"]["repository_revision"],
+            pins["rollback_versions"]["manifest_digest"],
+        )
+        self.assertEqual(
+            validate_cutover_record(valid_pre_record(pins), pins, "pre", target_identity=forward_identity), []
+        )
+        self.assertEqual(
+            validate_cutover_record(valid_post_record(pins), pins, "post", target_identity=forward_identity), []
+        )
+        self.assertEqual(
+            validate_cutover_record(valid_rollback_record(pins), pins, "rollback", target_identity=rollback_identity),
+            [],
+        )
+        errors = validate_cutover_record(valid_pre_record(pins), pins, "pre", target_identity=rollback_identity)
+        self.assertTrue(any("target checkout" in error for error in errors), errors)
+        errors = validate_cutover_record(valid_rollback_record(pins), pins, "rollback", target_identity=forward_identity)
+        self.assertTrue(any("target checkout" in error for error in errors), errors)
+
+    def test_target_identity_manifest_mismatch(self):
+        pins = valid_pins()
+        identity = (pins["versions"]["repository_revision"], "0" * 64)
+        errors = validate_cutover_record(valid_post_record(pins), pins, "post", target_identity=identity)
+        self.assertTrue(any("version_manifest() digest" in error for error in errors), errors)
 
     def test_schema_version_checks(self):
         for stage in STAGES:
@@ -542,8 +586,99 @@ class RollbackRecordValidationTests(unittest.TestCase):
         self.assert_invalid(record, "rollback", "unexpected key 'extra'")
 
 
+class CheckoutIdentityTests(unittest.TestCase):
+    def test_default_target_is_verifier_repo_root(self):
+        self.assertEqual(DEFAULT_TARGET_CHECKOUT, ROOT)
+
+    def test_pure_identity_match_and_mismatch(self):
+        pin = {"repository_revision": "a" * 40, "manifest_digest": "digest-1"}
+        self.assertEqual(validate_checkout_identity("a" * 40, "digest-1", pin), [])
+        errors = validate_checkout_identity("b" * 40, "digest-1", pin)
+        self.assertTrue(any("Git HEAD revision" in error for error in errors), errors)
+        errors = validate_checkout_identity("a" * 40, "digest-2", pin)
+        self.assertTrue(any("version_manifest() digest" in error for error in errors), errors)
+        errors = validate_checkout_identity(None, None, pin)
+        self.assertEqual(len(errors), 2)
+        errors = validate_checkout_identity("", "", pin)
+        self.assertEqual(len(errors), 2)
+        self.assertTrue(validate_checkout_identity("a" * 40, "digest-1", None))
+
+    def test_missing_manifest_digest_fails_with_known_good_instruction(self):
+        pin = {"repository_revision": "a" * 40, "manifest_digest": "digest-1"}
+        errors = validate_checkout_identity("a" * 40, None, pin)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("known-good checkout", errors[0])
+        self.assertIn("ralph_control.versions", errors[0])
+
+    def test_current_checkout_identity_reads_git_head_and_manifest(self):
+        revision, manifest_digest, errors = checkout_identity(ROOT)
+        self.assertEqual(errors, [])
+        self.assertRegex(revision, r"^[0-9a-f]{40}$")
+        self.assertEqual(manifest_digest, version_manifest()["manifest_digest"])
+
+    def test_missing_target_checkout_directory(self):
+        revision, manifest_digest, errors = checkout_identity(ROOT / "missing-checkout-dir")
+        self.assertIsNone(revision)
+        self.assertIsNone(manifest_digest)
+        self.assertTrue(any("directory is missing" in error for error in errors), errors)
+
+    def test_target_checkout_without_versions_module_fails_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory)
+            result = subprocess.run(
+                ["git", "-C", str(target), "init", "-q"],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            (target / "README.md").write_text("pre-cutover checkout\n", encoding="utf-8")
+            run_git(target, "add", ".")
+            run_git(target, "commit", "-q", "-m", "pre-cutover")
+            revision, manifest_digest, errors = checkout_identity(target)
+        self.assertRegex(revision, r"^[0-9a-f]{40}$")
+        self.assertIsNone(manifest_digest)
+        self.assertTrue(any("known-good checkout" in error for error in errors), errors)
+        self.assertTrue(any("ralph_control.versions" in error for error in errors), errors)
+
+
 class CutoverCliTests(unittest.TestCase):
-    def run_cli(self, record_path, pins_path, stage):
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.target = Path(cls._tmp.name) / "target"
+        (cls.target / "ralph_control").mkdir(parents=True)
+        (cls.target / "ralph_control" / "__init__.py").write_text("", encoding="utf-8")
+        digest = version_manifest()["manifest_digest"]
+        (cls.target / "ralph_control" / "versions.py").write_text(
+            "def version_manifest():\n    return {'manifest_digest': %r}\n" % digest, encoding="utf-8",
+        )
+        result = subprocess.run(
+            ["git", "-C", str(cls.target), "init", "-q"],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        if result.returncode != 0:
+            raise AssertionError(result.stderr)
+        run_git(cls.target, "add", ".")
+        run_git(cls.target, "commit", "-q", "-m", "pinned target")
+        cls.head = run_git(cls.target, "rev-parse", "HEAD").stdout.strip()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def cli_pins(self):
+        pins = valid_pins()
+        pins["versions"]["repository_revision"] = self.head
+        pins["rollback_versions"]["repository_revision"] = self.head
+        return pins
+
+    def run_cli(self, record_path, pins_path, stage, target_checkout=None):
+        target = self.target if target_checkout is None else target_checkout
         return subprocess.run(
             [
                 sys.executable,
@@ -555,6 +690,8 @@ class CutoverCliTests(unittest.TestCase):
                 str(pins_path),
                 "--stage",
                 stage,
+                "--target-checkout",
+                str(target),
             ],
             cwd=ROOT,
             text=True,
@@ -570,20 +707,22 @@ class CutoverCliTests(unittest.TestCase):
         return path
 
     def test_valid_records_exit_zero_for_every_stage(self):
+        pins = self.cli_pins()
         with tempfile.TemporaryDirectory() as directory:
-            pins_path = self.write_private(directory, "pins.json", valid_pins())
+            pins_path = self.write_private(directory, "pins.json", pins)
             for stage in STAGES:
                 with self.subTest(stage=stage):
-                    record_path = self.write_private(directory, f"{stage}.json", record_for(stage))
+                    record_path = self.write_private(directory, f"{stage}.json", record_for(stage, pins))
                     result = self.run_cli(record_path, pins_path, stage)
                     self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
                     self.assertEqual(json.loads(result.stdout), {"valid": True, "errors": []})
 
     def test_invalid_record_exits_nonzero(self):
-        record = valid_post_record()
-        record["rollback"] = {"fence_drain": "x", "restored_config": "x", "unresolved_actions": 0}
+        pins = self.cli_pins()
+        record = valid_post_record(pins)
+        record["rollback"] = {"fence_drain": "x", "restored_versions": pins["rollback_versions"], "unresolved_actions": 0}
         with tempfile.TemporaryDirectory() as directory:
-            pins_path = self.write_private(directory, "pins.json", valid_pins())
+            pins_path = self.write_private(directory, "pins.json", pins)
             record_path = self.write_private(directory, "post.json", record)
             result = self.run_cli(record_path, pins_path, "post")
         self.assertEqual(result.returncode, 1)
@@ -592,18 +731,18 @@ class CutoverCliTests(unittest.TestCase):
         self.assertTrue(any("unexpected key 'rollback'" in error for error in payload["errors"]))
 
     def test_invalid_pins_and_missing_files_exit_nonzero(self):
+        pins = self.cli_pins()
+        pins["versions"]["manifest_digest"] = "0" * 64
         with tempfile.TemporaryDirectory() as directory:
-            pins = valid_pins()
-            pins["versions"]["manifest_digest"] = "0" * 64
             pins_path = self.write_private(directory, "pins.json", pins)
-            record_path = self.write_private(directory, "pre.json", valid_pre_record())
+            record_path = self.write_private(directory, "pre.json", valid_pre_record(self.cli_pins()))
             result = self.run_cli(record_path, pins_path, "pre")
             self.assertEqual(result.returncode, 1)
             payload = json.loads(result.stdout)
             self.assertFalse(payload["valid"])
             self.assertTrue(any("manifest_digest" in error for error in payload["errors"]))
 
-            good_pins = self.write_private(directory, "good-pins.json", valid_pins())
+            good_pins = self.write_private(directory, "good-pins.json", self.cli_pins())
             missing_record = Path(directory) / "missing.json"
             result = self.run_cli(missing_record, good_pins, "pre")
             self.assertEqual(result.returncode, 1)
@@ -619,7 +758,7 @@ class CutoverCliTests(unittest.TestCase):
             self.assertTrue(payload["errors"])
 
     def test_rollback_with_mismatched_manifest_pins_exits_nonzero(self):
-        pins = valid_pins()
+        pins = self.cli_pins()
         pins["rollback_versions"]["manifest_digest"] = "0" * 64
         record = valid_rollback_record(pins)
         with tempfile.TemporaryDirectory() as directory:
@@ -631,9 +770,63 @@ class CutoverCliTests(unittest.TestCase):
         self.assertFalse(payload["valid"])
         self.assertTrue(any("pins.rollback_versions.manifest_digest" in error for error in payload["errors"]))
 
+    def test_revision_mismatch_exits_nonzero(self):
+        pins = self.cli_pins()
+        pins["versions"]["repository_revision"] = "a" * 40
+        record = valid_pre_record(pins)
+        with tempfile.TemporaryDirectory() as directory:
+            pins_path = self.write_private(directory, "pins.json", pins)
+            record_path = self.write_private(directory, "pre.json", record)
+            result = self.run_cli(record_path, pins_path, "pre")
+        self.assertEqual(result.returncode, 1)
+        payload = json.loads(result.stdout)
+        self.assertFalse(payload["valid"])
+        self.assertTrue(any("Git HEAD revision" in error for error in payload["errors"]), payload["errors"])
+
+    def test_rollback_target_mismatch_exits_nonzero_and_pre_passes(self):
+        pins = self.cli_pins()
+        pins["rollback_versions"]["repository_revision"] = "e" * 40
+        with tempfile.TemporaryDirectory() as directory:
+            pins_path = self.write_private(directory, "pins.json", pins)
+            pre_path = self.write_private(directory, "pre.json", valid_pre_record(pins))
+            result = self.run_cli(pre_path, pins_path, "pre")
+            self.assertEqual(result.returncode, 0, result.stdout)
+            rollback_path = self.write_private(directory, "rollback.json", valid_rollback_record(pins))
+            result = self.run_cli(rollback_path, pins_path, "rollback")
+        self.assertEqual(result.returncode, 1)
+        payload = json.loads(result.stdout)
+        self.assertFalse(payload["valid"])
+        self.assertTrue(any("Git HEAD revision" in error for error in payload["errors"]), payload["errors"])
+
+    def test_target_checkout_without_versions_module_exits_nonzero(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "pre-cutover"
+            target.mkdir()
+            result = subprocess.run(
+                ["git", "-C", str(target), "init", "-q"],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            (target / "README.md").write_text("pre-cutover checkout\n", encoding="utf-8")
+            run_git(target, "add", ".")
+            run_git(target, "commit", "-q", "-m", "pre-cutover")
+            head = run_git(target, "rev-parse", "HEAD").stdout.strip()
+            pins = self.cli_pins()
+            pins["versions"]["repository_revision"] = head
+            pins_path = self.write_private(directory, "pins.json", pins)
+            record_path = self.write_private(directory, "pre.json", valid_pre_record(pins))
+            result = self.run_cli(record_path, pins_path, "pre", target_checkout=target)
+        self.assertEqual(result.returncode, 1)
+        payload = json.loads(result.stdout)
+        self.assertFalse(payload["valid"])
+        self.assertTrue(any("known-good checkout" in error for error in payload["errors"]), payload["errors"])
+
     def test_invalid_json_exits_nonzero(self):
         with tempfile.TemporaryDirectory() as directory:
-            pins_path = self.write_private(directory, "pins.json", valid_pins())
+            pins_path = self.write_private(directory, "pins.json", self.cli_pins())
             record_path = Path(directory) / "post.json"
             record_path.write_text("{not json", encoding="utf-8")
             result = self.run_cli(record_path, pins_path, "post")
