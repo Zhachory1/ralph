@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from ralph_control.cutover import (
     DEFAULT_TARGET_CHECKOUT,
@@ -669,6 +670,71 @@ class CheckoutIdentityTests(unittest.TestCase):
         self.assertTrue(any("known-good checkout" in error for error in errors), errors)
         self.assertTrue(any("ralph_control.versions" in error for error in errors), errors)
 
+    @staticmethod
+    def make_decoy(directory, digest):
+        decoy = Path(directory) / "decoy"
+        (decoy / "ralph_control").mkdir(parents=True)
+        (decoy / "ralph_control" / "__init__.py").write_text("", encoding="utf-8")
+        (decoy / "ralph_control" / "versions.py").write_text(
+            "def version_manifest():\n    return {'manifest_digest': %r}\n" % digest, encoding="utf-8",
+        )
+        return decoy
+
+    def make_git_repo(self, target, files=None):
+        target.mkdir(parents=True, exist_ok=True)
+        result = subprocess.run(
+            ["git", "-C", str(target), "init", "-q"],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for relative, content in (files or {"README.md": "checkout\n"}).items():
+            path = target / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        run_git(target, "add", ".")
+        run_git(target, "commit", "-q", "-m", "target")
+        return run_git(target, "rev-parse", "HEAD").stdout.strip()
+
+    def test_pythonpath_does_not_supply_target_manifest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "target"
+            self.make_git_repo(target)
+            decoy = self.make_decoy(directory, "sha256:decoy-matches")
+            with mock.patch.dict(os.environ, {"PYTHONPATH": str(decoy)}):
+                revision, manifest_digest, errors = checkout_identity(target)
+        self.assertRegex(revision, r"^[0-9a-f]{40}$")
+        self.assertIsNone(manifest_digest)
+        self.assertTrue(any("version manifest unavailable" in error for error in errors), errors)
+
+    def test_symlinked_versions_module_outside_target_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "target"
+            self.make_git_repo(target, {"ralph_control/__init__.py": ""})
+            decoy = self.make_decoy(directory, "sha256:decoy-matches")
+            os.symlink(decoy / "ralph_control" / "versions.py", target / "ralph_control" / "versions.py")
+            run_git(target, "add", ".")
+            run_git(target, "commit", "-q", "-m", "add symlink")
+            revision, manifest_digest, errors = checkout_identity(target)
+        self.assertRegex(revision, r"^[0-9a-f]{40}$")
+        self.assertIsNone(manifest_digest)
+        self.assertTrue(any("version manifest unavailable" in error for error in errors), errors)
+
+    def test_symlinked_package_directory_outside_target_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            decoy = self.make_decoy(directory, "sha256:decoy-matches")
+            target = Path(directory) / "target"
+            self.make_git_repo(target)
+            os.symlink(decoy / "ralph_control", target / "ralph_control", target_is_directory=True)
+            run_git(target, "add", ".")
+            run_git(target, "commit", "-q", "-m", "add symlink package")
+            revision, manifest_digest, errors = checkout_identity(target)
+        self.assertRegex(revision, r"^[0-9a-f]{40}$")
+        self.assertIsNone(manifest_digest)
+        self.assertTrue(any("version manifest unavailable" in error for error in errors), errors)
+
 
 class CutoverCliTests(unittest.TestCase):
     @classmethod
@@ -704,7 +770,7 @@ class CutoverCliTests(unittest.TestCase):
         pins["rollback_versions"]["repository_revision"] = self.head
         return pins
 
-    def run_cli(self, record_path, pins_path, stage, target_checkout=None):
+    def run_cli(self, record_path, pins_path, stage, target_checkout=None, env=None):
         target = self.target if target_checkout is None else target_checkout
         return subprocess.run(
             [
@@ -721,6 +787,7 @@ class CutoverCliTests(unittest.TestCase):
                 str(target),
             ],
             cwd=ROOT,
+            env=env,
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -928,6 +995,40 @@ class CutoverCliTests(unittest.TestCase):
         payload = json.loads(result.stdout)
         self.assertFalse(payload["valid"])
         self.assertTrue(any("known-good checkout" in error for error in payload["errors"]), payload["errors"])
+
+    def test_cli_rejects_pythonpath_supplied_matching_manifest(self):
+        digest = "sha256:decoy-matches"
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "target"
+            target.mkdir()
+            result = subprocess.run(
+                ["git", "-C", str(target), "init", "-q"],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            (target / "README.md").write_text("no package\n", encoding="utf-8")
+            run_git(target, "add", ".")
+            run_git(target, "commit", "-q", "-m", "no package")
+            head = run_git(target, "rev-parse", "HEAD").stdout.strip()
+            decoy = CheckoutIdentityTests.make_decoy(directory, digest)
+            pins = valid_pins()
+            pins["versions"].update(repository_revision=head, manifest_digest=digest)
+            pins_path = self.write_private(directory, "pins.json", pins)
+            record_path = self.write_private(directory, "pre.json", valid_pre_record(pins))
+            result = self.run_cli(
+                record_path,
+                pins_path,
+                "pre",
+                target_checkout=target,
+                env={**os.environ, "PYTHONPATH": str(decoy)},
+            )
+        self.assertEqual(result.returncode, 1)
+        payload = json.loads(result.stdout)
+        self.assertFalse(payload["valid"])
+        self.assertTrue(any("version manifest unavailable" in error for error in payload["errors"]), payload["errors"])
 
     def test_invalid_json_exits_nonzero(self):
         with tempfile.TemporaryDirectory() as directory:

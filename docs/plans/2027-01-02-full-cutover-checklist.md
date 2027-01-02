@@ -51,9 +51,12 @@ Run the verifier from a known-good checkout that contains
 verified. The verifier checks that target checkout's actual Git HEAD revision
 and its `ralph_control.versions.version_manifest()` digest against the stage
 pin; it does not compare pins against the verifier checkout's own manifest, so
-a known-good verifier may run from a different manifest. Pre and post bind the
-target to `pins.versions`; rollback binds it to `pins.rollback_versions`. If
-the target cannot produce
+a known-good verifier may run from a different manifest. The target manifest
+is read in an isolated Python process that ignores `PYTHONPATH` and user site
+packages, and both `ralph_control` and `ralph_control.versions` must resolve to
+regular files inside the target checkout after symlink resolution. Pre and post
+bind the target to `pins.versions`; rollback binds it to
+`pins.rollback_versions`. If the target cannot produce
 `ralph_control.versions.version_manifest()` (for example a pre-cutover
 restored checkout), the verifier fails closed and tells the operator to pin and
 check that checkout explicitly from the known-good verifier.

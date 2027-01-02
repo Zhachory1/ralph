@@ -321,9 +321,9 @@ def validate_checkout_identity(actual_revision, actual_manifest_digest, versions
         errors.append("target checkout: Git HEAD revision does not match pinned repository_revision")
     if not isinstance(actual_manifest_digest, str) or not actual_manifest_digest:
         errors.append(
-            "target checkout: could not determine version_manifest() digest from target checkout; "
-            "run the verifier from the known-good checkout and point --target-checkout at a checkout "
-            "that contains ralph_control.versions"
+            "target checkout version manifest unavailable: could not determine version_manifest() digest "
+            "from target checkout; run the verifier from the known-good checkout and point --target-checkout "
+            "at a checkout that contains ralph_control.versions"
         )
     elif actual_manifest_digest != expected_digest:
         errors.append("target checkout: version_manifest() digest does not match pinned manifest_digest")
@@ -353,13 +353,28 @@ def checkout_identity(target_checkout):
             errors.append(f"target checkout: git rev-parse HEAD failed: {result.stderr.strip() or 'no revision'}")
     manifest_digest = None
     snippet = (
-        "import sys; sys.path.insert(0, sys.argv[1]); "
-        "from ralph_control.versions import version_manifest; "
-        "print(version_manifest()['manifest_digest'])"
+        "import importlib.util, pathlib, sys\n"
+        "root = pathlib.Path(sys.argv[1]).resolve()\n"
+        "sys.path.insert(0, str(root))\n"
+        "def verified_origin(origin, label):\n"
+        "    if not origin:\n"
+        "        raise SystemExit(f'{label} origin is missing; target checkout version manifest unavailable')\n"
+        "    path = pathlib.Path(origin).resolve()\n"
+        "    if not path.is_relative_to(root) or not path.is_file():\n"
+        "        raise SystemExit(\n"
+        "            f'{label} origin is outside target checkout or not a regular file; '\n"
+        "            'target checkout version manifest unavailable'\n"
+        "        )\n"
+        "package = importlib.util.find_spec('ralph_control')\n"
+        "verified_origin(package.origin if package else None, 'ralph_control')\n"
+        "module = importlib.util.find_spec('ralph_control.versions')\n"
+        "verified_origin(module.origin if module else None, 'ralph_control.versions')\n"
+        "from ralph_control.versions import version_manifest\n"
+        "print(version_manifest()['manifest_digest'])\n"
     )
     try:
         result = subprocess.run(
-            [sys.executable, "-c", snippet, str(path)],
+            [sys.executable, "-I", "-c", snippet, str(path)],
             cwd=str(path),
             text=True,
             stdout=subprocess.PIPE,
@@ -375,9 +390,9 @@ def checkout_identity(target_checkout):
         else:
             detail = result.stderr.strip().splitlines()[-1] if result.stderr.strip() else "no output"
             errors.append(
-                f"target checkout: could not read ralph_control.versions.version_manifest() from {path} "
-                f"({detail}); run the verifier from the known-good checkout and pin/check the restored "
-                "checkout explicitly via --target-checkout"
+                f"target checkout version manifest unavailable: ralph_control.versions could not be loaded "
+                f"from {path} ({detail}); run the verifier from the known-good checkout and pin/check the "
+                "restored checkout explicitly via --target-checkout"
             )
     return revision, manifest_digest, errors
 
