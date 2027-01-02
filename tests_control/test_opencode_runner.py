@@ -1,9 +1,15 @@
 """OpenCode worker config uses only the gateway token, never a provider key."""
 
 import json
+from pathlib import Path
+import subprocess
+import tempfile
 import unittest
 
-from ralph_control.opencode_runner import opencode_config
+from ralph_control.agent_runner import WorkerError
+from ralph_control.opencode_runner import (
+    INITIAL_RESULT, _docker_command, commit_trusted_result, opencode_config,
+)
 
 
 class OpenCodeRunnerTests(unittest.TestCase):
@@ -16,6 +22,42 @@ class OpenCodeRunnerTests(unittest.TestCase):
         self.assertEqual(provider["models"]["worker"]["modelID"], "provider/model")
         self.assertEqual(config["model"], "ralph/worker")
         self.assertNotIn("OPENROUTER", json.dumps(config).upper())
+
+    def test_worker_git_metadata_is_never_consulted_by_host(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workspace, trusted = root / "workspace", root / "trusted"
+            workspace.mkdir()
+            trusted.mkdir()
+            (workspace / "RESULT.md").write_text("# Updated result\n", encoding="utf-8")
+            marker = root / "hook-ran"
+            hook = workspace / ".git" / "hooks" / "post-commit"
+            hook.parent.mkdir(parents=True)
+            hook.write_text("#!/bin/sh\ntouch " + str(marker) + "\n", encoding="utf-8")
+            hook.chmod(0o755)
+            for args in (["init", "-q", "-b", "main"], ["config", "user.name", "Trusted"],
+                         ["config", "user.email", "trusted@example.invalid"]):
+                subprocess.run(["git", *args], cwd=trusted, check=True)
+            (trusted / "RESULT.md").write_text(INITIAL_RESULT, encoding="utf-8")
+            subprocess.run(["git", "add", "RESULT.md"], cwd=trusted, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "initial"], cwd=trusted, check=True)
+            revision, bundle = commit_trusted_result(trusted, workspace)
+            self.assertRegex(revision, r"^[0-9a-f]{40}$")
+            self.assertTrue(bundle)
+            self.assertFalse(marker.exists())
+
+    def test_bridge_network_is_refused(self):
+        command = " ".join(_docker_command(
+            Path("/tmp/w"), Path("/tmp/c"), "obj", "img", "ralph-worker-x", "none", "true",
+        ))
+        self.assertIn("/tmp/w:/workspace:rw", command)
+        self.assertIn("--network none", command)
+        self.assertNotIn("/tmp/trusted", command)
+        with self.assertRaisesRegex(WorkerError, "confined worker network"):
+            # network is validated before any container starts
+            from ralph_control.opencode_runner import run_opencode_assignment
+            run_opencode_assignment("o", "/tmp/ws", "/tmp/a", "img", "model",
+                                    "http://g", "token", network="bridge")
 
 
 if __name__ == "__main__":

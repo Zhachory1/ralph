@@ -123,7 +123,7 @@ class RalphRunWorkflow:
                             "role": step["role"], "objective": step["objective"],
                         },
                         task_queue=TASK_QUEUE_AGENT,
-                        start_to_close_timeout=timedelta(minutes=3),
+                        start_to_close_timeout=timedelta(minutes=5),
                         heartbeat_timeout=timedelta(seconds=30),
                         retry_policy=RetryPolicy(
                             maximum_attempts=effective_step_limits(plan, step)["max_attempts"]

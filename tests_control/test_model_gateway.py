@@ -2,6 +2,7 @@
 
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import tempfile
 import threading
 import unittest
 import urllib.error
@@ -36,7 +37,7 @@ class GatewayTests(unittest.TestCase):
         upstream_url = "http://127.0.0.1:%d/api/v1/chat/completions" % self.upstream.server_address[1]
         self.config = GatewayConfig(
             "provider-secret", "worker-token", ["provider/model-a"],
-            upstream=upstream_url, host="127.0.0.1", port=0,
+            upstream=upstream_url, host="127.0.0.1", port=0, max_requests=None,
         )
         self.gateway = make_server(self.config)
         threading.Thread(target=self.gateway.serve_forever, daemon=True).start()
@@ -77,6 +78,50 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(Upstream.seen[0][0], "Bearer provider-secret")
         self.assertEqual(Upstream.seen[0][1]["model"], "provider/model-a")
         self.assertNotIn("worker-token", json.dumps(Upstream.seen))
+
+    def test_openrouter_routing_fields_are_stripped_from_upstream_payload(self):
+        request = urllib.request.Request(
+            self.url,
+            data=json.dumps({
+                "model": "provider/model-a", "messages": [],
+                "models": ["other/model"], "route": "fallback",
+                "provider": {"order": ["other"]}, "transforms": ["bad"],
+            }).encode(),
+            headers={"Authorization": "Bearer worker-token", "Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
+            self.assertEqual(response.status, 200)
+        forwarded = Upstream.seen[0][1]
+        self.assertEqual(set(forwarded), {"model", "messages"})
+
+    def test_request_budget_survives_gateway_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            usage = tmp + "/usage.json"
+            config = GatewayConfig(
+                "provider-secret", "worker-token", ["provider/model-a"],
+                upstream="http://127.0.0.1:%d/api/v1/chat/completions" % self.upstream.server_address[1],
+                max_requests=1, usage_file=usage,
+            )
+            server = make_server(config)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                url = "http://127.0.0.1:%d/api/v1/chat/completions" % server.server_address[1]
+                request = urllib.request.Request(
+                    url, data=json.dumps({"model": "provider/model-a", "messages": []}).encode(),
+                    headers={"Authorization": "Bearer worker-token", "Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(request, timeout=5) as response:
+                    self.assertEqual(response.status, 200)
+                with self.assertRaises(urllib.error.HTTPError) as caught:
+                    urllib.request.urlopen(request, timeout=5)
+                self.assertEqual(caught.exception.code, 429)
+                with open(usage, encoding="utf-8") as file:
+                    self.assertEqual(json.load(file)["used"], 1)
+            finally:
+                server.shutdown()
+                server.server_close()
 
 
 if __name__ == "__main__":

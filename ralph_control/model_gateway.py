@@ -1,5 +1,6 @@
 """Host-side OpenRouter gateway: provider key never enters a worker."""
 
+import fcntl
 import hmac
 import json
 import os
@@ -9,19 +10,41 @@ import urllib.request
 
 
 DEFAULT_UPSTREAM = "https://openrouter.ai/api/v1/chat/completions"
+ALLOWED_PAYLOAD_FIELDS = {
+    "model", "messages", "temperature", "max_tokens", "max_completion_tokens",
+    "top_p", "frequency_penalty", "presence_penalty", "stop", "stream",
+    "stream_options", "tools", "tool_choice", "parallel_tool_calls",
+    "response_format", "seed", "user", "n", "logprobs", "top_logprobs",
+    "reasoning_effort", "verbosity",
+}
+
+
+def filter_upstream_payload(body, allowed_models):
+    if not isinstance(body, dict) or body.get("model") not in allowed_models:
+        raise ValueError("model_not_allowed")
+    payload = {key: value for key, value in body.items() if key in ALLOWED_PAYLOAD_FIELDS}
+    if not isinstance(payload.get("messages"), list):
+        raise ValueError("messages_required")
+    return payload
 
 
 class GatewayConfig:
     def __init__(self, provider_key, gateway_token, allowed_models, upstream=DEFAULT_UPSTREAM,
-                 host="127.0.0.1", port=8788):
+                 host="127.0.0.1", port=8788, max_requests=20, usage_file=None):
         if not provider_key or not gateway_token or not allowed_models:
             raise ValueError("provider key, gateway token, and allowed models are required")
+        if max_requests is not None and int(max_requests) < 1:
+            raise ValueError("max_requests must be positive")
+        if max_requests is not None and not usage_file:
+            raise ValueError("durable usage_file is required when max_requests is set")
         self.provider_key = provider_key
         self.gateway_token = gateway_token
         self.allowed_models = set(allowed_models)
         self.upstream = upstream
         self.host = host
         self.port = int(port)
+        self.max_requests = int(max_requests) if max_requests is not None else None
+        self.usage_file = usage_file
 
 
 def config_from_env():
@@ -34,12 +57,42 @@ def config_from_env():
     allowed = [item.strip() for item in os.environ.get("RALPH_GATEWAY_ALLOWED_MODELS", "").split(",") if item.strip()]
     if not key or not token or not allowed:
         raise SystemExit("set RALPH_OPENROUTER_API_KEY_FILE, RALPH_GATEWAY_TOKEN, and RALPH_GATEWAY_ALLOWED_MODELS")
+    usage_file = os.environ.get("RALPH_GATEWAY_USAGE_FILE")
+    if not usage_file:
+        raise SystemExit("set RALPH_GATEWAY_USAGE_FILE so request budgets survive restarts")
     return GatewayConfig(
         key, token, allowed,
         upstream=os.environ.get("RALPH_GATEWAY_UPSTREAM", DEFAULT_UPSTREAM),
         host=os.environ.get("RALPH_GATEWAY_HOST", "127.0.0.1"),
         port=os.environ.get("RALPH_GATEWAY_PORT", "8788"),
+        max_requests=int(os.environ.get("RALPH_GATEWAY_MAX_REQUESTS", "20")),
+        usage_file=usage_file,
     )
+
+
+def _reserve_request(config):
+    if config.max_requests is None:
+        return
+    path = os.path.abspath(config.usage_file)
+    with open(path, "a+", encoding="utf-8") as file:
+        fcntl.flock(file.fileno(), fcntl.LOCK_EX)
+        try:
+            file.seek(0)
+            try:
+                data = json.loads(file.read() or "{}")
+            except json.JSONDecodeError:
+                data = {}
+            used = data.get("used", 0) if isinstance(data, dict) else 0
+            if not isinstance(used, int) or used < 0 or used >= config.max_requests:
+                raise PermissionError("budget_exhausted")
+            data = {"used": used + 1, "max_requests": config.max_requests}
+            file.seek(0)
+            file.truncate()
+            file.write(json.dumps(data))
+            file.flush()
+            os.fsync(file.fileno())
+        finally:
+            fcntl.flock(file.fileno(), fcntl.LOCK_UN)
 
 
 class GatewayHandler(BaseHTTPRequestHandler):
@@ -82,12 +135,22 @@ class GatewayHandler(BaseHTTPRequestHandler):
         except (json.JSONDecodeError, UnicodeDecodeError):
             self._error(400, "invalid_json")
             return
-        if not isinstance(body, dict) or body.get("model") not in self.config.allowed_models:
-            self._error(403, "model_not_allowed")
+        try:
+            payload = filter_upstream_payload(body, self.config.allowed_models)
+        except ValueError as error:
+            self._error(403 if str(error) == "model_not_allowed" else 400, str(error))
+            return
+        try:
+            _reserve_request(self.config)
+        except PermissionError:
+            self._error(429, "gateway_budget_exhausted")
+            return
+        except OSError:
+            self._error(503, "gateway_usage_store_unavailable")
             return
         request = urllib.request.Request(
             self.config.upstream,
-            data=json.dumps(body).encode("utf-8"),
+            data=json.dumps(payload).encode("utf-8"),
             headers={
                 "Authorization": "Bearer " + self.config.provider_key,
                 "Content-Type": "application/json",

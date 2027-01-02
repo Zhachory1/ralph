@@ -21,6 +21,8 @@ cp /ralph-config/opencode.jsonc "$HOME/.config/opencode/opencode.jsonc"
 cd /workspace
 opencode run --format json --model ralph/worker --auto "$PROMPT"
 """
+INITIAL_RESULT = "# Proof artifact\n\nInitial content.\n"
+MAX_RESULT_BYTES = 65536
 
 
 def opencode_config(base_url, model_id):
@@ -29,100 +31,112 @@ def opencode_config(base_url, model_id):
     return json.dumps({
         "$schema": "https://opencode.ai/config.json",
         "model": "ralph/worker",
-        "providers": {
-            "ralph": {
-                "name": "Ralph model gateway",
-                "env": ["RALPH_GATEWAY_TOKEN"],
-                "package": "@opencode/ai/providers/openai-compatible",
-                "settings": {
-                    "baseURL": base_url,
-                    "apiKey": "{env:RALPH_GATEWAY_TOKEN}",
-                },
-                "models": {
-                    "worker": {
-                        "modelID": model_id,
-                        "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
-                        "limit": {"context": 32768, "output": 4096},
-                    }
-                },
-            }
-        },
+        "providers": {"ralph": {
+            "name": "Ralph model gateway", "env": ["RALPH_GATEWAY_TOKEN"],
+            "package": "@opencode/ai/providers/openai-compatible",
+            "settings": {"baseURL": base_url, "apiKey": "{env:RALPH_GATEWAY_TOKEN}"},
+            "models": {"worker": {
+                "modelID": model_id,
+                "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
+                "limit": {"context": 32768, "output": 4096},
+            }},
+        }},
     }, indent=2)
 
 
-def _docker_command(workspace, config_dir, objective, image, name, model_id, gateway_url):
-    prompt = (
-        "Edit RESULT.md in the current workspace so it clearly states this assignment objective: "
-        + objective + "\nKeep the file short and finish."
-    )
+def _docker_command(workspace, config_dir, objective, image, name, network, script):
+    prompt = ("Edit RESULT.md in the current workspace so it clearly states this assignment objective: "
+              + objective + "\nKeep the file short and finish.")
     return [
-        "docker", "run", "--rm", "--read-only", "--network", "bridge",
-        "--add-host", "host.docker.internal:host-gateway",
-        "--name", name, "--tmpfs", "/tmp",
-        "--user", f"{os.getuid()}:{os.getgid()}",
-        "--volume", f"{workspace}:/workspace:rw",
-        "--volume", f"{config_dir}:/ralph-config:ro",
-        "--workdir", "/workspace",
-        "--env", "HOME=/tmp/home",
-        "--env", "RALPH_GATEWAY_TOKEN",
-        "--env", f"PROMPT={prompt}",
-        "--entrypoint", "/bin/sh", image, "-c", OPENCODE_SCRIPT,
+        "docker", "run", "--rm", "--read-only", "--network", network,
+        "--name", name, "--tmpfs", "/tmp", "--user", f"{os.getuid()}:{os.getgid()}",
+        "--volume", f"{workspace}:/workspace:rw", "--volume", f"{config_dir}:/ralph-config:ro",
+        "--workdir", "/workspace", "--env", "HOME=/tmp/home", "--env", "RALPH_GATEWAY_TOKEN",
+        "--env", f"PROMPT={prompt}", "--entrypoint", "/bin/sh", image, "-c", script,
     ]
 
 
 def _git(args, cwd=None, timeout=15):
-    return subprocess.run(
-        ["git", *args], cwd=cwd, text=True, timeout=timeout,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
-    )
+    return subprocess.run(["git", *args], cwd=cwd, text=True, timeout=timeout,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+
+
+def import_worker_result(workspace, trusted, initial=INITIAL_RESULT):
+    """Copy only a validated regular RESULT.md into a host-owned repository."""
+    result = Path(workspace) / "RESULT.md"
+    if result.is_symlink() or not result.is_file():
+        raise WorkerError("OpenCode RESULT.md is missing or not a regular file")
+    data = result.read_bytes()
+    if len(data) > MAX_RESULT_BYTES:
+        raise WorkerError("OpenCode RESULT.md is too large")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise WorkerError("OpenCode RESULT.md is not UTF-8") from None
+    if not text.strip() or text == initial:
+        raise WorkerError("OpenCode worker made no result change")
+    target = Path(trusted) / "RESULT.md"
+    target.write_text(text, encoding="utf-8")
+    return text
+
+
+def commit_trusted_result(trusted, workspace, initial=INITIAL_RESULT):
+    import_worker_result(workspace, trusted, initial)
+    for args in (["add", "RESULT.md"], ["commit", "-q", "-m", "opencode worker: update result"]):
+        result = _git(args, cwd=trusted)
+        if result.returncode != 0:
+            raise WorkerError("could not commit trusted OpenCode result")
+    revision = _git(["rev-parse", "HEAD"], cwd=trusted).stdout.strip()
+    if not REVISION_RE.fullmatch(revision):
+        raise WorkerError("trusted commit revision is invalid")
+    bundle = subprocess.run(["git", "-C", str(trusted), "bundle", "create", "-", "HEAD"],
+                            timeout=20, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+    if bundle.returncode != 0 or not bundle.stdout:
+        raise WorkerError("could not create OpenCode artifact bundle")
+    return revision, bundle.stdout
 
 
 def run_opencode_assignment(objective, workspace_root, artifact_root, image, model_id,
-                            gateway_url, gateway_token, cancel_event=None, container_name=None):
+                            gateway_url, gateway_token, cancel_event=None, container_name=None,
+                            network="none", deadline_seconds=150, script=OPENCODE_SCRIPT):
     if not isinstance(objective, str) or not objective.strip() or len(objective) > 2000:
         raise WorkerError("assignment objective is invalid")
     if not gateway_token or not gateway_url or not model_id:
         raise WorkerError("gateway URL, token, and model are required")
+    if not network or network == "bridge":
+        raise WorkerError("a confined worker network is required (not bridge)")
     _check_cancel(cancel_event)
-    workspace_root = Path(workspace_root)
-    artifact_root = Path(artifact_root)
-    workspace_root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    artifact_root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    workspace = Path(tempfile.mkdtemp(prefix="ralph-opencode-", dir=workspace_root))
-    config_dir = Path(tempfile.mkdtemp(prefix="ralph-config-", dir=workspace_root))
+    roots = [Path(workspace_root), Path(artifact_root)]
+    for root in roots:
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    workspace = Path(tempfile.mkdtemp(prefix="ralph-opencode-", dir=roots[0]))
+    trusted = Path(tempfile.mkdtemp(prefix="ralph-trusted-", dir=roots[0]))
+    config_dir = Path(tempfile.mkdtemp(prefix="ralph-config-", dir=roots[0]))
     name = container_name or ("ralph-worker-" + uuid.uuid4().hex[:16])
     process = None
     result = None
     result_error = None
     cleanup_error = None
     try:
-        _git(["init", "-q", "-b", "main"], cwd=workspace)
-        _git(["config", "user.name", "Ralph OpenCode worker"], cwd=workspace)
-        _git(["config", "user.email", "opencode-worker@example.invalid"], cwd=workspace)
-        (workspace / "RESULT.md").write_text("# Proof artifact\n\nInitial content.\n", encoding="utf-8")
-        _git(["add", "RESULT.md"], cwd=workspace)
-        _git(["commit", "-q", "-m", "initial workspace"], cwd=workspace)
-        (config_dir / "opencode.jsonc").write_text(
-            opencode_config(gateway_url, model_id), encoding="utf-8"
-        )
+        _git(["init", "-q", "-b", "main"], cwd=trusted)
+        _git(["config", "user.name", "Ralph OpenCode worker"], cwd=trusted)
+        _git(["config", "user.email", "opencode-worker@example.invalid"], cwd=trusted)
+        (trusted / "RESULT.md").write_text(INITIAL_RESULT, encoding="utf-8")
+        _git(["add", "RESULT.md"], cwd=trusted)
+        _git(["commit", "-q", "-m", "initial trusted workspace"], cwd=trusted)
+        (workspace / "RESULT.md").write_text(INITIAL_RESULT, encoding="utf-8")
+        (config_dir / "opencode.jsonc").write_text(opencode_config(gateway_url, model_id), encoding="utf-8")
         os.chmod(config_dir / "opencode.jsonc", 0o600)
-        env = {key: value for key, value in os.environ.items()
-               if key in ("PATH", "DOCKER_HOST", "DOCKER_CONFIG")}
-        command = _docker_command(workspace, config_dir, objective, image, name, model_id, gateway_url)
-        # Put the gateway token in the child env, never in argv.
+        env = {key: value for key, value in os.environ.items() if key in ("PATH", "DOCKER_HOST", "DOCKER_CONFIG")}
         env["RALPH_GATEWAY_TOKEN"] = gateway_token
-        process = subprocess.Popen(command, text=True, stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE, env=env)
-        deadline = time.monotonic() + 180
+        command = _docker_command(workspace, config_dir, objective, image, name, network, script)
+        process = subprocess.Popen(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        deadline = time.monotonic() + deadline_seconds
         while True:
             if cancel_event is not None and cancel_event.is_set():
-                process.kill()
-                process.communicate()
-                raise WorkerError("worker cancelled")
+                process.kill(); process.communicate(); raise WorkerError("worker cancelled")
             if time.monotonic() > deadline:
-                process.kill()
-                process.communicate()
-                raise WorkerError("worker timed out")
+                process.kill(); process.communicate(); raise WorkerError("worker timed out")
             try:
                 stdout, _ = process.communicate(timeout=0.25)
                 break
@@ -130,49 +144,29 @@ def run_opencode_assignment(objective, workspace_root, artifact_root, image, mod
                 continue
         if process.returncode != 0:
             raise WorkerError("OpenCode worker failed")
-        status = _git(["status", "--porcelain"], cwd=workspace)
-        if status.returncode != 0 or not status.stdout.strip():
-            raise WorkerError("OpenCode worker made no workspace change")
         _check_cancel(cancel_event)
-        add = _git(["add", "-A"], cwd=workspace)
-        commit = _git(["commit", "-q", "-m", "opencode worker: update result"], cwd=workspace)
-        if add.returncode != 0 or commit.returncode != 0:
-            raise WorkerError("could not commit OpenCode workspace change")
-        revision = _git(["rev-parse", "HEAD"], cwd=workspace).stdout.strip()
-        if not REVISION_RE.fullmatch(revision):
-            raise WorkerError("OpenCode worker did not produce a commit")
-        bundle = subprocess.run(
-            ["git", "-C", str(workspace), "bundle", "create", "-", "HEAD"],
-            timeout=20, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
-        )
-        if bundle.returncode != 0 or not bundle.stdout:
-            raise WorkerError("could not create OpenCode artifact bundle")
+        revision, bundle = commit_trusted_result(trusted, workspace)
         _check_cancel(cancel_event)
-        digest = hashlib.sha256(bundle.stdout).hexdigest()
-        bundle_dir = artifact_root / "bundles"
+        digest = hashlib.sha256(bundle).hexdigest()
+        bundle_dir = roots[1] / "bundles"
         bundle_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         bundle_path = bundle_dir / (digest + ".bundle")
         if not bundle_path.exists():
-            bundle_path.write_bytes(bundle.stdout)
-            os.chmod(bundle_path, 0o600)
-        result = {
-            "commit": revision, "artifact_digest": digest,
-            "artifact_file": digest + ".bundle", "worker": "opencode",
-            "output_bytes": len(stdout),
-        }
+            bundle_path.write_bytes(bundle); os.chmod(bundle_path, 0o600)
+        result = {"commit": revision, "artifact_digest": digest, "artifact_file": digest + ".bundle",
+                  "worker": "opencode", "output_bytes": len(stdout)}
     except BaseException as error:
         result_error = error
     finally:
         if process is not None and process.poll() is None:
-            process.kill()
-            process.communicate()
+            process.kill(); process.communicate()
         try:
             _stop_container(name)
         except (WorkerError, subprocess.SubprocessError) as error:
             cleanup_error = error
         if cleanup_error is None:
-            shutil.rmtree(workspace, ignore_errors=True)
-            shutil.rmtree(config_dir, ignore_errors=True)
+            for directory in (workspace, trusted, config_dir):
+                shutil.rmtree(directory, ignore_errors=True)
     if cleanup_error is not None:
         if result_error is not None:
             raise WorkerError(f"{result_error}; container cleanup unverified: {cleanup_error}") from result_error
