@@ -132,6 +132,30 @@ class CouncilTests(unittest.TestCase):
         self.assertLessEqual(len(objective), 2000)
         validate_plan(plan)
 
+    def test_open_code_template_councils_use_inspectable_artifacts_and_inputs(self):
+        from ralph_control.opencode_runner import _assignment_prompt, _resolve_input_root
+        ml = template_plan("ml-experiment", {"objective": "Evaluate a model"})
+        ml_order = validate_plan(ml)
+        self.assertLess(ml_order.index("review"), ml_order.index("publish"))
+        ml_steps = {step["id"]: step for step in ml["steps"]}
+        self.assertTrue(any(step["type"] == "policy_action" for step in ml["steps"]))
+        artifact = {"commit": "a" * 40, "artifact_digest": "b" * 64, "artifact_file": "b" * 64 + ".bundle"}
+        refs, missing = _council_artifact_refs(ml_steps["review"], ml_steps, {"implement": artifact})
+        self.assertEqual((refs, missing), ({"implement": artifact}, []))
+        spike = template_plan("investigation-spike", {"objective": "Investigate a flaky job"})
+        validate_plan(spike)
+        self.assertEqual(spike["steps"][0]["role"], "researcher")
+        self.assertIn("Investigate the question", spike["steps"][0]["objective"])
+        self.assertFalse(any(step["type"] == "policy_action" for step in spike["steps"]))
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence = Path(tmp) / "evidence"
+            evidence.mkdir()
+            (evidence / "note.md").write_text("authorized evidence\n", encoding="utf-8")
+            self.assertEqual(_resolve_input_root(evidence), evidence.resolve())
+        prompt = _assignment_prompt("researcher", "Investigate a flaky job", True)
+        self.assertIn("/inputs", prompt)
+        self.assertIn("RESULT.md", prompt)
+
     def test_council_review_tree_materializes_exact_commit_and_rejects_tampering(self):
         from ralph_control.opencode_runner import _prepare_review_tree
         with tempfile.TemporaryDirectory() as tmp:

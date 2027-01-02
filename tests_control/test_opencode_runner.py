@@ -102,12 +102,15 @@ class OpenCodeRunnerTests(unittest.TestCase):
         self.assertIn("write only your findings/evidence to RESULT.md", command)
 
     def test_read_only_role_requires_authorized_evidence_inputs(self):
+        with tempfile.TemporaryDirectory() as empty:
+            with self.assertRaisesRegex(WorkerError, "empty"):
+                _resolve_input_root(empty)
         with tempfile.TemporaryDirectory() as tmp:
+            file_path = Path(tmp) / "file.txt"
+            file_path.write_text("x", encoding="utf-8")
             self.assertEqual(_resolve_input_root(tmp), Path(tmp).resolve())
             with self.assertRaisesRegex(WorkerError, "unavailable"):
                 _resolve_input_root(Path(tmp) / "missing")
-            file_path = Path(tmp) / "file.txt"
-            file_path.write_text("x", encoding="utf-8")
             with self.assertRaisesRegex(WorkerError, "must be a directory"):
                 _resolve_input_root(file_path)
         with self.assertRaisesRegex(WorkerError, "requires authorized evidence inputs"):

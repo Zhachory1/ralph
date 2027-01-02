@@ -152,6 +152,53 @@ bundle was fetched and inspected. The temporary exported key, gateway token,
 process, and test artifacts were deleted after the test; the stored OpenCode
 credential was not changed.
 
+## OpenCode worker setup for council templates
+
+Fixture mode is deliberately rejected for artifact-backed council reviews and
+for any council in a publish-bound plan, so the ML Experiments and
+Investigation/Spike templates require the OpenCode worker path. Do not weaken
+that rejection; configure the real worker instead:
+
+1. Start the host gateway and confined internal worker network from the section
+   above. Only the gateway container receives the provider key.
+2. Add these private values to `$RALPH_PROOF_ROOT/env/agent.env` (mode 600,
+   never in Git):
+
+   ```sh
+   RALPH_WORKER_MODE=opencode
+   RALPH_OPENCODE_IMAGE=ghcr.io/anomalyco/opencode:2.4.5
+   RALPH_OPENCODE_MODEL=<provider/model-id>
+   RALPH_GATEWAY_URL=http://<gateway-container>:8788/api/v1
+   RALPH_GATEWAY_TOKEN=<ephemeral-worker-token>
+   RALPH_WORKER_NETWORK=<internal-network-name>
+   RALPH_GATEWAY_CONTAINER=<gateway-container>
+   RALPH_EVIDENCE_DIR=$RALPH_PROOF_ROOT/evidence
+   ```
+
+3. For Investigation/Spike, stage only approved, non-secret project or
+   evidence files in `$RALPH_PROOF_ROOT/evidence/` before submitting. The
+   researcher runs read-only: `/inputs` is mounted read-only, its workspace is
+   read-only except for `RESULT.md`, and an empty evidence directory is
+   rejected. Never stage credentials or unrelated private material.
+4. Submit the template and inspect the run as usual:
+
+   ```sh
+   .venv/bin/python -m ralph_control.proof submit --root "$RALPH_PROOF_ROOT" \
+     --category ml-experiment --objective "Local proof: evaluate the change"
+   .venv/bin/python -m ralph_control.proof submit --root "$RALPH_PROOF_ROOT" \
+     --category investigation-spike --objective "Local proof: investigate the job"
+   ```
+
+For ML Experiments, the council reviewers receive the implement commit extracted
+from its verified bundle at `/review/implement/` read-only; missing or tampered
+artifacts fail before publication, and any blocking finding halts the gate.
+For Investigation/Spike, the researcher reads staged evidence at `/inputs` and
+writes only findings to `RESULT.md`; its review council inspects that evidence
+artifact at `/review/implement/`. The OpenCode-backed template path is covered
+by control tests for artifact mounts, read-only role mounts, evidence staging,
+fixture rejection, and template ordering; a separate paid live model run is
+still required before claiming live template execution.
+
 ## Checks run locally
 
 From the repository root:

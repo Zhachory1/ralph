@@ -69,6 +69,11 @@ def _resolve_input_root(input_root):
         raise WorkerError("authorized evidence inputs must be a directory")
     if path == Path("/"):
         raise WorkerError("authorized evidence inputs cannot be the host root")
+    try:
+        if not any(path.iterdir()):
+            raise WorkerError("authorized evidence inputs are empty")
+    except OSError:
+        raise WorkerError("authorized evidence inputs are unreadable") from None
     return path
 
 
