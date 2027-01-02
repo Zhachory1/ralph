@@ -28,7 +28,7 @@ VERSION_KEYS = (
     "deployment",
 )
 
-PINS_KEYS = ("versions", "legacy_triggers", "replacement_schedules")
+PINS_KEYS = ("versions", "rollback_versions", "legacy_triggers", "replacement_schedules")
 
 STAGE_KEYS = {
     "pre": ("schema_version", "owner_approval", "versions"),
@@ -44,7 +44,7 @@ STAGE_KEYS = {
     "rollback": (
         "schema_version",
         "fence_drain",
-        "restored_config",
+        "restored_versions",
         "unresolved_actions",
         "memory_read_verified",
         "document_read_verified",
@@ -123,7 +123,21 @@ def _validate_version_values(obj, path, errors):
             _check_string(obj, key, path, errors)
 
 
-def validate_pins(pins, expected_manifest_digest=None):
+def _validate_versions_section(section, path, errors, manifest_digest=None):
+    versions = _object_with_keys(section, VERSION_KEYS, path, errors)
+    if versions is None:
+        return None
+    _validate_version_values(versions, path, errors)
+    if manifest_digest is not None and "manifest_digest" in versions:
+        digest = versions["manifest_digest"]
+        if _nonempty_string(digest) and digest != manifest_digest:
+            errors.append(f"{path}.manifest_digest: does not match the pinned version manifest digest")
+    return versions
+
+
+def validate_pins(pins, expected_manifest_digest=None, stage="pre"):
+    if stage not in STAGES:
+        return [f"stage: expected one of {', '.join(STAGES)}"]
     if expected_manifest_digest is None:
         expected_manifest_digest = version_manifest()["manifest_digest"]
     errors = []
@@ -131,13 +145,19 @@ def validate_pins(pins, expected_manifest_digest=None):
     if obj is None:
         return errors
     if "versions" in obj:
-        versions = _object_with_keys(obj["versions"], VERSION_KEYS, "pins.versions", errors)
-        if versions is not None:
-            _validate_version_values(versions, "pins.versions", errors)
-            if "manifest_digest" in versions:
-                digest = versions["manifest_digest"]
-                if _nonempty_string(digest) and digest != expected_manifest_digest:
-                    errors.append("pins.versions.manifest_digest: does not match the pinned version manifest digest")
+        _validate_versions_section(
+            obj["versions"],
+            "pins.versions",
+            errors,
+            manifest_digest=None if stage == "rollback" else expected_manifest_digest,
+        )
+    if "rollback_versions" in obj:
+        _validate_versions_section(
+            obj["rollback_versions"],
+            "pins.rollback_versions",
+            errors,
+            manifest_digest=expected_manifest_digest if stage == "rollback" else None,
+        )
     if "legacy_triggers" in obj:
         _validate_legacy_triggers(obj["legacy_triggers"], errors)
     if "replacement_schedules" in obj:
@@ -183,8 +203,7 @@ def _validate_replacement_schedules(value, errors):
         _check_int(obj, "cadence_seconds", item_path, errors, minimum=60)
 
 
-def _validate_versions_against_pins(section, pins_versions, errors):
-    path = "versions"
+def _validate_versions_against_pins(section, pins_versions, errors, path="versions"):
     obj = _object_with_keys(section, VERSION_KEYS, path, errors)
     if obj is None:
         return
@@ -306,10 +325,11 @@ def _validate_smoke(section, errors):
         _check_bool(obj, key, path, errors)
 
 
-def _validate_rollback(obj, errors):
+def _validate_rollback(obj, pins_versions, errors):
     path = "rollback"
     _check_string(obj, "fence_drain", path, errors)
-    _check_string(obj, "restored_config", path, errors)
+    if "restored_versions" in obj:
+        _validate_versions_against_pins(obj["restored_versions"], pins_versions, errors, path="restored_versions")
     _check_int(obj, "unresolved_actions", path, errors, required=0)
     _check_bool(obj, "memory_read_verified", path, errors)
     _check_bool(obj, "document_read_verified", path, errors)
@@ -319,7 +339,7 @@ def validate_cutover_record(record, pins, stage, expected_manifest_digest=None):
     errors = []
     if stage not in STAGES:
         return [f"stage: expected one of {', '.join(STAGES)}"]
-    pins_errors = validate_pins(pins, expected_manifest_digest)
+    pins_errors = validate_pins(pins, expected_manifest_digest, stage)
     if pins_errors:
         return pins_errors
     obj = _object_with_keys(record, STAGE_KEYS[stage], f"record ({stage})", errors)
@@ -346,7 +366,7 @@ def validate_cutover_record(record, pins, stage, expected_manifest_digest=None):
         if "smoke" in obj:
             _validate_smoke(obj["smoke"], errors)
     else:
-        _validate_rollback(obj, errors)
+        _validate_rollback(obj, pins.get("rollback_versions"), errors)
     return errors
 
 

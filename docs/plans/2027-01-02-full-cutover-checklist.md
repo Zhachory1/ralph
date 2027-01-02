@@ -35,9 +35,14 @@ Do not schedule the window until every item has recorded evidence:
 Keep the stage evidence records and the trusted tested deployment pins at
 private, owner-only paths outside the repository (for example under
 `$CUTOVER_RECORD`, directory mode `0700`, files mode `0600`). The pins file
-records the tested `versions`, the actual discovered `legacy_triggers`
-inventory, and the `replacement_schedules` with their cadences; completeness is
-checked against that pins inventory, not a hardcoded label list.
+records the tested forward `versions`, the `rollback_versions` of the previous
+restored checkout, the actual discovered `legacy_triggers` inventory, and the
+`replacement_schedules` with their cadences; completeness is checked against
+that pins inventory, not a hardcoded label list. The pre and post stages
+require `pins.versions.manifest_digest` to match the currently running forward
+checkout's `version_manifest()` digest; the rollback stage requires
+`pins.rollback_versions.manifest_digest` to match the restored checkout it runs
+from.
 
 Before the cutover window, write the pre-window evidence (`schema_version`,
 `owner_approval`, `versions`) and verify it against the pins:
@@ -56,19 +61,12 @@ python -m ralph_control.cutover --record "$CUTOVER_RECORD/post.json" \
   --pins "$CUTOVER_RECORD/pins.json" --stage post
 ```
 
-Only if rollback runs, write the rollback evidence (`schema_version`,
-`fence_drain`, `restored_config`, `unresolved_actions`,
-`memory_read_verified`, `document_read_verified`) and verify it:
-
-```sh
-python -m ralph_control.cutover --record "$CUTOVER_RECORD/rollback.json" \
-  --pins "$CUTOVER_RECORD/pins.json" --stage rollback
-```
+The rollback record is verified separately during rollback (see section 7).
 
 The verifier prints `{"valid": ..., "errors": [...]}`. A nonzero exit means the
 record is unreadable, malformed, incomplete, or does not match the trusted pins
-or version manifest digest: do not cut over (or do not enable dispatch, for
-rollback) until every reported error is fixed and the verifier exits 0.
+or version manifest digest: do not cut over until every reported error is fixed
+and the verifier exits 0.
 
 ## 2. Freeze the old path
 
@@ -164,8 +162,24 @@ sync and verification.
 - [ ] Under that exact restored configuration, with legacy triggers still
   disabled, verify memory and document reads against the recorded sources and
   confirm they pass before enabling dispatch.
-- [ ] Only after the restored configuration's read checks pass, re-enable old
-  triggers as an explicit rollback action.
+- [ ] Only after the restored configuration's read checks pass, write the
+  rollback evidence (`schema_version`, `fence_drain`, `restored_versions`,
+  `unresolved_actions`, `memory_read_verified`, `document_read_verified`) and
+  run the rollback verifier from the restored checkout. `restored_versions`
+  must equal `pins.rollback_versions` exactly, and
+  `pins.rollback_versions.manifest_digest` must match the restored checkout's
+  `version_manifest()` digest:
+
+  ```sh
+  python -m ralph_control.cutover --record "$CUTOVER_RECORD/rollback.json" \
+    --pins "$CUTOVER_RECORD/pins.json" --stage rollback
+  ```
+
+  A nonzero exit means do not re-enable legacy triggers; fix every reported
+  error and rerun until it exits 0.
+- [ ] Only after the restored configuration's read checks pass and the
+  rollback verifier exits 0, re-enable old triggers as an explicit rollback
+  action.
 - [ ] Record the rollback reason, resulting trigger state, fence/drain
   evidence, reconciled actions, restore verification, and any completed
   external actions that remain recorded.

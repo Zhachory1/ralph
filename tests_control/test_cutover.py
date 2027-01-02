@@ -33,6 +33,16 @@ def valid_pins():
             "gateway_image": "sha256:" + "c" * 64,
             "deployment": "2027-01-02.1",
         },
+        "rollback_versions": {
+            "repository_revision": "e" * 40,
+            "manifest_digest": version_manifest()["manifest_digest"],
+            "temporal": "1.23.0",
+            "postgresql": "16.3",
+            "tuff": "0.3.0",
+            "opencode_image": "sha256:" + "d" * 64,
+            "gateway_image": "sha256:" + "f" * 64,
+            "deployment": "2026-12-01.5",
+        },
         "legacy_triggers": list(KNOWN_LEGACY_TRIGGERS),
         "replacement_schedules": [
             {"id": "pr-review-discovery", "cadence_seconds": 300},
@@ -96,11 +106,12 @@ def valid_post_record(pins=None):
     }
 
 
-def valid_rollback_record():
+def valid_rollback_record(pins=None):
+    pins = pins or valid_pins()
     return {
         "schema_version": 1,
         "fence_drain": "workers stopped and workflows drained",
-        "restored_config": "config revision 7",
+        "restored_versions": dict(pins["rollback_versions"]),
         "unresolved_actions": 0,
         "memory_read_verified": True,
         "document_read_verified": True,
@@ -112,7 +123,7 @@ def record_for(stage, pins=None):
         return valid_pre_record(pins)
     if stage == "post":
         return valid_post_record(pins)
-    return valid_rollback_record()
+    return valid_rollback_record(pins)
 
 
 class PinsValidationTests(unittest.TestCase):
@@ -143,14 +154,46 @@ class PinsValidationTests(unittest.TestCase):
         del pins["legacy_triggers"]
         self.assert_pins_invalid(pins, "missing key 'legacy_triggers'")
         pins = valid_pins()
+        del pins["rollback_versions"]
+        self.assert_pins_invalid(pins, "missing key 'rollback_versions'")
+        pins = valid_pins()
         pins["versions"]["extra"] = "x"
+        self.assert_pins_invalid(pins, "unexpected key 'extra'")
+        pins = valid_pins()
+        pins["rollback_versions"]["extra"] = "x"
         self.assert_pins_invalid(pins, "unexpected key 'extra'")
         pins = valid_pins()
         pins["versions"]["repository_revision"] = "A" * 40
         self.assert_pins_invalid(pins, "repository_revision")
         pins = valid_pins()
+        pins["rollback_versions"]["repository_revision"] = "A" * 40
+        self.assert_pins_invalid(pins, "pins.rollback_versions.repository_revision")
+        pins = valid_pins()
         pins["versions"]["temporal"] = ""
         self.assert_pins_invalid(pins, "pins.versions.temporal")
+        pins = valid_pins()
+        pins["rollback_versions"]["temporal"] = ""
+        self.assert_pins_invalid(pins, "pins.rollback_versions.temporal")
+
+    def test_pins_rollback_versions_manifest_checked_only_for_rollback_stage(self):
+        pins = valid_pins()
+        pins["rollback_versions"]["manifest_digest"] = "0" * 64
+        self.assertEqual(validate_pins(pins), [])
+        self.assertEqual(validate_pins(pins, stage="pre"), [])
+        self.assertEqual(validate_pins(pins, stage="post"), [])
+        errors = validate_pins(pins, stage="rollback")
+        self.assertTrue(any("pins.rollback_versions.manifest_digest" in error for error in errors), errors)
+        errors = validate_pins(valid_pins(), expected_manifest_digest="0" * 64, stage="rollback")
+        self.assertTrue(any("pins.rollback_versions.manifest_digest" in error for error in errors), errors)
+
+    def test_pins_versions_manifest_checked_only_for_forward_stages(self):
+        pins = valid_pins()
+        pins["versions"]["manifest_digest"] = "0" * 64
+        errors = validate_pins(pins, stage="pre")
+        self.assertTrue(any("pins.versions.manifest_digest" in error for error in errors), errors)
+        errors = validate_pins(pins, stage="post")
+        self.assertTrue(any("pins.versions.manifest_digest" in error for error in errors), errors)
+        self.assertEqual(validate_pins(pins, stage="rollback"), [])
 
     def test_pins_inventory_validation(self):
         pins = valid_pins()
@@ -214,8 +257,14 @@ class StageRecordValidationTests(unittest.TestCase):
         rollback["versions"] = valid_pins()["versions"]
         self.assert_invalid(rollback, "rollback", "unexpected key 'versions'")
         rollback = valid_rollback_record()
+        rollback["restored_config"] = "config revision 7"
+        self.assert_invalid(rollback, "rollback", "unexpected key 'restored_config'")
+        rollback = valid_rollback_record()
         del rollback["memory_read_verified"]
         self.assert_invalid(rollback, "rollback", "missing key 'memory_read_verified'")
+        rollback = valid_rollback_record()
+        del rollback["restored_versions"]
+        self.assert_invalid(rollback, "rollback", "missing key 'restored_versions'")
 
     def test_pre_does_not_require_post_or_rollback_evidence(self):
         pre = valid_pre_record()
@@ -413,6 +462,62 @@ class PostRecordValidationTests(unittest.TestCase):
 class RollbackRecordValidationTests(unittest.TestCase):
     assert_invalid = StageRecordValidationTests.assert_invalid
 
+    def test_rollback_succeeds_from_matching_restored_manifest(self):
+        pins = valid_pins()
+        record = valid_rollback_record(pins)
+        self.assertEqual(validate_cutover_record(record, pins, "rollback"), [])
+
+    def test_rollback_fails_from_forward_checkout_manifest(self):
+        pins = valid_pins()
+        record = valid_rollback_record(pins)
+        # Rollback verifier run from the forward checkout sees its own digest,
+        # which differs from the pins' rollback manifest.
+        errors = validate_cutover_record(record, pins, "rollback", expected_manifest_digest="1" * 64)
+        self.assertTrue(any("pins.rollback_versions.manifest_digest" in error for error in errors), errors)
+
+    def test_rollback_fails_when_rollback_manifest_differs_from_checkout(self):
+        pins = valid_pins()
+        pins["rollback_versions"]["manifest_digest"] = "0" * 64
+        record = valid_rollback_record(pins)
+        self.assert_invalid(record, "rollback", "pins.rollback_versions.manifest_digest", pins=pins)
+
+    def test_pre_post_ignore_rollback_manifest_digest(self):
+        pins = valid_pins()
+        pins["rollback_versions"]["manifest_digest"] = "0" * 64
+        self.assertEqual(validate_cutover_record(valid_pre_record(pins), pins, "pre"), [])
+        self.assertEqual(validate_cutover_record(valid_post_record(pins), pins, "post"), [])
+
+    def test_restored_versions_mismatch_per_field(self):
+        for key in VERSION_KEYS:
+            with self.subTest(key=key):
+                pins = valid_pins()
+                record = valid_rollback_record(pins)
+                if key == "repository_revision":
+                    record["restored_versions"][key] = "f" * 40
+                else:
+                    record["restored_versions"][key] = "different-" + pins["rollback_versions"][key]
+                self.assert_invalid(record, "rollback", f"restored_versions.{key}", pins=pins)
+
+    def test_restored_revision_from_forward_pins_is_rejected(self):
+        pins = valid_pins()
+        record = valid_rollback_record(pins)
+        record["restored_versions"]["repository_revision"] = pins["versions"]["repository_revision"]
+        self.assert_invalid(record, "rollback", "restored_versions.repository_revision")
+
+    def test_restored_versions_shape(self):
+        record = valid_rollback_record()
+        record["restored_versions"]["extra"] = "x"
+        self.assert_invalid(record, "rollback", "unexpected key 'extra'")
+        record = valid_rollback_record()
+        del record["restored_versions"]["deployment"]
+        self.assert_invalid(record, "rollback", "missing key 'deployment'")
+        record = valid_rollback_record()
+        record["restored_versions"]["repository_revision"] = "A" * 40
+        self.assert_invalid(record, "rollback", "restored_versions.repository_revision")
+        record = valid_rollback_record()
+        record["restored_versions"] = []
+        self.assert_invalid(record, "rollback", "restored_versions: expected an object")
+
     def test_rollback_evidence_checks(self):
         record = valid_rollback_record()
         record["unresolved_actions"] = 1
@@ -424,10 +529,10 @@ class RollbackRecordValidationTests(unittest.TestCase):
         record["fence_drain"] = ""
         self.assert_invalid(record, "rollback", "fence_drain")
         record = valid_rollback_record()
-        record["restored_config"] = " "
-        self.assert_invalid(record, "rollback", "restored_config")
-        record = valid_rollback_record()
         record["memory_read_verified"] = False
+        self.assert_invalid(record, "rollback", "memory_read_verified")
+        record = valid_rollback_record()
+        record["memory_read_verified"] = 1
         self.assert_invalid(record, "rollback", "memory_read_verified")
         record = valid_rollback_record()
         record["document_read_verified"] = 1
@@ -512,6 +617,19 @@ class CutoverCliTests(unittest.TestCase):
             payload = json.loads(result.stdout)
             self.assertFalse(payload["valid"])
             self.assertTrue(payload["errors"])
+
+    def test_rollback_with_mismatched_manifest_pins_exits_nonzero(self):
+        pins = valid_pins()
+        pins["rollback_versions"]["manifest_digest"] = "0" * 64
+        record = valid_rollback_record(pins)
+        with tempfile.TemporaryDirectory() as directory:
+            pins_path = self.write_private(directory, "pins.json", pins)
+            record_path = self.write_private(directory, "rollback.json", record)
+            result = self.run_cli(record_path, pins_path, "rollback")
+        self.assertEqual(result.returncode, 1)
+        payload = json.loads(result.stdout)
+        self.assertFalse(payload["valid"])
+        self.assertTrue(any("pins.rollback_versions.manifest_digest" in error for error in payload["errors"]))
 
     def test_invalid_json_exits_nonzero(self):
         with tempfile.TemporaryDirectory() as directory:
