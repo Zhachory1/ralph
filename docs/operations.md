@@ -11,7 +11,7 @@ The Temporal control plane is implemented as an isolated proof under
 or remote Ralph deployment. Follow the [local proof guide](control-plane-local-proof.md)
 for its separate PostgreSQL/Temporal stack, synthetic Tuff workspace, sandboxed
 fixture worker, and gate checks. Do not enable it on a live workflow until the
-[full-cutover checklist](plans/2027-01-01-temporal-control-plane-design.md)
+[full-cutover checklist](plans/2027-01-02-full-cutover-checklist.md)
 and owner approval are complete.
 
 ## Optional shared memory
