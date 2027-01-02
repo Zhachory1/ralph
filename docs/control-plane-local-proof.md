@@ -110,30 +110,62 @@ exact action question. Deny either question to verify no side effect.
 
 ## Model gateway boundary
 
-`ralph_control/model_gateway.py` is the host-side OpenRouter proxy for future
-OpenCode workers. The host holds the provider key, accepts only a worker's
-short-lived gateway token, enforces an explicit model allowlist, and replaces
-the token with the provider key upstream. The worker never receives the
-OpenRouter credential.
+`ralph_control/model_gateway.py` is the OpenRouter proxy for OpenCode workers.
+The gateway process holds the provider key, accepts only a worker's short-lived
+gateway token, enforces an explicit model allowlist, persists a durable request
+budget, and replaces the token with the provider key upstream. The worker never
+receives the OpenRouter credential.
+
+For worker runs the gateway must be a named Docker container. OpenCode workers
+require `RALPH_WORKER_NETWORK` to name a confined internal Docker network and
+`RALPH_GATEWAY_CONTAINER` to name its sole endpoint (the gateway container);
+the ordinary Docker bridge and any network with another endpoint are refused.
+The gateway process must bind inside the container to `0.0.0.0`; the default
+`127.0.0.1` only works for a host process and is unreachable from the worker.
+The gateway container also needs a second, non-internal network for upstream
+OpenRouter egress.
+
+From the repository root, create the networks and start the gateway container:
 
 ```sh
-# Private local file (mode 600, never in Git):
-#   RALPH_OPENROUTER_API_KEY_FILE=/absolute/private/openrouter-key
-#   RALPH_GATEWAY_TOKEN=<ephemeral worker token>
-#   RALPH_GATEWAY_ALLOWED_MODELS=provider/model-id
-#   RALPH_GATEWAY_USAGE_FILE=/absolute/private/gateway-usage.json
-#   RALPH_GATEWAY_MAX_REQUESTS=20
-# Worker env also requires RALPH_GATEWAY_CONTAINER=<gateway container name>
-# and RALPH_WORKER_NETWORK=<internal network containing only that gateway>.
-.venv/bin/python -m ralph_control.model_gateway
+NET=ralph-worker-proof
+GW=ralph-gateway-proof
+EGRESS=ralph-gateway-egress
+docker network create --internal "$NET"
+docker network create "$EGRESS"
+mkdir -p "$RALPH_PROOF_ROOT/gateway-state"
+# Private files (mode 600, never in Git):
+#   $RALPH_PROOF_ROOT/gateway-state/openrouter-key  (provider key)
+#   $RALPH_PROOF_ROOT/gateway-state/usage.json      (created by gateway)
+WORKER_TOKEN="$(openssl rand -hex 24)"   # use the same value in agent.env
+docker run -d --name "$GW" --network "$EGRESS" \
+  --read-only --tmpfs /tmp --user "$(id -u):$(id -g)" \
+  --mount "type=bind,src=$PWD,dst=/app,readonly" \
+  --mount "type=bind,src=$RALPH_PROOF_ROOT/gateway-state/openrouter-key,dst=/run/secrets/openrouter-key,readonly" \
+  --mount "type=bind,src=$RALPH_PROOF_ROOT/gateway-state,dst=/state" \
+  --workdir /app \
+  --env RALPH_GATEWAY_HOST=0.0.0.0 \
+  --env RALPH_GATEWAY_PORT=8788 \
+  --env RALPH_OPENROUTER_API_KEY_FILE=/run/secrets/openrouter-key \
+  --env RALPH_GATEWAY_TOKEN="$WORKER_TOKEN" \
+  --env RALPH_GATEWAY_ALLOWED_MODELS=<provider/model-id> \
+  --env RALPH_GATEWAY_USAGE_FILE=/state/usage.json \
+  --env RALPH_GATEWAY_MAX_REQUESTS=20 \
+  python:3.12-slim python -m ralph_control.model_gateway
+docker network connect "$NET" "$GW"
 ```
+
+The non-internal `$EGRESS` network gives the gateway upstream connectivity
+(`https://openrouter.ai/api/v1/chat/completions` by default). The internal
+`$NET` network gives workers only the gateway endpoint; workers cannot egress
+elsewhere. The gateway is not published on host ports. For a direct host-only
+test, `.venv/bin/python -m ralph_control.model_gateway` still works on
+`127.0.0.1`, but OpenCode worker runs will reject it because it is not the sole
+container on an internal network.
 
 The gateway filters the forwarded body to an explicit chat-completion field
 allowlist (stripping OpenRouter routing/fallback fields) and persists a durable
-request budget in the usage file. OpenCode workers require
-`RALPH_WORKER_NETWORK` to name a confined internal Docker network and
-`RALPH_GATEWAY_CONTAINER` to name its sole endpoint (the gateway container);
-the ordinary Docker bridge and any network with another endpoint are refused. No `.git` directory is mounted into the
+request budget in the usage file. No `.git` directory is mounted into the
 worker: only a validated `RESULT.md` is copied into a host-owned trusted
 repository before the host commits and bundles it.
 
@@ -159,19 +191,21 @@ for any council in a publish-bound plan, so the ML Experiments and
 Investigation/Spike templates require the OpenCode worker path. Do not weaken
 that rejection; configure the real worker instead:
 
-1. Start the host gateway and confined internal worker network from the section
-   above. Only the gateway container receives the provider key.
+1. Start the gateway container, its `$EGRESS` network, and the internal
+   `$NET` network from the section above. The gateway image mounts this
+   repository at `/app`, binds `0.0.0.0:8788`, and is connected to `$NET` as
+   `ralph-gateway-proof`. Only the gateway container receives the provider key.
 2. Add these private values to `$RALPH_PROOF_ROOT/env/agent.env` (mode 600,
-   never in Git):
+   never in Git), using the same token passed to the gateway:
 
    ```sh
    RALPH_WORKER_MODE=opencode
    RALPH_OPENCODE_IMAGE=ghcr.io/anomalyco/opencode:2.4.5
    RALPH_OPENCODE_MODEL=<provider/model-id>
-   RALPH_GATEWAY_URL=http://<gateway-container>:8788/api/v1
-   RALPH_GATEWAY_TOKEN=<ephemeral-worker-token>
-   RALPH_WORKER_NETWORK=<internal-network-name>
-   RALPH_GATEWAY_CONTAINER=<gateway-container>
+   RALPH_GATEWAY_URL=http://ralph-gateway-proof:8788/api/v1
+   RALPH_GATEWAY_TOKEN=<same-worker-token-as-gateway>
+   RALPH_WORKER_NETWORK=ralph-worker-proof
+   RALPH_GATEWAY_CONTAINER=ralph-gateway-proof
    RALPH_EVIDENCE_DIR=$RALPH_PROOF_ROOT/evidence
    ```
 
@@ -180,7 +214,17 @@ that rejection; configure the real worker instead:
    researcher runs read-only: `/inputs` is mounted read-only, its workspace is
    read-only except for `RESULT.md`, and an empty evidence directory is
    rejected. Never stage credentials or unrelated private material.
-4. Submit the template and inspect the run as usual:
+4. Restart the agent worker after updating its environment so it loads the new
+   `RALPH_WORKER_MODE`, gateway, network, and evidence settings:
+
+   ```sh
+   set -a; . "$RALPH_PROOF_ROOT/env/agent.env"; set +a
+   .venv/bin/python -m ralph_control.worker --role agent
+   ```
+
+   Keep the control and gate workers running from their own env files. Submit
+   only after the restarted agent worker is connected to Temporal.
+5. Submit the template and inspect the run as usual:
 
    ```sh
    .venv/bin/python -m ralph_control.proof submit --root "$RALPH_PROOF_ROOT" \

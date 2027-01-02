@@ -2,13 +2,15 @@
 
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 import urllib.error
 import urllib.request
 
-from ralph_control.model_gateway import GatewayConfig, make_server
+from ralph_control.model_gateway import GatewayConfig, config_from_env, make_server
 
 
 class Upstream(BaseHTTPRequestHandler):
@@ -61,6 +63,28 @@ class GatewayTests(unittest.TestCase):
                 return response.status, json.loads(response.read())
         except urllib.error.HTTPError as error:
             return error.code, json.loads(error.read())
+
+    def test_gateway_env_can_bind_container_address_with_upstream(self):
+        values = {
+            "RALPH_OPENROUTER_API_KEY_FILE": "/run/secrets/openrouter-key",
+            "RALPH_GATEWAY_TOKEN": "worker-token",
+            "RALPH_GATEWAY_ALLOWED_MODELS": "provider/model-a",
+            "RALPH_GATEWAY_USAGE_FILE": "/state/usage.json",
+            "RALPH_GATEWAY_HOST": "0.0.0.0",
+            "RALPH_GATEWAY_PORT": "8788",
+            "RALPH_GATEWAY_UPSTREAM": "https://openrouter.ai/api/v1/chat/completions",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            key_file = os.path.join(tmp, "openrouter-key")
+            with open(key_file, "w", encoding="utf-8") as file:
+                file.write("provider-secret\n")
+            values["RALPH_OPENROUTER_API_KEY_FILE"] = key_file
+            with patch.dict(os.environ, values, clear=False):
+                config = config_from_env()
+        self.assertEqual(config.host, "0.0.0.0")
+        self.assertEqual(config.port, 8788)
+        self.assertEqual(config.upstream, "https://openrouter.ai/api/v1/chat/completions")
+        self.assertEqual(config.provider_key, "provider-secret")
 
     def test_worker_token_and_model_allowlist_are_required(self):
         status, body = self.call("provider-secret", "provider/model-a")
