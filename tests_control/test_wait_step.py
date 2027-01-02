@@ -2,9 +2,10 @@
 
 import unittest
 
+from ralph_control.activities import _plan_question
 from ralph_control.plans import (
-    ARTIFACT_STEP_TYPES, MAX_WAIT_SECONDS, PlanValidationError, synthesize_plan,
-    validate_plan,
+    ARTIFACT_STEP_TYPES, MAX_WAIT_SECONDS, PlanValidationError, plan_digest,
+    synthesize_plan, validate_plan,
 )
 
 
@@ -15,22 +16,31 @@ def wait_plan():
     plan["steps"] = [
         {"id": "implement", "type": "agent_task", "role": "software_engineer",
          "objective": "Implement the change"},
-        {"id": "pause", "type": "wait", "kind": "timer", "seconds": 30,
+        {"id": "z_pause", "type": "wait", "kind": "timer", "seconds": 30,
          "objective": "Wait before review", "needs": ["implement"]},
-        {"id": "review", "type": "review_cycle",
+        {"id": "a_review", "type": "review_cycle",
          "review_roles": ["reviewer", "sre"], "rework_role": "software_engineer",
-         "max_rounds": 2, "objective": "Review the change", "needs": ["implement"]},
+         "max_rounds": 2, "objective": "Review the change",
+         "needs": ["implement", "z_pause"]},
     ]
     return plan
 
 
 class WaitStepTests(unittest.TestCase):
-    def test_wait_step_validates_and_orders_by_dependency(self):
+    def test_wait_step_validates_and_orders_by_explicit_dependency(self):
         plan = wait_plan()
-        self.assertEqual(validate_plan(plan), ["implement", "pause", "review"])
-
-        plan["steps"][1].pop("needs")
-        self.assertEqual(validate_plan(plan), ["implement", "pause", "review"])
+        self.assertEqual(validate_plan(plan), ["implement", "z_pause", "a_review"])
+        card = _plan_question({"plan": plan, "plan_digest": plan_digest(plan)})
+        self.assertIn("z_pause: wait kind=timer seconds=30", card)
+        self.assertIn("objective=Wait before review", card)
+        check = {
+            "id": "verify", "type": "check", "kind": "artifact.file_nonempty",
+            "objective": "Verify after pause", "parameters": {"path": "RESULT.md"},
+            "needs": ["implement", "z_pause"],
+        }
+        plan["steps"].append(check)
+        plan["limits"]["max_steps"] = 4
+        self.assertEqual(validate_plan(plan), ["implement", "z_pause", "a_review", "verify"])
 
     def test_wait_rejects_invalid_kind_seconds_and_objective(self):
         for kind in ("sleep", "TIMER", None, 1):
@@ -47,7 +57,7 @@ class WaitStepTests(unittest.TestCase):
 
         bad = wait_plan()
         bad["steps"][1]["seconds"] = MAX_WAIT_SECONDS
-        self.assertEqual(validate_plan(bad), ["implement", "pause", "review"])
+        self.assertEqual(validate_plan(bad), ["implement", "z_pause", "a_review"])
 
         for objective in ("", "   ", "x" * 2001, None):
             bad = wait_plan()
@@ -66,7 +76,7 @@ class WaitStepTests(unittest.TestCase):
         bad["steps"][2] = {
             "id": "verify", "type": "check", "kind": "artifact.file_nonempty",
             "objective": "Verify wait is not an artifact", "parameters": {"path": "RESULT.md"},
-            "needs": ["pause"],
+            "needs": ["z_pause"],
         }
         with self.assertRaisesRegex(PlanValidationError, "upstream artifact producer"):
             validate_plan(bad)
@@ -78,7 +88,7 @@ class WaitStepTests(unittest.TestCase):
             validate_plan(bad)
 
         bad = wait_plan()
-        bad["steps"][0]["needs"] = ["pause"]
+        bad["steps"][0]["needs"] = ["z_pause"]
         with self.assertRaisesRegex(PlanValidationError, "dependency cycle"):
             validate_plan(bad)
 

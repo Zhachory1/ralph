@@ -373,9 +373,9 @@ def _validate_steps(steps, limits, errors):
             label = "council" if step.get("type") == "council_review" else "review_cycle"
             for dependency in dependencies.get(step_id, []):
                 target = by_id.get(dependency)
-                if target is not None and target.get("type") not in ("agent_task", "council_review", "review_cycle"):
+                if target is not None and target.get("type") not in ("agent_task", "council_review", "review_cycle", "wait"):
                     errors.append(
-                        f"{step_id} {label} dependency {dependency} must be an agent_task, council_review, or review_cycle step"
+                        f"{step_id} {label} dependency {dependency} must be an agent_task, council_review, review_cycle, or wait step"
                     )
         if step.get("type") == "review_cycle":
             producers = [
@@ -388,9 +388,9 @@ def _validate_steps(steps, limits, errors):
             for dependency in dependencies.get(step_id, []):
                 target = by_id.get(dependency)
                 if target is not None and target.get("type") not in (
-                        "agent_task", "council_review", "review_cycle"):
+                        "agent_task", "council_review", "review_cycle", "wait"):
                     errors.append(
-                        f"{step_id} check dependency {dependency} must be an agent_task, council_review, or review_cycle step"
+                        f"{step_id} check dependency {dependency} must be an agent_task, council_review, review_cycle, or wait step"
                     )
             producers = [
                 dependency for dependency in dependencies.get(step_id, [])
