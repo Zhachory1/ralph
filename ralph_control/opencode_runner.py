@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -61,22 +62,48 @@ def _git(args, cwd=None, timeout=15):
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
 
 
+def _verify_worker_network(network):
+    if not isinstance(network, str) or not network or network in ("bridge", "host", "none"):
+        raise WorkerError("a confined worker network is required (not bridge)")
+    try:
+        result = subprocess.run(
+            ["docker", "network", "inspect", network], text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15, check=False,
+        )
+        details = json.loads(result.stdout) if result.returncode == 0 else None
+    except (subprocess.SubprocessError, OSError, json.JSONDecodeError):
+        raise WorkerError("worker network could not be verified") from None
+    if (not isinstance(details, list) or len(details) != 1 or not isinstance(details[0], dict)
+            or details[0].get("Internal") is not True
+            or not isinstance(details[0].get("Containers"), dict)
+            or not details[0]["Containers"]):
+        raise WorkerError("worker network must be internal with a gateway container")
+
+
 def import_worker_result(workspace, trusted, initial=INITIAL_RESULT):
-    """Copy only a validated regular RESULT.md into a host-owned repository."""
+    """Copy only a bounded regular RESULT.md into a host-owned repository."""
     result = Path(workspace) / "RESULT.md"
-    if result.is_symlink() or not result.is_file():
-        raise WorkerError("OpenCode RESULT.md is missing or not a regular file")
-    data = result.read_bytes()
-    if len(data) > MAX_RESULT_BYTES:
-        raise WorkerError("OpenCode RESULT.md is too large")
+    try:
+        fd = os.open(str(result), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        raise WorkerError("OpenCode RESULT.md is missing or is a symlink") from None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise WorkerError("OpenCode RESULT.md is not a regular file")
+        with os.fdopen(fd, "rb", closefd=False) as file:
+            data = file.read(MAX_RESULT_BYTES + 1)
+        if len(data) > MAX_RESULT_BYTES:
+            raise WorkerError("OpenCode RESULT.md is too large")
+    finally:
+        os.close(fd)
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         raise WorkerError("OpenCode RESULT.md is not UTF-8") from None
     if not text.strip() or text == initial:
         raise WorkerError("OpenCode worker made no result change")
-    target = Path(trusted) / "RESULT.md"
-    target.write_text(text, encoding="utf-8")
+    (Path(trusted) / "RESULT.md").write_text(text, encoding="utf-8")
     return text
 
 
@@ -103,8 +130,7 @@ def run_opencode_assignment(objective, workspace_root, artifact_root, image, mod
         raise WorkerError("assignment objective is invalid")
     if not gateway_token or not gateway_url or not model_id:
         raise WorkerError("gateway URL, token, and model are required")
-    if not network or network == "bridge":
-        raise WorkerError("a confined worker network is required (not bridge)")
+    _verify_worker_network(network)
     _check_cancel(cancel_event)
     roots = [Path(workspace_root), Path(artifact_root)]
     for root in roots:

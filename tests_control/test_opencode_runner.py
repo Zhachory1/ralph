@@ -45,6 +45,14 @@ class OpenCodeRunnerTests(unittest.TestCase):
             self.assertRegex(revision, r"^[0-9a-f]{40}$")
             self.assertTrue(bundle)
             self.assertFalse(marker.exists())
+            oversized = workspace / "RESULT.md"
+            oversized.write_bytes(b"x" * 65537)
+            with self.assertRaisesRegex(WorkerError, "too large"):
+                commit_trusted_result(trusted, workspace)
+            oversized.unlink()
+            oversized.symlink_to(trusted / "RESULT.md")
+            with self.assertRaisesRegex(WorkerError, "symlink"):
+                commit_trusted_result(trusted, workspace)
 
     def test_bridge_network_is_refused(self):
         command = " ".join(_docker_command(

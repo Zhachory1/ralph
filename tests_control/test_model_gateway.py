@@ -119,6 +119,11 @@ class GatewayTests(unittest.TestCase):
                 self.assertEqual(caught.exception.code, 429)
                 with open(usage, encoding="utf-8") as file:
                     self.assertEqual(json.load(file)["used"], 1)
+                with open(usage, "w", encoding="utf-8") as file:
+                    file.write("{corrupt")
+                with self.assertRaises(urllib.error.HTTPError) as corrupt:
+                    urllib.request.urlopen(request, timeout=5)
+                self.assertEqual(corrupt.exception.code, 503)
             finally:
                 server.shutdown()
                 server.server_close()

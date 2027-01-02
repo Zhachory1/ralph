@@ -4,6 +4,7 @@ import fcntl
 import hmac
 import json
 import os
+import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import urllib.error
 import urllib.request
@@ -74,25 +75,35 @@ def _reserve_request(config):
     if config.max_requests is None:
         return
     path = os.path.abspath(config.usage_file)
-    with open(path, "a+", encoding="utf-8") as file:
-        fcntl.flock(file.fileno(), fcntl.LOCK_EX)
+    lock_path = path + ".lock"
+    with open(lock_path, "a+", encoding="utf-8") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         try:
-            file.seek(0)
-            try:
-                data = json.loads(file.read() or "{}")
-            except json.JSONDecodeError:
-                data = {}
-            used = data.get("used", 0) if isinstance(data, dict) else 0
-            if not isinstance(used, int) or used < 0 or used >= config.max_requests:
+            if os.path.exists(path):
+                try:
+                    with open(path, encoding="utf-8") as file:
+                        data = json.load(file)
+                except (json.JSONDecodeError, UnicodeDecodeError) as error:
+                    raise OSError("corrupt usage state") from error
+                used = data.get("used") if isinstance(data, dict) else None
+                if type(used) is not int or used < 0:
+                    raise OSError("corrupt usage state")
+            else:
+                used = 0
+            if used >= config.max_requests:
                 raise PermissionError("budget_exhausted")
-            data = {"used": used + 1, "max_requests": config.max_requests}
-            file.seek(0)
-            file.truncate()
-            file.write(json.dumps(data))
-            file.flush()
-            os.fsync(file.fileno())
+            fd, temp = tempfile.mkstemp(prefix=".gateway-usage-", dir=os.path.dirname(path))
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as file:
+                    json.dump({"used": used + 1, "max_requests": config.max_requests}, file)
+                    file.flush()
+                    os.fsync(file.fileno())
+                os.replace(temp, path)
+            finally:
+                if os.path.exists(temp):
+                    os.unlink(temp)
         finally:
-            fcntl.flock(file.fileno(), fcntl.LOCK_UN)
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
 class GatewayHandler(BaseHTTPRequestHandler):
