@@ -109,6 +109,11 @@ class PlanContractTests(unittest.TestCase):
         bad["steps"][0]["type"] = "shell"
         with self.assertRaisesRegex(PlanValidationError, "unregistered step type"):
             validate_plan(bad)
+        for old_kind in ("council_review", "review_cycle"):
+            bad = copy.deepcopy(plan)
+            bad["steps"][1]["type"] = old_kind
+            with self.assertRaisesRegex(PlanValidationError, "unregistered step type"):
+                validate_plan(bad)
         bad = copy.deepcopy(plan)
         bad["template"] = {"id": "other", "version": 1}
         with self.assertRaisesRegex(PlanValidationError, "registered template"):
@@ -158,7 +163,7 @@ class PlanContractTests(unittest.TestCase):
     def test_policy_action_needs_an_agent_producer(self):
         plan = synthesize_plan(self.request(objective="Do the thing"))
         plan["steps"] = [
-            {"id": "review", "type": "council_review", "review_roles": ["reviewer", "sre"],
+            {"id": "review", "type": "review", "review_roles": ["reviewer", "sre"],
              "objective": "Review the plan"},
             {"id": "publish", "type": "policy_action", "kind": "git.publish_branch",
              "target": "proof-main", "branch": "ralph-proof", "needs": ["review"]},
@@ -170,11 +175,25 @@ class PlanContractTests(unittest.TestCase):
         plan = synthesize_plan(self.request(objective="Do the thing"))
         plan["steps"].insert(0, {
             "id": "design_review",
-            "type": "council_review",
+            "type": "review",
             "review_roles": ["reviewer", "software_engineer"],
             "objective": "Review the proposed change",
         })
         with self.assertRaisesRegex(PlanValidationError, "non-review role"):
+            validate_plan(plan)
+
+    def test_design_only_review_cannot_satisfy_publication_review(self):
+        plan = synthesize_plan(self.request(objective="Do the thing"))
+        plan["steps"] = [
+            {"id": "implement", "type": "agent_task", "role": "software_engineer",
+             "objective": "Implement the change"},
+            {"id": "design_review", "type": "review", "review_roles": ["reviewer", "sre"],
+             "objective": "Review the design"},
+            {"id": "publish", "type": "policy_action", "kind": "git.publish_branch",
+             "target": "proof-main", "branch": "ralph-proof",
+             "needs": ["implement", "design_review"]},
+        ]
+        with self.assertRaisesRegex(PlanValidationError, "one terminal review chain"):
             validate_plan(plan)
 
     def test_malicious_draft_is_rejected_before_execution(self):
