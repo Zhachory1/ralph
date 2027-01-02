@@ -171,14 +171,6 @@ def _failed_check_policy_block(step, step_id, steps, results):
         if isinstance(results.get(node), dict)
         and results[node].get("passed") is False
     )
-    recheck_passes = any(
-        isinstance(results.get(node), dict)
-        and results[node].get("passed") is True
-        and producer is not None
-        and results[node].get("checked_commit") == producer.get("commit")
-        and results[node].get("checked_artifact_digest") == producer.get("artifact_digest")
-        for node in ancestors
-    )
     for check_id in failed_checks:
         remediated = False
         for node in ancestors:
@@ -198,6 +190,16 @@ def _failed_check_policy_block(step, step_id, steps, results):
                 f"Policy step `{step_id}` blocked: failed check `{check_id}` requires "
                 "an explicit success guard or completed remediation before approval."
             )
+        recheck_passes = any(
+            isinstance(results.get(node), dict)
+            and results[node].get("passed") is True
+            and producer is not None
+            and results[node].get("checked_commit") == producer.get("commit")
+            and results[node].get("checked_artifact_digest") == producer.get("artifact_digest")
+            and steps.get(node, {}).get("kind") == steps.get(check_id, {}).get("kind")
+            and steps.get(node, {}).get("parameters") == steps.get(check_id, {}).get("parameters")
+            for node in ancestors
+        )
         if not recheck_passes:
             return (
                 f"Policy step `{step_id}` blocked: failed check `{check_id}` requires "

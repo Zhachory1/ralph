@@ -424,6 +424,39 @@ class PolicyFailureGuardTests(unittest.TestCase):
             _failed_check_policy_block(steps["publish"], "publish", steps, results),
         )
 
+    def test_pure_helper_requires_matching_recheck_kind_and_parameters(self):
+        steps = {
+            "implement": agent_step(),
+            "check": check_step(needs=["implement"]),
+            "remediation": self.STEPS["remediation"],
+            "recheck": check_step("recheck", needs=["remediation"]),
+            "review": review_step(needs=["remediation", "recheck"]),
+            "publish": publish_step(needs=["review"]),
+        }
+        results = {
+            "implement": {"commit": "a" * 40},
+            "check": {"passed": False},
+            "remediation": {"commit": "b" * 40, "artifact_digest": "c" * 64,
+                            "artifact_file": "RESULT.md"},
+            "recheck": {"passed": True, "checked_commit": "b" * 40,
+                        "checked_artifact_digest": "c" * 64},
+            "review": {"commit": "b" * 40, "artifact_digest": "c" * 64,
+                       "artifact_file": "RESULT.md"},
+        }
+        self.assertIsNone(
+            _failed_check_policy_block(steps["publish"], "publish", steps, results),
+        )
+
+        steps["recheck"]["kind"] = "artifact.text_contains"
+        steps["recheck"]["parameters"] = {"path": "RESULT.md", "text": "ok"}
+        reason = _failed_check_policy_block(steps["publish"], "publish", steps, results)
+        self.assertIn("passing recheck bound to the final approved artifact", reason)
+
+        steps["recheck"]["kind"] = steps["check"]["kind"]
+        steps["recheck"]["parameters"] = {"path": "OTHER.md"}
+        reason = _failed_check_policy_block(steps["publish"], "publish", steps, results)
+        self.assertIn("passing recheck bound to the final approved artifact", reason)
+
     def test_pure_helper_requires_passing_recheck_bound_to_final_artifact(self):
         steps = {
             "implement": agent_step(),
