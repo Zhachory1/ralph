@@ -1,5 +1,6 @@
 """Temporal workflows: generic plan interpreter, approval wait, and gate."""
 
+import asyncio
 from datetime import timedelta
 
 from temporalio import workflow
@@ -14,6 +15,69 @@ from .runtime import (
     TASK_QUEUE_CONTROL,
     TASK_QUEUE_GATE,
 )
+
+
+def _is_cleanup_unverified(error):
+    seen = set()
+    current = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        text = (str(current) + " " + type(current).__name__).lower()
+        if ("cleanupunverified" in text or "cleanup unverified" in text
+                or "container cleanup could not be verified" in text
+                or "could not be stopped" in text):
+            return True
+        current = getattr(current, "cause", None) or getattr(current, "__cause__", None)
+    return False
+
+
+def _is_timeout_error(error):
+    seen = set()
+    current = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        type_name = type(current).__name__.lower()
+        text = (str(current) + " " + type_name).lower()
+        if isinstance(current, TimeoutError) or "timeout" in type_name or "timedout" in type_name or "timed out" in text:
+            return True
+        current = getattr(current, "cause", None) or getattr(current, "__cause__", None)
+    return False
+
+
+def _is_unconfirmed_failure(error):
+    return _is_timeout_error(error) or _is_cleanup_unverified(error)
+
+
+class CouncilFailure(Exception):
+    def __init__(self, message, cleanup_unverified=False):
+        super().__init__(message)
+        self.cleanup_unverified = cleanup_unverified
+
+
+async def _drain_council_handles(handles):
+    try:
+        done, pending = await asyncio.wait(handles, return_when=asyncio.FIRST_EXCEPTION)
+    except BaseException:
+        for handle in handles:
+            if not handle.done():
+                handle.cancel()
+        await asyncio.gather(*handles, return_exceptions=True)
+        raise
+    failed = [handle for handle in done if not handle.cancelled() and handle.exception() is not None]
+    if not failed:
+        return [await handle for handle in handles]
+    primary = failed[0].exception()
+    for handle in handles:
+        if not handle.done():
+            handle.cancel()
+    joined = await asyncio.gather(*handles, return_exceptions=True)
+    cleanup_unverified = _is_unconfirmed_failure(primary) or any(
+        isinstance(result, BaseException) and _is_unconfirmed_failure(result)
+        for result in joined
+    )
+    raise CouncilFailure(
+        "council reviewer failed: " + type(primary).__name__, cleanup_unverified,
+    )
 
 
 def _recover_gate_result(latest, error_name):
@@ -126,13 +190,17 @@ class RalphRunWorkflow:
                         start_to_close_timeout=timedelta(minutes=3),
                         heartbeat_timeout=timedelta(seconds=30),
                         retry_policy=RetryPolicy(
-                            maximum_attempts=effective_step_limits(plan, step)["max_attempts"]
+                            maximum_attempts=1
                         ),
                     )
                 except ActivityError as error:
+                    cause = error.__cause__ or error
+                    status = "pending_reconciliation" if _is_unconfirmed_failure(cause) else "failed_worker"
                     return await self._finalize(
-                        run_id, "failed_worker",
-                        f"Step `{step_id}` failed in the isolated worker: {type(error.__cause__).__name__}.",
+                        run_id, status,
+                        f"Step `{step_id}` failed in the isolated worker: {type(cause).__name__}."
+                        + (" Worker cleanup or timeout outcome is unconfirmed; reconcile before retry."
+                           if status == "pending_reconciliation" else ""),
                     )
                 artifact = await workflow.execute_activity(
                     "record_artifact_activity", args=[run_id, step_id, step["role"], worker_result],
@@ -179,8 +247,40 @@ class RalphRunWorkflow:
                     )
                     return await self._finalize(run_id, status, summary)
             elif step["type"] == "council_review":
-                return await self._finalize(
-                    run_id, "blocked", f"Council step `{step_id}` is not part of this local proof."
+                attempts = effective_step_limits(plan, step)["max_attempts"]
+                handles = [
+                    workflow.start_activity(
+                        "run_council_activity",
+                        {"run_id": run_id, "step_id": step_id, "role": role,
+                         "objective": step["objective"]},
+                        task_queue=TASK_QUEUE_AGENT,
+                        start_to_close_timeout=timedelta(minutes=3),
+                        heartbeat_timeout=timedelta(seconds=30),
+                        retry_policy=RetryPolicy(maximum_attempts=1),
+                        cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+                    )
+                    for role in step["review_roles"]
+                ]
+                try:
+                    findings = await _drain_council_handles(handles)
+                except CouncilFailure as error:
+                    status = "pending_reconciliation" if error.cleanup_unverified else "failed_worker"
+                    return await self._finalize(
+                        run_id, status,
+                        f"Council step `{step_id}` failed: {error}."
+                        + (" Reviewer cleanup could not be verified; reconcile before any retry."
+                           if error.cleanup_unverified else ""),
+                    )
+                council = await workflow.execute_activity(
+                    "record_council_artifact_activity",
+                    args=[run_id, step_id, step["objective"], list(findings)],
+                    task_queue=TASK_QUEUE_CONTROL, start_to_close_timeout=timedelta(seconds=30),
+                )
+                results[step_id] = {"council": council}
+                await self._comment(
+                    run_id, f"step-{step_id}-council",
+                    f"Council `{step_id}` returned {len(findings)} findings; "
+                    f"artifact `{council['artifact_digest']}`.",
                 )
             else:
                 return await self._finalize(

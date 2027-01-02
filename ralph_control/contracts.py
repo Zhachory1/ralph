@@ -19,6 +19,10 @@ class ContractError(ValueError):
     """A caller supplied a malformed workflow, action, or decision contract."""
 
 
+class CleanupUnverified(RuntimeError):
+    """Container cleanup could not be confirmed; retrying would be unsafe."""
+
+
 def canonical_json(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
@@ -112,6 +116,13 @@ def action_digest(action):
 
 def action_id_for(action):
     return "act_" + action_digest(action)[:20]
+
+
+def artifact_id_for(run_id, step_id, digest):
+    if (not RUN_RE.fullmatch(run_id or "") or not STEP_RE.fullmatch(step_id or "")
+            or not DIGEST_RE.fullmatch(digest or "")):
+        raise ContractError("artifact identity inputs are invalid")
+    return "art_" + sha256_text(canonical_json(["artifact", run_id, step_id, digest]))[:24]
 
 
 def action_question_marker(action_id, digest, destination_digest):

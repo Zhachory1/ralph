@@ -17,7 +17,9 @@ from .activities import (
     prepare_action_activity,
     prepare_plan_question_activity,
     record_artifact_activity,
+    record_council_artifact_activity,
     run_agent_activity,
+    run_council_activity,
 )
 from .runtime import (
     TASK_QUEUE_AGENT,
@@ -42,12 +44,13 @@ async def run(role):
             poll_plan_question_activity,
             append_tuff_comment_activity,
             record_artifact_activity,
+            record_council_artifact_activity,
             finalize_activity,
         ]
     elif role == "agent":
         queues = TASK_QUEUE_AGENT
         workflows = []
-        activities = [run_agent_activity]
+        activities = [run_agent_activity, run_council_activity]
     elif role == "gate":
         queues = TASK_QUEUE_GATE
         workflows = []
