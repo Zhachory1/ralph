@@ -92,6 +92,7 @@ class TuffAdapter:
         ("Approve", "Deny"),
         ("Approve current plan", "Deny"),
     )
+    STANDING_CHOICE_MARKERS = ("always", "standing", "forever", "approve all", "all future")
 
     def __init__(self, client, task_id, author_id):
         if not task_id or not isinstance(author_id, str) or not author_id:
@@ -160,6 +161,60 @@ class TuffAdapter:
         body = comment.get("body") if isinstance(comment.get("body"), str) else ""
         if (comment.get("author_id") != self.author_id or comment.get("copied")
                 or actual_labels != labels or not isinstance(comment.get("id"), str)
+                or body.replace("\r\n", "\n").strip() != expected_body):
+            raise TuffError("question marker is not the expected agent question")
+        return comment["id"]
+
+    @classmethod
+    def _choice_labels(cls, marker, choices):
+        if not isinstance(marker, str) or not marker or "`" in marker:
+            raise TuffError("question marker is required")
+        if not isinstance(choices, (list, tuple)) or not 2 <= len(choices) <= 8:
+            raise TuffError("question must have 2 to 8 explicit choices")
+        labels = []
+        for choice in choices:
+            if (not isinstance(choice, str) or not choice.strip() or choice != choice.strip()
+                    or len(choice) > 120 or "\n" in choice or "\r" in choice or "`" in choice):
+                raise TuffError("invalid question choice")
+            if any(marker_word in choice.lower() for marker_word in cls.STANDING_CHOICE_MARKERS):
+                raise TuffError("standing choices are not allowed")
+            labels.append(choice)
+        if len(set(labels)) != len(labels):
+            raise TuffError("question choices must be unique")
+        return tuple(labels)
+
+    def ask_choice(self, question, marker, choices):
+        labels = self._choice_labels(marker, choices)
+        if not isinstance(question, str) or not question.strip() or len(question) > 2000:
+            raise TuffError("question text is required")
+        text = question.rstrip() + "\n\nQuestion reference: `" + marker + "`"
+        made = self.client.call_tool("ask", {
+            "task": self.task_id,
+            "question": text,
+            "choices": [{"label": label} for label in labels],
+        })
+        question_id = made.get("id")
+        if not isinstance(question_id, str) or not question_id:
+            raise TuffError("Tuff did not return a question id")
+        return question_id
+
+    def find_choice_question(self, marker, choices, expected_question):
+        labels = self._choice_labels(marker, choices)
+        if not isinstance(expected_question, str) or not expected_question.strip():
+            raise TuffError("expected question text is required")
+        line = "Question reference: `" + marker + "`"
+        expected_body = (expected_question.rstrip() + "\n\n" + line).strip()
+        candidates = [comment for comment in self._comments() if self._has_line(comment, line)]
+        if not candidates:
+            return None
+        if len(candidates) != 1:
+            raise TuffError("ambiguous question marker")
+        comment = candidates[0]
+        actual = comment.get("choices")
+        actual_labels = [choice.get("label") for choice in actual] if isinstance(actual, list) else None
+        body = comment.get("body") if isinstance(comment.get("body"), str) else ""
+        if (comment.get("author_id") != self.author_id or comment.get("copied")
+                or actual_labels != list(labels) or not isinstance(comment.get("id"), str)
                 or body.replace("\r\n", "\n").strip() != expected_body):
             raise TuffError("question marker is not the expected agent question")
         return comment["id"]

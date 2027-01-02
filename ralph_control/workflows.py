@@ -293,6 +293,48 @@ class RalphRunWorkflow:
                     f"Step `{step_id}` produced commit `{artifact['commit']}` "
                     f"(artifact `{artifact['artifact_digest']}`).",
                 )
+            elif step["type"] == "human_question":
+                prepared = await workflow.execute_activity(
+                    "prepare_human_question_activity", args=[run_id, step_id],
+                    task_queue=TASK_QUEUE_CONTROL, start_to_close_timeout=timedelta(seconds=30),
+                )
+                if prepared.get("state") != "ready":
+                    return await self._finalize(
+                        run_id, "blocked",
+                        f"Human question `{step_id}` could not be prepared: "
+                        f"{prepared.get('error', 'unavailable')}.",
+                    )
+                while True:
+                    answer = await workflow.execute_activity(
+                        "poll_human_question_activity",
+                        args=[run_id, step_id, prepared["question_id"]],
+                        task_queue=TASK_QUEUE_CONTROL, start_to_close_timeout=timedelta(seconds=15),
+                    )
+                    if answer.get("state") == "answered":
+                        artifact = await workflow.execute_activity(
+                            "record_human_answer_artifact_activity",
+                            args=[run_id, step_id, prepared["question_id"], answer["answer"],
+                                  answer.get("answered_by", "unknown")],
+                            task_queue=TASK_QUEUE_CONTROL, start_to_close_timeout=timedelta(seconds=30),
+                        )
+                        results[step_id] = {
+                            "answer": answer["answer"],
+                            "question_id": prepared["question_id"],
+                            "artifact_digest": artifact["artifact_digest"],
+                        }
+                        await self._comment(
+                            run_id, f"step-{step_id}-answer",
+                            f"Human question `{step_id}` answered with `{answer['answer']}` "
+                            f"(artifact `{artifact['artifact_digest']}`).",
+                        )
+                        break
+                    if answer.get("state") == "blocked":
+                        return await self._finalize(
+                            run_id, "blocked",
+                            f"Human question `{step_id}` could not be answered: "
+                            f"{answer.get('error', 'invalid answer')}.",
+                        )
+                    await workflow.sleep(timedelta(seconds=GATE_POLL_SECONDS))
             elif step["type"] == "policy_action":
                 producer = _policy_artifact_producer(step, steps, results)
                 if producer is None:

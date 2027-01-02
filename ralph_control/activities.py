@@ -58,6 +58,9 @@ def _plan_question(plan):
             detail = (f"{step['id']}: review_cycle rework_role={step['rework_role']} "
                       f"review_roles={','.join(step['review_roles'])} max_rounds={step['max_rounds']} "
                       f"needs={needs} objective={objective}")
+        elif step["type"] == "human_question":
+            detail = (f"{step['id']}: human_question needs={needs} "
+                      f"question={step['question']} choices={','.join(step['choices'])}")
         else:
             detail = f"{step['id']}: {step['type']} needs={needs}"
         if step.get("limits"):
@@ -182,6 +185,101 @@ async def poll_plan_question_activity(run_id, question_id):
             store.set_request_status(run_id, "blocked_plan")
             return {"state": "blocked", "error": "invalid answer to plan question"}
         return {"state": "asking"}
+    return await asyncio.to_thread(work)
+
+
+def _plan_step(plan_row, step_id):
+    plan = plan_row.get("plan") if isinstance(plan_row, dict) else None
+    steps = plan.get("steps") if isinstance(plan, dict) else None
+    if not isinstance(steps, list):
+        return None
+    return next((step for step in steps if isinstance(step, dict) and step.get("id") == step_id), None)
+
+
+def _human_question_marker(run_id, plan_row, step_id):
+    return f"human:{run_id}:v{plan_row['plan_version']}:{plan_row['plan_digest']}:{step_id}"
+
+
+def _human_question_text(step):
+    return (
+        f"Ralph needs a decision for step `{step['id']}`.\n\n{step['question']}\n\n"
+        "Choose one:\n" + "\n".join("- " + choice for choice in step["choices"])
+    )
+
+
+@activity.defn
+async def prepare_human_question_activity(run_id, step_id):
+    def work():
+        store = _control_store()
+        request = store.get_request(run_id)
+        plan = store.get_plan(run_id)
+        if request is None or plan is None:
+            return {"state": "blocked", "error": "plan is missing"}
+        step = _plan_step(plan, step_id)
+        if not isinstance(step, dict) or step.get("type") != "human_question":
+            return {"state": "blocked", "error": "human question step is missing from this plan"}
+        marker = _human_question_marker(run_id, plan, step_id)
+        existing = store.find_question(marker)
+        if existing:
+            return {"state": "ready", "question_id": existing["question_id"], "marker": marker}
+        adapter = _control_adapter(request["work_item_ref"])
+        text = _human_question_text(step)
+        choices = tuple(step["choices"])
+        found = adapter.find_choice_question(marker, choices, text)
+        if found is None:
+            found = adapter.ask_choice(text, marker, choices)
+        store.record_plan_question(
+            found, marker, request["work_item_ref"], run_id, "human_question",
+            {"question": text, "choices": list(choices)},
+        )
+        return {"state": "ready", "question_id": found, "marker": marker}
+    return await asyncio.to_thread(work)
+
+
+@activity.defn
+async def poll_human_question_activity(run_id, step_id, question_id):
+    def work():
+        store = _control_store()
+        plan = store.get_plan(run_id)
+        if plan is None:
+            return {"state": "blocked", "error": "plan is missing"}
+        step = _plan_step(plan, step_id)
+        if not isinstance(step, dict) or step.get("type") != "human_question":
+            return {"state": "blocked", "error": "human question step is missing from this plan"}
+        marker = _human_question_marker(run_id, plan, step_id)
+        question = store.get_question(question_id)
+        if (not question or question["run_id"] != run_id
+                or question["purpose"] != "human_question"
+                or question["question_marker"] != marker
+                or question["question"] != {"question": _human_question_text(step),
+                                            "choices": list(step["choices"])}):
+            return {"state": "blocked", "error": "human question is not bound to this plan"}
+        request = store.get_request(run_id)
+        if request is None:
+            return {"state": "blocked", "error": "request is missing"}
+        adapter = _control_adapter(request["work_item_ref"])
+        answer = adapter.get_answer(question_id)
+        label = _answer_label(answer, question_id, tuple(step["choices"]))
+        if label is not None:
+            actor = answer.get("answered_by") or answer.get("answered_by_name") or "unknown"
+            return {"state": "answered", "answer": label, "answered_by": actor}
+        if answer.get("answered") is True or answer.get("closed") or answer.get("closed_why") or answer.get("replaced"):
+            return {"state": "blocked", "error": "invalid or closed answer to human question"}
+        return {"state": "asking"}
+    return await asyncio.to_thread(work)
+
+
+@activity.defn
+async def record_human_answer_artifact_activity(run_id, step_id, question_id, answer, answered_by):
+    def work():
+        digest = sha256_text(canonical_json({
+            "question_id": question_id, "answer": answer, "answered_by": answered_by,
+        }))
+        artifact = _control_store().record_artifact(
+            run_id, step_id, "human_answer", digest, "answer:" + digest,
+            {"question_id": question_id, "answer": answer, "answered_by": answered_by},
+        )
+        return {"artifact_id": artifact["artifact_id"], "artifact_digest": digest, "answer": answer}
     return await asyncio.to_thread(work)
 
 
