@@ -51,16 +51,22 @@ Run the verifier from a known-good checkout that contains
 verified. The verifier checks that target checkout's actual Git HEAD revision
 and its `ralph_control.versions.version_manifest()` digest against the stage
 pin; it does not compare pins against the verifier checkout's own manifest, so
-a known-good verifier may run from a different manifest. The target checkout
-must have a clean worktree at its pinned HEAD (no tracked or untracked changes);
-the verifier exports an immutable `git archive` snapshot of that HEAD into a
+a known-good verifier may run from a different manifest. The verifier first
+validates pins and record structure/evidence, then compares the target
+checkout's Git HEAD to the stage pin revision, and only when both pass does it
+run the target manifest probe; rejected pins/records or a mismatched HEAD never
+execute target Python. Verification Git commands disable replacement refs
+(`--no-replace-objects` and `GIT_NO_REPLACE_OBJECTS=1`), the target checkout
+must have a clean worktree at its pinned HEAD (no tracked or untracked changes),
+and the verifier exports an immutable `git archive` snapshot of that HEAD into a
 temporary directory, extracts it with path-escape checks, and reads the manifest
 in an isolated Python process from the snapshot only, never executing code from
 the mutable worktree. That process ignores `PYTHONPATH` and user site packages,
 and both `ralph_control` and `ralph_control.versions` must resolve to regular
-files inside the snapshot after symlink resolution. Pre and post bind the
-target to `pins.versions`; rollback binds it to `pins.rollback_versions`. If
-the target cannot produce
+files inside the snapshot after symlink resolution. After probing, the verifier
+rechecks that target HEAD still equals the pinned revision and fails closed if
+it changed. Pre and post bind the target to `pins.versions`; rollback binds it
+to `pins.rollback_versions`. If the target cannot produce
 `ralph_control.versions.version_manifest()` (for example a pre-cutover
 restored checkout), the verifier fails closed and tells the operator to pin and
 check that checkout explicitly from the known-good verifier.

@@ -332,6 +332,31 @@ class StageRecordValidationTests(unittest.TestCase):
         errors = validate_cutover_record(valid_post_record(pins), pins, "post", target_identity=identity)
         self.assertTrue(any("version_manifest() digest" in error for error in errors), errors)
 
+    def test_validate_cutover_record_accepts_revision_separately_from_digest(self):
+        pins = valid_pins()
+        revision = pins["versions"]["repository_revision"]
+        self.assertEqual(
+            validate_cutover_record(valid_pre_record(pins), pins, "pre", actual_revision=revision), []
+        )
+        errors = validate_cutover_record(valid_pre_record(pins), pins, "pre", actual_revision="b" * 40)
+        self.assertTrue(any("Git HEAD revision" in error for error in errors), errors)
+        self.assertFalse(any("version_manifest() digest" in error for error in errors), errors)
+        rollback_pin = pins["rollback_versions"]
+        self.assertEqual(
+            validate_cutover_record(
+                valid_rollback_record(pins), pins, "rollback", actual_revision=rollback_pin["repository_revision"]
+            ),
+            [],
+        )
+        errors = validate_cutover_record(
+            valid_post_record(pins),
+            pins,
+            "post",
+            actual_revision=revision,
+            actual_manifest_digest="0" * 64,
+        )
+        self.assertTrue(any("version_manifest() digest" in error for error in errors), errors)
+
     def test_schema_version_checks(self):
         for stage in STAGES:
             for bad in ("1", True, 2, None):
@@ -797,6 +822,57 @@ class CheckoutIdentityTests(unittest.TestCase):
         self.assertIsNone(manifest_digest)
         self.assertTrue(any("uncommitted or untracked changes" in error for error in errors), errors)
 
+    def test_git_replace_refs_are_ignored(self):
+        digest = "sha256:original-manifest"
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "target"
+            head_a = self.make_git_repo(
+                target,
+                {
+                    "ralph_control/__init__.py": "",
+                    "ralph_control/versions.py": (
+                        "def version_manifest():\n    return {'manifest_digest': %r}\n" % digest
+                    ),
+                },
+            )
+            run_git(target, "checkout", "-q", "-b", "alt")
+            (target / "ralph_control" / "versions.py").write_text(
+                "def version_manifest():\n    return {'manifest_digest': 'sha256:replaced'}\n", encoding="utf-8",
+            )
+            run_git(target, "add", ".")
+            run_git(target, "commit", "-q", "-m", "replacement")
+            head_b = run_git(target, "rev-parse", "HEAD").stdout.strip()
+            run_git(target, "checkout", "-q", head_a)
+            run_git(target, "replace", head_a, head_b)
+            revision, manifest_digest, errors = checkout_identity(target)
+        self.assertEqual(errors, [])
+        self.assertEqual(revision, head_a)
+        self.assertEqual(manifest_digest, digest)
+
+    def test_head_changing_during_probe_fails_closed(self):
+        digest = "sha256:computed"
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "target"
+            code = (
+                "import subprocess\n"
+                "def version_manifest():\n"
+                "    subprocess.run(['git', '-C', %r, '-c', 'user.name=T', "
+                "'-c', 'user.email=t@example.invalid', 'commit', '--allow-empty', '-m', 'moved', '--quiet'], "
+                "check=True)\n"
+                "    return {'manifest_digest': %r}\n"
+            ) % (str(target), digest)
+            head = self.make_git_repo(
+                target,
+                {
+                    "ralph_control/__init__.py": "",
+                    "ralph_control/versions.py": code,
+                },
+            )
+            revision, manifest_digest, errors = checkout_identity(target)
+        self.assertEqual(revision, head)
+        self.assertIsNone(manifest_digest)
+        self.assertTrue(any("HEAD changed during verification" in error for error in errors), errors)
+
     def test_snapshot_extraction_rejects_escaping_entries(self):
         with tempfile.TemporaryDirectory() as directory:
             destination = Path(directory) / "snapshot"
@@ -1159,6 +1235,73 @@ class CutoverCliTests(unittest.TestCase):
             payload = json.loads(result.stdout)
             self.assertFalse(payload["valid"])
             self.assertTrue(any("Git HEAD revision" in error for error in payload["errors"]), payload["errors"])
+
+    def make_marker_target(self, directory, digest, marker):
+        target = Path(directory) / "marker-target"
+        code = (
+            "import pathlib\n"
+            "def version_manifest():\n"
+            "    pathlib.Path(%r).write_text('executed', encoding='utf-8')\n"
+            "    return {'manifest_digest': %r}\n"
+        ) % (str(marker), digest)
+        (target / "ralph_control").mkdir(parents=True)
+        (target / "ralph_control" / "__init__.py").write_text("", encoding="utf-8")
+        (target / "ralph_control" / "versions.py").write_text(code, encoding="utf-8")
+        result = subprocess.run(
+            ["git", "-C", str(target), "init", "-q"],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run_git(target, "add", ".")
+        run_git(target, "commit", "-q", "-m", "marker target")
+        return target, run_git(target, "rev-parse", "HEAD").stdout.strip()
+
+    def test_rejected_pins_record_or_head_never_executes_target_python(self):
+        digest = "sha256:marker-target"
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / "probe-executed.marker"
+            target, head = self.make_marker_target(directory, digest, marker)
+            pins = valid_pins()
+            pins["versions"].update(repository_revision=head, manifest_digest=digest)
+            pins["rollback_versions"].update(repository_revision=head, manifest_digest=digest)
+
+            bad_pins = valid_pins()
+            bad_pins["versions"]["repository_revision"] = "bad-revision"
+            bad_pins_path = self.write_private(directory, "bad-pins.json", bad_pins)
+            bad_pins_record = self.write_private(directory, "bad-pins-record.json", valid_pre_record(bad_pins))
+            result = self.run_cli(bad_pins_record, bad_pins_path, "pre", target_checkout=target)
+            self.assertEqual(result.returncode, 1)
+            self.assertTrue(json.loads(result.stdout)["errors"])
+            self.assertFalse(marker.exists(), "invalid pins must not execute target Python")
+
+            pins_path = self.write_private(directory, "pins.json", pins)
+            bad_record = valid_pre_record(pins)
+            bad_record["owner_approval"]["approved"] = False
+            bad_record_path = self.write_private(directory, "bad-record.json", bad_record)
+            result = self.run_cli(bad_record_path, pins_path, "pre", target_checkout=target)
+            self.assertEqual(result.returncode, 1)
+            self.assertTrue(any("owner_approval.approved" in error for error in json.loads(result.stdout)["errors"]))
+            self.assertFalse(marker.exists(), "invalid record must not execute target Python")
+
+            mismatched_pins = valid_pins()
+            mismatched_pins["versions"].update(repository_revision="a" * 40, manifest_digest=digest)
+            mismatched_pins_path = self.write_private(directory, "mismatched-pins.json", mismatched_pins)
+            mismatched_record_path = self.write_private(
+                directory, "mismatched-record.json", valid_pre_record(mismatched_pins)
+            )
+            result = self.run_cli(mismatched_record_path, mismatched_pins_path, "pre", target_checkout=target)
+            self.assertEqual(result.returncode, 1)
+            payload = json.loads(result.stdout)
+            self.assertTrue(any("Git HEAD revision" in error for error in payload["errors"]), payload["errors"])
+            self.assertFalse(marker.exists(), "mismatched HEAD must not execute target Python")
+
+            good_record_path = self.write_private(directory, "pre.json", valid_pre_record(pins))
+            result = self.run_cli(good_record_path, pins_path, "pre", target_checkout=target)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue(marker.exists(), "valid verification should execute the snapshot probe")
 
     def test_invalid_json_exits_nonzero(self):
         with tempfile.TemporaryDirectory() as directory:

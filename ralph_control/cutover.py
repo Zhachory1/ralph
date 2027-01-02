@@ -314,25 +314,36 @@ def _validate_smoke(section, errors):
         _check_bool(obj, key, path, errors)
 
 
-def validate_checkout_identity(actual_revision, actual_manifest_digest, versions_pin):
+def validate_checkout_revision(actual_revision, versions_pin):
     if not isinstance(versions_pin, dict):
         return ["target checkout: pinned versions are missing"]
-    errors = []
-    expected_revision = versions_pin.get("repository_revision")
-    expected_digest = versions_pin.get("manifest_digest")
     if not isinstance(actual_revision, str) or not actual_revision:
-        errors.append("target checkout: could not determine Git HEAD revision")
-    elif actual_revision != expected_revision:
-        errors.append("target checkout: Git HEAD revision does not match pinned repository_revision")
+        return ["target checkout: could not determine Git HEAD revision"]
+    if actual_revision != versions_pin.get("repository_revision"):
+        return ["target checkout: Git HEAD revision does not match pinned repository_revision"]
+    return []
+
+
+def validate_checkout_manifest_digest(actual_manifest_digest, versions_pin):
+    if not isinstance(versions_pin, dict):
+        return ["target checkout: pinned versions are missing"]
     if not isinstance(actual_manifest_digest, str) or not actual_manifest_digest:
-        errors.append(
+        return [
             "target checkout version manifest unavailable: could not determine version_manifest() digest "
             "from target checkout; run the verifier from the known-good checkout and point --target-checkout "
             "at a checkout that contains ralph_control.versions"
-        )
-    elif actual_manifest_digest != expected_digest:
-        errors.append("target checkout: version_manifest() digest does not match pinned manifest_digest")
-    return errors
+        ]
+    if actual_manifest_digest != versions_pin.get("manifest_digest"):
+        return ["target checkout: version_manifest() digest does not match pinned manifest_digest"]
+    return []
+
+
+def validate_checkout_identity(actual_revision, actual_manifest_digest, versions_pin):
+    if not isinstance(versions_pin, dict):
+        return ["target checkout: pinned versions are missing"]
+    return validate_checkout_revision(actual_revision, versions_pin) + validate_checkout_manifest_digest(
+        actual_manifest_digest, versions_pin
+    )
 
 
 def _extract_snapshot(archive_bytes, destination):
@@ -357,13 +368,23 @@ def _extract_snapshot(archive_bytes, destination):
                 raise ValueError(f"snapshot entry is not a regular file or directory: {member.name}")
 
 
-def _snapshot_revision(path, revision):
-    result = subprocess.run(
-        ["git", "-C", str(path), "archive", "--format=tar", revision],
+def _git_env():
+    return {**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"}
+
+
+def _git(path, *args, text=True):
+    return subprocess.run(
+        ["git", "--no-replace-objects", "-C", str(path), *args],
+        env=_git_env(),
+        text=text,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         check=False,
     )
+
+
+def _snapshot_revision(path, revision):
+    result = _git(path, "archive", "--format=tar", revision, text=False)
     if result.returncode != 0:
         detail = result.stderr.decode("utf-8", "replace").strip() or "git archive failed"
         raise ValueError(detail)
@@ -376,49 +397,39 @@ def _snapshot_revision(path, revision):
     return destination
 
 
-def checkout_identity(target_checkout):
+def checkout_revision(target_checkout):
+    path = Path(target_checkout).resolve()
+    if not path.is_dir():
+        return None, [f"target checkout: directory is missing: {path}"]
+    try:
+        result = _git(path, "rev-parse", "HEAD")
+    except OSError as exc:
+        return None, [f"target checkout: cannot run git rev-parse HEAD: {exc}"]
+    if result.returncode == 0 and result.stdout.strip():
+        return result.stdout.strip(), []
+    detail = result.stderr.strip() or "no revision"
+    return None, [f"target checkout: git rev-parse HEAD failed: {detail}"]
+
+
+def probe_checkout_manifest(target_checkout, revision):
     path = Path(target_checkout).resolve()
     errors = []
-    if not path.is_dir():
-        return None, None, [f"target checkout: directory is missing: {path}"]
-    revision = None
     try:
-        result = subprocess.run(
-            ["git", "-C", str(path), "rev-parse", "HEAD"],
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=False,
-        )
+        status = _git(path, "status", "--porcelain")
     except OSError as exc:
-        return None, None, [f"target checkout: cannot run git rev-parse HEAD: {exc}"]
-    if result.returncode == 0 and result.stdout.strip():
-        revision = result.stdout.strip()
-    else:
-        detail = result.stderr.strip() or "no revision"
-        return None, None, [f"target checkout: git rev-parse HEAD failed: {detail}"]
-    try:
-        status = subprocess.run(
-            ["git", "-C", str(path), "status", "--porcelain"],
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=False,
-        )
-    except OSError as exc:
-        return revision, None, [f"target checkout: cannot run git status: {exc}"]
+        return None, [f"target checkout: cannot run git status: {exc}"]
     if status.returncode != 0:
         detail = status.stderr.strip() or "unknown error"
-        return revision, None, [f"target checkout: git status failed: {detail}"]
+        return None, [f"target checkout: git status failed: {detail}"]
     if status.stdout.strip():
-        return revision, None, [
+        return None, [
             "target checkout: worktree has uncommitted or untracked changes; "
             "clean and commit the target checkout before verification"
         ]
     try:
         snapshot_dir = _snapshot_revision(path, revision)
     except (OSError, ValueError, tarfile.TarError) as exc:
-        return revision, None, [
+        return None, [
             f"target checkout version manifest unavailable: could not export a clean snapshot of "
             f"{revision} from {path} ({exc}); run the verifier from the known-good checkout and pin/check "
             "the restored checkout explicitly via --target-checkout"
@@ -469,7 +480,28 @@ def checkout_identity(target_checkout):
                 )
     finally:
         shutil.rmtree(snapshot_dir, ignore_errors=True)
-    return revision, manifest_digest, errors
+    try:
+        recheck = _git(path, "rev-parse", "HEAD")
+    except OSError as exc:
+        errors.append(f"target checkout: cannot recheck Git HEAD after verification: {exc}")
+        manifest_digest = None
+        return manifest_digest, errors
+    current = recheck.stdout.strip() if recheck.returncode == 0 else ""
+    if current != revision:
+        errors.append(
+            f"target checkout: HEAD changed during verification; expected {revision}, got {current or 'unknown'}"
+        )
+        manifest_digest = None
+    return manifest_digest, errors
+
+
+def checkout_identity(target_checkout):
+    path = Path(target_checkout).resolve()
+    revision, revision_errors = checkout_revision(path)
+    if revision_errors:
+        return None, None, revision_errors
+    manifest_digest, probe_errors = probe_checkout_manifest(path, revision)
+    return revision, manifest_digest, probe_errors
 
 
 def _stage_versions_pin(pins, stage):
@@ -488,16 +520,24 @@ def _validate_rollback(obj, pins_versions, errors):
     _check_bool(obj, "document_read_verified", path, errors)
 
 
-def validate_cutover_record(record, pins, stage, target_identity=None):
+def validate_cutover_record(
+    record, pins, stage, target_identity=None, actual_revision=None, actual_manifest_digest=None
+):
     errors = []
     if stage not in STAGES:
         return [f"stage: expected one of {', '.join(STAGES)}"]
     pins_errors = validate_pins(pins)
     if pins_errors:
         return pins_errors
+    stage_pin = _stage_versions_pin(pins, stage)
     if target_identity is not None:
         actual_revision, actual_manifest_digest = target_identity
-        errors.extend(validate_checkout_identity(actual_revision, actual_manifest_digest, _stage_versions_pin(pins, stage)))
+        errors.extend(validate_checkout_identity(actual_revision, actual_manifest_digest, stage_pin))
+    elif actual_revision is not None or actual_manifest_digest is not None:
+        if actual_revision is not None:
+            errors.extend(validate_checkout_revision(actual_revision, stage_pin))
+        if actual_manifest_digest is not None:
+            errors.extend(validate_checkout_manifest_digest(actual_manifest_digest, stage_pin))
     obj = _object_with_keys(record, STAGE_KEYS[stage], f"record ({stage})", errors)
     if obj is None:
         return errors
@@ -561,11 +601,19 @@ def main(argv=None):
         errors.append(f"pins: cannot read {args.pins}: {exc.strerror or exc}")
     except ValueError as exc:
         errors.append(f"pins: invalid JSON in {args.pins}: {exc}")
-    revision, manifest_digest, identity_errors = checkout_identity(args.target_checkout)
-    errors.extend(identity_errors)
     if record_loaded and pins_loaded:
-        target_identity = None if identity_errors else (revision, manifest_digest)
-        errors.extend(validate_cutover_record(record, pins, args.stage, target_identity=target_identity))
+        errors.extend(validate_cutover_record(record, pins, args.stage))
+        target_path = Path(args.target_checkout).resolve()
+        revision, revision_errors = checkout_revision(target_path)
+        errors.extend(revision_errors)
+        stage_pin = _stage_versions_pin(pins, args.stage)
+        if not errors:
+            errors.extend(validate_checkout_revision(revision, stage_pin))
+        if not errors:
+            manifest_digest, probe_errors = probe_checkout_manifest(target_path, revision)
+            errors.extend(probe_errors)
+            if not probe_errors:
+                errors.extend(validate_checkout_manifest_digest(manifest_digest, stage_pin))
     print(json.dumps({"valid": not errors, "errors": errors}, sort_keys=True))
     return 0 if not errors else 1
 
