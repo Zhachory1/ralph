@@ -430,6 +430,13 @@ class RalphRunWorkflow:
                         run_id, "blocked",
                         f"Check `{step_id}` failed: {check_result.get('reason') or 'verification failed'}.",
                     )
+            elif step["type"] == "wait":
+                await workflow.sleep(timedelta(seconds=step["seconds"]))
+                results[step_id] = {"waited_seconds": step["seconds"]}
+                await self._comment(
+                    run_id, f"step-{step_id}-wait",
+                    f"Waited {step['seconds']}s in step `{step_id}`.",
+                )
             elif step["type"] == "policy_action":
                 producer = _policy_artifact_producer(step, steps, results)
                 if producer is None:
