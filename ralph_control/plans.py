@@ -318,6 +318,30 @@ def _validate_steps(steps, limits, errors):
             remaining.pop(key)
         for values in remaining.values():
             values.difference_update(ready)
+    review_cycles = [
+        step_id for step_id, step in by_id.items() if step.get("type") == "review_cycle"
+    ]
+    review_inputs = {}
+    for review_id in review_cycles:
+        producers = [
+            dependency for dependency in dependencies.get(review_id, [])
+            if by_id.get(dependency, {}).get("type") in ARTIFACT_STEP_TYPES
+        ]
+        if len(producers) == 1:
+            review_inputs[review_id] = producers[0]
+
+    def review_covers(review_id, producer_id):
+        current = review_inputs.get(review_id)
+        seen = set()
+        while isinstance(current, str) and current not in seen:
+            if current == producer_id:
+                return True
+            seen.add(current)
+            if by_id.get(current, {}).get("type") != "review_cycle":
+                return False
+            current = review_inputs.get(current)
+        return False
+
     for step_id, step in by_id.items():
         if step.get("type") == "policy_action":
             ancestors = set(dependencies.get(step_id, []))
@@ -336,6 +360,20 @@ def _validate_steps(steps, limits, errors):
             ]
             if len(producers) != 1:
                 errors.append(f"{step_id} policy_action must depend on exactly one upstream artifact producer")
+            else:
+                producer_id = producers[0]
+                covering = [
+                    review_id for review_id in review_cycles
+                    if review_id != producer_id and review_covers(review_id, producer_id)
+                ]
+                if covering and by_id.get(producer_id, {}).get("type") != "review_cycle":
+                    errors.append(
+                        f"{step_id} policy_action must consume the review_cycle result covering its artifact"
+                    )
+                elif covering:
+                    errors.append(
+                        f"{step_id} policy_action must consume the terminal review_cycle result"
+                    )
     return order
 
 

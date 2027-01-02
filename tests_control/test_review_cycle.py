@@ -100,6 +100,20 @@ class ReviewCycleTests(unittest.TestCase):
             validate_plan(bad)
 
         bad = cycle_plan()
+        bad["steps"][2]["needs"] = ["implement"]
+        with self.assertRaisesRegex(PlanValidationError, "must consume the review_cycle result"):
+            validate_plan(bad)
+
+        bad = cycle_plan()
+        bad["steps"].insert(2, {
+            "id": "audit", "type": "review_cycle", "review_roles": ["reviewer", "sre"],
+            "rework_role": "software_engineer", "max_rounds": 1,
+            "objective": "Audit the first review", "needs": ["review"],
+        })
+        with self.assertRaisesRegex(PlanValidationError, "terminal review_cycle result"):
+            validate_plan(bad)
+
+        bad = cycle_plan()
         bad["steps"][0]["role"] = {"unexpected": "object"}
         with self.assertRaisesRegex(PlanValidationError, "unregistered role"):
             validate_plan(bad)
