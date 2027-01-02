@@ -256,6 +256,15 @@ def _validate_steps(steps, limits, errors):
             if dependency == step_id:
                 errors.append(f"{step_id} depends on itself")
 
+    for step_id, step in by_id.items():
+        if step.get("type") == "council_review":
+            for dependency in dependencies.get(step_id, []):
+                target = by_id.get(dependency)
+                if target is not None and target.get("type") not in ("agent_task", "council_review"):
+                    errors.append(
+                        f"{step_id} council dependency {dependency} must be an agent_task or council_review step"
+                    )
+
     # Kahn's algorithm both rejects cycles and states a deterministic order.
     order = []
     remaining = {key: set(value) for key, value in dependencies.items()}

@@ -8,11 +8,13 @@ import subprocess
 import tempfile
 import unittest
 
-from ralph_control.activities import _cleanup_failure
+from temporalio.exceptions import ApplicationError
+
+from ralph_control.activities import _check_fixture_council, _cleanup_failure
 from ralph_control.agent_runner import WorkerError, parse_council_output
-from ralph_control.plans import synthesize_plan, template_plan, validate_plan
+from ralph_control.plans import PlanValidationError, synthesize_plan, template_plan, validate_plan
 from ralph_control.workflows import (
-    CouncilFailure, _drain_council_handles, _is_cleanup_unverified,
+    CouncilFailure, _council_artifact_refs, _drain_council_handles, _is_cleanup_unverified,
 )
 
 
@@ -164,6 +166,49 @@ class CouncilTests(unittest.TestCase):
             bundle_path.unlink()
             with self.assertRaisesRegex(WorkerError, "missing or is a symlink"):
                 _prepare_review_tree(artifact_root, {"implement": ref}, root)
+
+    def test_fixture_council_is_rejected_for_artifact_or_publish_bound_runs(self):
+        _check_fixture_council({"artifact_refs": {}, "publish_bound": False})
+        with self.assertRaises(ApplicationError):
+            _check_fixture_council({"artifact_refs": {"implement": {"commit": "x"}}})
+        with self.assertRaises(ApplicationError):
+            _check_fixture_council({"artifact_refs": {}, "publish_bound": True})
+
+    def test_council_ordering_dependency_is_not_an_artifact_input(self):
+        plan = synthesize_plan({
+            "source": "tuff", "source_key": "task-council-order",
+            "objective": "Review a small feature",
+        })
+        plan["steps"].insert(0, {
+            "id": "review", "type": "council_review", "review_roles": ["reviewer", "sre"],
+            "objective": "Review the design", "needs": ["implement"],
+        })
+        plan["steps"].insert(1, {
+            "id": "audit", "type": "council_review", "review_roles": ["reviewer", "cfo"],
+            "objective": "Audit the prior review", "needs": ["review"],
+        })
+        validate_plan(plan)
+        steps = {step["id"]: step for step in plan["steps"]}
+        refs, missing = _council_artifact_refs(steps["audit"], steps, {"review": {"council": {}}})
+        self.assertEqual((refs, missing), ({}, []))
+        artifact = {"commit": "a" * 40, "artifact_digest": "b" * 64, "artifact_file": "b" * 64 + ".bundle"}
+        refs, missing = _council_artifact_refs(steps["review"], steps, {"implement": artifact})
+        self.assertEqual(refs, {"implement": artifact})
+        self.assertEqual(missing, [])
+        refs, missing = _council_artifact_refs(steps["review"], steps, {})
+        self.assertEqual((refs, missing), ({}, ["implement"]))
+
+    def test_council_cannot_depend_on_policy_action(self):
+        plan = synthesize_plan({
+            "source": "tuff", "source_key": "task-council-policy",
+            "objective": "Review a small feature",
+        })
+        plan["steps"].insert(0, {
+            "id": "review", "type": "council_review", "review_roles": ["reviewer", "sre"],
+            "objective": "Review the publish", "needs": ["publish"],
+        })
+        with self.assertRaisesRegex(PlanValidationError, "council dependency"):
+            validate_plan(plan)
 
 
 if __name__ == "__main__":

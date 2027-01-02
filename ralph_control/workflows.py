@@ -80,6 +80,26 @@ async def _drain_council_handles(handles, wait_fn=None):
     )
 
 
+def _council_artifact_refs(step, steps, results):
+    """Return exact upstream agent artifacts; council dependencies are ordering only."""
+    refs = {}
+    missing = []
+    for needed in step.get("needs", []):
+        if steps.get(needed, {}).get("type") != "agent_task":
+            continue
+        producer = results.get(needed)
+        if (not isinstance(producer, dict) or not producer.get("commit")
+                or not producer.get("artifact_digest") or not producer.get("artifact_file")):
+            missing.append(needed)
+            continue
+        refs[needed] = {
+            "commit": producer["commit"],
+            "artifact_digest": producer["artifact_digest"],
+            "artifact_file": producer["artifact_file"],
+        }
+    return refs, missing
+
+
 def _recover_gate_result(latest, error_name):
     """A timed-out execute may still be alive in its thread; never call it blocked."""
     if latest.get("state") == "approved":
@@ -248,30 +268,20 @@ class RalphRunWorkflow:
                     return await self._finalize(run_id, status, summary)
             elif step["type"] == "council_review":
                 attempts = effective_step_limits(plan, step)["max_attempts"]
-                artifact_refs = {}
-                missing_artifacts = []
-                for needed in step.get("needs", []):
-                    producer = results.get(needed)
-                    if (not isinstance(producer, dict) or not producer.get("commit")
-                            or not producer.get("artifact_digest") or not producer.get("artifact_file")):
-                        missing_artifacts.append(needed)
-                        continue
-                    artifact_refs[needed] = {
-                        "commit": producer["commit"],
-                        "artifact_digest": producer["artifact_digest"],
-                        "artifact_file": producer["artifact_file"],
-                    }
+                artifact_refs, missing_artifacts = _council_artifact_refs(step, steps, results)
                 if missing_artifacts:
                     return await self._finalize(
                         run_id, "blocked",
                         f"Council step `{step_id}` lacks inspectable upstream artifacts: "
                         + ", ".join(missing_artifacts) + ".",
                     )
+                publish_bound = any(item.get("type") == "policy_action" for item in steps.values())
                 handles = [
                     workflow.start_activity(
                         "run_council_activity",
                         {"run_id": run_id, "step_id": step_id, "role": role,
-                         "objective": step["objective"], "artifact_refs": artifact_refs},
+                         "objective": step["objective"], "artifact_refs": artifact_refs,
+                         "publish_bound": publish_bound},
                         task_queue=TASK_QUEUE_AGENT,
                         start_to_close_timeout=timedelta(minutes=3),
                         heartbeat_timeout=timedelta(seconds=30),

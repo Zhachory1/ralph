@@ -49,12 +49,27 @@ def opencode_config(base_url, model_id):
 def _assignment_prompt(role, objective, read_only):
     if read_only:
         return ("You are acting in the read-only role: " + role + ".\n"
-                "Do not modify project or input files. Inspect available read-only inputs and write only "
+                "Authorized project/evidence inputs are mounted read-only at /inputs. "
+                "Do not modify project or input files. Inspect the mounted inputs and write only "
                 "your findings/evidence to RESULT.md in the current workspace.\n"
                 "Assignment objective: " + objective + "\nKeep the file short and finish.")
     return ("You are acting as role: " + role + ".\n"
             "Edit RESULT.md in the current workspace so it clearly states this assignment objective: "
             + objective + "\nKeep the file short and finish.")
+
+
+def _resolve_input_root(input_root):
+    if not input_root:
+        raise WorkerError("read-only assignment requires authorized evidence inputs")
+    try:
+        path = Path(input_root).resolve(strict=True)
+    except OSError:
+        raise WorkerError("authorized evidence inputs are unavailable") from None
+    if not path.is_dir():
+        raise WorkerError("authorized evidence inputs must be a directory")
+    if path == Path("/"):
+        raise WorkerError("authorized evidence inputs cannot be the host root")
+    return path
 
 
 def _docker_command(workspace, config_dir, objective, image, name, network, script, prompt=None,
@@ -402,12 +417,13 @@ def run_opencode_council(role, objective, workspace_root, image, model_id, gatew
 def run_opencode_assignment(objective, workspace_root, artifact_root, image, model_id,
                             gateway_url, gateway_token, cancel_event=None, container_name=None,
                             network="none", gateway_container=None, deadline_seconds=150,
-                            role="software_engineer", script=OPENCODE_SCRIPT):
+                            role="software_engineer", input_root=None, script=OPENCODE_SCRIPT):
     if not isinstance(objective, str) or not objective.strip() or len(objective) > 2000:
         raise WorkerError("assignment objective is invalid")
     if not isinstance(role, str) or role not in ROLE_REGISTRY:
         raise WorkerError("assignment role is invalid")
     read_only = ROLE_REGISTRY[role]["read_only"]
+    resolved_input_root = _resolve_input_root(input_root) if read_only else None
     if not gateway_token or not gateway_url or not model_id:
         raise WorkerError("gateway URL, token, and model are required")
     _verify_worker_network(network, gateway_container)
@@ -435,11 +451,13 @@ def run_opencode_assignment(objective, workspace_root, artifact_root, image, mod
         os.chmod(config_dir / "opencode.jsonc", 0o600)
         env = {key: value for key, value in os.environ.items() if key in ("PATH", "DOCKER_HOST", "DOCKER_CONFIG")}
         env["RALPH_GATEWAY_TOKEN"] = gateway_token
+        extra_mounts = [(resolved_input_root, "/inputs")] if resolved_input_root is not None else ()
         command = _docker_command(
             workspace, config_dir, objective, image, name, network, script,
             prompt=_assignment_prompt(role, objective, read_only),
             workspace_read_only=read_only,
             writable_file="RESULT.md" if read_only else None,
+            extra_mounts=extra_mounts,
         )
         process = subprocess.Popen(command, text=True, stdout=subprocess.DEVNULL,
                                    stderr=subprocess.DEVNULL, env=env)
