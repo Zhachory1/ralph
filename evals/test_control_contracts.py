@@ -195,6 +195,19 @@ class PlanContractTests(unittest.TestCase):
         self.assertEqual(plan["steps"][0]["objective"], "x" * 2000)
         validate_plan(plan)
 
+    def test_remaining_registered_templates_select_and_validate(self):
+        for category, template_id in (
+            ("ml-experiment", "ml-experiment"),
+            ("incident-management", "incident-management"),
+            ("investigation-spike", "investigation-spike"),
+        ):
+            plan = choose_plan(self.request(category=category, objective="Do " + category))
+            self.assertEqual(plan["template"]["id"], template_id)
+            self.assertEqual(plan["origin"], "template")
+            self.assertFalse(plan["acceptance_required"])
+            self.assertIn("Do " + category, plan["steps"][0]["objective"])
+            validate_plan(plan)
+
 
 class ActionAndDecisionTests(unittest.TestCase):
     def test_action_identity_changes_with_any_authorized_field(self):
