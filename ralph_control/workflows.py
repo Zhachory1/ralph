@@ -148,6 +148,11 @@ def _recover_gate_result(latest, error_name):
     return {**latest, "error": detail}
 
 
+def _finalize_failure_result(status, error):
+    cause = getattr(error, "cause", None) or getattr(error, "__cause__", None) or error
+    return {"status": status, "persisted": False, "error": type(cause).__name__}
+
+
 def _gate_failure(descriptor, gate_result):
     state = gate_result["state"]
     if state == "denied":
@@ -547,8 +552,12 @@ class RalphRunWorkflow:
         )
 
     async def _finalize(self, run_id, status, summary):
-        return await workflow.execute_activity(
-            "finalize_activity", args=[run_id, status, summary],
-            task_queue=TASK_QUEUE_CONTROL, start_to_close_timeout=timedelta(seconds=20),
-            retry_policy=RetryPolicy(maximum_attempts=2),
-        )
+        try:
+            return await workflow.execute_activity(
+                "finalize_activity", args=[run_id, status, summary],
+                task_queue=TASK_QUEUE_CONTROL, start_to_close_timeout=timedelta(seconds=20),
+                schedule_to_close_timeout=timedelta(seconds=60),
+                retry_policy=RetryPolicy(maximum_attempts=2),
+            )
+        except (ActivityError, TimeoutError) as error:
+            return _finalize_failure_result(status, error)

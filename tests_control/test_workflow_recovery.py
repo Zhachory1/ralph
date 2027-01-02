@@ -2,7 +2,7 @@
 
 import unittest
 
-from ralph_control.workflows import _gate_failure, _recover_gate_result
+from ralph_control.workflows import _finalize_failure_result, _gate_failure, _recover_gate_result
 
 
 class WorkflowRecoveryTests(unittest.TestCase):
@@ -22,6 +22,17 @@ class WorkflowRecoveryTests(unittest.TestCase):
         for state in ("succeeded", "denied", "blocked", "executing", "outcome_unknown"):
             result = _recover_gate_result({"action_id": "a", "state": state}, "TimeoutError")
             self.assertEqual(result["state"], state)
+
+    def test_unpersisted_finalize_never_claims_blocked_state_was_stored(self):
+        class Cause(TimeoutError):
+            pass
+
+        result = _finalize_failure_result("blocked", TimeoutError())
+        self.assertEqual(result["status"], "blocked")
+        self.assertFalse(result["persisted"])
+        self.assertEqual(result["error"], "TimeoutError")
+        result = _finalize_failure_result("blocked", RuntimeError("outer", Cause()))
+        self.assertFalse(result["persisted"])
 
     def test_gate_failure_summary_carries_replanning_reason(self):
         status, summary = _gate_failure(
