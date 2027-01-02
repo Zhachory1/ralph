@@ -355,7 +355,11 @@ def template_plan(template_id, request):
     definition["objective"] = request["objective"]
     for step in definition["steps"]:
         if step.get("type") == "agent_task":
-            step["objective"] = request["objective"]
+            if ROLE_REGISTRY[step["role"]]["read_only"]:
+                prefix = step["objective"].rstrip() + "\nRequest: "
+                step["objective"] = prefix + request["objective"][:MAX_OBJECTIVE - len(prefix)]
+            else:
+                step["objective"] = request["objective"]
     return definition
 
 

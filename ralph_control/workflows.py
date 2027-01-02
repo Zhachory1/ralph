@@ -248,10 +248,25 @@ class RalphRunWorkflow:
                     return await self._finalize(run_id, status, summary)
             elif step["type"] == "council_review":
                 attempts = effective_step_limits(plan, step)["max_attempts"]
-                artifact_refs = {
-                    needed: results.get(needed, {}).get("commit") or results.get(needed, {}).get("artifact_digest")
-                    for needed in step.get("needs", []) if needed in results
-                }
+                artifact_refs = {}
+                missing_artifacts = []
+                for needed in step.get("needs", []):
+                    producer = results.get(needed)
+                    if (not isinstance(producer, dict) or not producer.get("commit")
+                            or not producer.get("artifact_digest") or not producer.get("artifact_file")):
+                        missing_artifacts.append(needed)
+                        continue
+                    artifact_refs[needed] = {
+                        "commit": producer["commit"],
+                        "artifact_digest": producer["artifact_digest"],
+                        "artifact_file": producer["artifact_file"],
+                    }
+                if missing_artifacts:
+                    return await self._finalize(
+                        run_id, "blocked",
+                        f"Council step `{step_id}` lacks inspectable upstream artifacts: "
+                        + ", ".join(missing_artifacts) + ".",
+                    )
                 handles = [
                     workflow.start_activity(
                         "run_council_activity",

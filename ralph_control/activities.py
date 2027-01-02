@@ -271,6 +271,7 @@ async def run_agent_activity(payload):
             _required_env("RALPH_GATEWAY_TOKEN"), cancel_event,
             network=os.environ.get("RALPH_WORKER_NETWORK", "none"),
             gateway_container=os.environ.get("RALPH_GATEWAY_CONTAINER", ""),
+            role=payload["role"],
         ))
     else:
         image = os.environ.get("RALPH_WORKER_IMAGE", "alpine/git:2.56.1")
@@ -316,6 +317,7 @@ async def run_council_activity(payload):
             _required_env("RALPH_GATEWAY_TOKEN"), cancel_event,
             gateway_container=os.environ.get("RALPH_GATEWAY_CONTAINER", ""),
             artifact_refs=payload.get("artifact_refs"),
+            artifact_root=_required_env("RALPH_ARTIFACT_DIR"),
         ))
     else:
         image = os.environ.get("RALPH_WORKER_IMAGE", "alpine/git:2.56.1")
