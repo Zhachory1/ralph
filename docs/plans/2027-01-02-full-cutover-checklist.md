@@ -30,6 +30,22 @@ Do not schedule the window until every item has recorded evidence:
 - [ ] Owner approval for the exact deployment change and cutover window is
   recorded in the private operations record.
 
+### Verify the evidence record
+
+Before the cutover window, write the readiness evidence as JSON at a private,
+owner-only path outside the repository (for example
+`$CUTOVER_RECORD/cutover-record.json`, directory mode `0700`, file mode `0600`)
+and run:
+
+```sh
+python -m ralph_control.cutover --record "$CUTOVER_RECORD/cutover-record.json"
+```
+
+The verifier prints `{"valid": ..., "errors": [...]}` and exits nonzero if the
+record is unreadable, malformed, incomplete, or does not match the pinned
+version manifest digest. A nonzero exit means do not cut over; fix every
+reported error and rerun until it exits 0.
+
 ## 2. Freeze the old path
 
 - [ ] Pause new old-path intake before draining. Account for every active run:
