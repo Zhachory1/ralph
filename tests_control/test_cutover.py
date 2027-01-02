@@ -1,10 +1,12 @@
 """Cutover verifier accepts complete stage records matching tested pins and rejects malformed ones."""
 
+import io
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest import mock
@@ -14,6 +16,7 @@ from ralph_control.cutover import (
     KNOWN_LEGACY_TRIGGERS,
     STAGES,
     VERSION_KEYS,
+    _extract_snapshot,
     checkout_identity,
     validate_checkout_identity,
     validate_cutover_record,
@@ -735,6 +738,88 @@ class CheckoutIdentityTests(unittest.TestCase):
         self.assertIsNone(manifest_digest)
         self.assertTrue(any("version manifest unavailable" in error for error in errors), errors)
 
+    def test_clean_committed_target_reads_manifest_from_snapshot(self):
+        digest = "sha256:committed-snapshot"
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "target"
+            head = self.make_git_repo(
+                target,
+                {
+                    "ralph_control/__init__.py": "",
+                    "ralph_control/versions.py": (
+                        "def version_manifest():\n    return {'manifest_digest': %r}\n" % digest
+                    ),
+                },
+            )
+            revision, manifest_digest, errors = checkout_identity(target)
+        self.assertEqual(errors, [])
+        self.assertEqual(revision, head)
+        self.assertEqual(manifest_digest, digest)
+
+    def test_dirty_worktree_fails_closed_without_running_modified_module(self):
+        digest = "sha256:committed-snapshot"
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "target"
+            head = self.make_git_repo(
+                target,
+                {
+                    "ralph_control/__init__.py": "",
+                    "ralph_control/versions.py": (
+                        "def version_manifest():\n    return {'manifest_digest': %r}\n" % digest
+                    ),
+                },
+            )
+            (target / "ralph_control" / "versions.py").write_text(
+                "def version_manifest():\n    return {'manifest_digest': 'sha256:tampered'}\n",
+                encoding="utf-8",
+            )
+            revision, manifest_digest, errors = checkout_identity(target)
+        self.assertEqual(revision, head)
+        self.assertIsNone(manifest_digest)
+        self.assertTrue(any("uncommitted or untracked changes" in error for error in errors), errors)
+
+    def test_untracked_file_marks_worktree_dirty(self):
+        digest = "sha256:committed-snapshot"
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "target"
+            self.make_git_repo(
+                target,
+                {
+                    "ralph_control/__init__.py": "",
+                    "ralph_control/versions.py": (
+                        "def version_manifest():\n    return {'manifest_digest': %r}\n" % digest
+                    ),
+                },
+            )
+            (target / "untracked.txt").write_text("scratch\n", encoding="utf-8")
+            revision, manifest_digest, errors = checkout_identity(target)
+        self.assertRegex(revision, r"^[0-9a-f]{40}$")
+        self.assertIsNone(manifest_digest)
+        self.assertTrue(any("uncommitted or untracked changes" in error for error in errors), errors)
+
+    def test_snapshot_extraction_rejects_escaping_entries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            destination = Path(directory) / "snapshot"
+            destination.mkdir()
+            buffer = io.BytesIO()
+            with tarfile.open(fileobj=buffer, mode="w") as archive:
+                info = tarfile.TarInfo("../escape.txt")
+                payload = b"outside"
+                info.size = len(payload)
+                archive.addfile(info, io.BytesIO(payload))
+            with self.assertRaises(ValueError):
+                _extract_snapshot(buffer.getvalue(), destination)
+            self.assertFalse((Path(directory) / "escape.txt").exists())
+            buffer = io.BytesIO()
+            with tarfile.open(fileobj=buffer, mode="w") as archive:
+                info = tarfile.TarInfo("link")
+                info.type = tarfile.SYMTYPE
+                info.linkname = "/etc/hosts"
+                archive.addfile(info)
+            with self.assertRaises(ValueError):
+                _extract_snapshot(buffer.getvalue(), destination)
+            self.assertFalse((destination / "link").exists())
+
 
 class CutoverCliTests(unittest.TestCase):
     @classmethod
@@ -770,7 +855,7 @@ class CutoverCliTests(unittest.TestCase):
         pins["rollback_versions"]["repository_revision"] = self.head
         return pins
 
-    def run_cli(self, record_path, pins_path, stage, target_checkout=None, env=None):
+    def run_cli(self, record_path, pins_path, stage, target_checkout=None, env=None, cwd=None):
         target = self.target if target_checkout is None else target_checkout
         return subprocess.run(
             [
@@ -786,7 +871,7 @@ class CutoverCliTests(unittest.TestCase):
                 "--target-checkout",
                 str(target),
             ],
-            cwd=ROOT,
+            cwd=ROOT if cwd is None else cwd,
             env=env,
             text=True,
             stdout=subprocess.PIPE,
@@ -1029,6 +1114,51 @@ class CutoverCliTests(unittest.TestCase):
         payload = json.loads(result.stdout)
         self.assertFalse(payload["valid"])
         self.assertTrue(any("version manifest unavailable" in error for error in payload["errors"]), payload["errors"])
+
+    def test_relative_target_checkout_resolves_against_cli_cwd(self):
+        digest = version_manifest()["manifest_digest"]
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            target = parent / "child-checkout"
+            (target / "ralph_control").mkdir(parents=True)
+            (target / "ralph_control" / "__init__.py").write_text("", encoding="utf-8")
+            (target / "ralph_control" / "versions.py").write_text(
+                "def version_manifest():\n    return {'manifest_digest': %r}\n" % digest, encoding="utf-8",
+            )
+            result = subprocess.run(
+                ["git", "-C", str(target), "init", "-q"],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            run_git(target, "add", ".")
+            run_git(target, "commit", "-q", "-m", "relative target")
+            head = run_git(target, "rev-parse", "HEAD").stdout.strip()
+            pins = valid_pins()
+            pins["versions"]["repository_revision"] = head
+            pins["rollback_versions"]["repository_revision"] = head
+            pins_path = self.write_private(directory, "pins.json", pins)
+            record_path = self.write_private(directory, "pre.json", valid_pre_record(pins))
+            env = {**os.environ, "PYTHONPATH": str(ROOT)}
+            result = self.run_cli(
+                record_path, pins_path, "pre", target_checkout="child-checkout", env=env, cwd=parent
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(json.loads(result.stdout), {"valid": True, "errors": []})
+
+            bad_pins = valid_pins()
+            bad_pins["versions"]["repository_revision"] = "a" * 40
+            bad_pins_path = self.write_private(directory, "bad-pins.json", bad_pins)
+            bad_record_path = self.write_private(directory, "bad-pre.json", valid_pre_record(bad_pins))
+            result = self.run_cli(
+                bad_record_path, bad_pins_path, "pre", target_checkout="child-checkout", env=env, cwd=parent
+            )
+            self.assertEqual(result.returncode, 1)
+            payload = json.loads(result.stdout)
+            self.assertFalse(payload["valid"])
+            self.assertTrue(any("Git HEAD revision" in error for error in payload["errors"]), payload["errors"])
 
     def test_invalid_json_exits_nonzero(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -1,10 +1,15 @@
 """Stage-aware readiness evidence verifier for the full cutover to the Temporal control plane."""
 
 import argparse
+import io
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
 
 DEFAULT_TARGET_CHECKOUT = Path(__file__).resolve().parents[1]
 
@@ -330,8 +335,49 @@ def validate_checkout_identity(actual_revision, actual_manifest_digest, versions
     return errors
 
 
+def _extract_snapshot(archive_bytes, destination):
+    root = Path(destination).resolve()
+    with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:") as archive:
+        for member in archive.getmembers():
+            member_path = Path(member.name)
+            if member_path.is_absolute() or ".." in member_path.parts:
+                raise ValueError(f"snapshot entry escapes destination: {member.name}")
+            target = (root / member_path).resolve()
+            if not target.is_relative_to(root):
+                raise ValueError(f"snapshot entry escapes destination: {member.name}")
+            if member.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+            elif member.isfile():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                source = archive.extractfile(member)
+                with open(target, "wb") as handle:
+                    shutil.copyfileobj(source, handle)
+                os.chmod(target, member.mode & 0o777)
+            else:
+                raise ValueError(f"snapshot entry is not a regular file or directory: {member.name}")
+
+
+def _snapshot_revision(path, revision):
+    result = subprocess.run(
+        ["git", "-C", str(path), "archive", "--format=tar", revision],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+    if result.returncode != 0:
+        detail = result.stderr.decode("utf-8", "replace").strip() or "git archive failed"
+        raise ValueError(detail)
+    destination = tempfile.mkdtemp(prefix="ralph-cutover-snapshot-")
+    try:
+        _extract_snapshot(result.stdout, destination)
+    except (OSError, ValueError, tarfile.TarError):
+        shutil.rmtree(destination, ignore_errors=True)
+        raise
+    return destination
+
+
 def checkout_identity(target_checkout):
-    path = Path(target_checkout)
+    path = Path(target_checkout).resolve()
     errors = []
     if not path.is_dir():
         return None, None, [f"target checkout: directory is missing: {path}"]
@@ -345,12 +391,38 @@ def checkout_identity(target_checkout):
             check=False,
         )
     except OSError as exc:
-        errors.append(f"target checkout: cannot run git rev-parse HEAD: {exc}")
+        return None, None, [f"target checkout: cannot run git rev-parse HEAD: {exc}"]
+    if result.returncode == 0 and result.stdout.strip():
+        revision = result.stdout.strip()
     else:
-        if result.returncode == 0 and result.stdout.strip():
-            revision = result.stdout.strip()
-        else:
-            errors.append(f"target checkout: git rev-parse HEAD failed: {result.stderr.strip() or 'no revision'}")
+        detail = result.stderr.strip() or "no revision"
+        return None, None, [f"target checkout: git rev-parse HEAD failed: {detail}"]
+    try:
+        status = subprocess.run(
+            ["git", "-C", str(path), "status", "--porcelain"],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+    except OSError as exc:
+        return revision, None, [f"target checkout: cannot run git status: {exc}"]
+    if status.returncode != 0:
+        detail = status.stderr.strip() or "unknown error"
+        return revision, None, [f"target checkout: git status failed: {detail}"]
+    if status.stdout.strip():
+        return revision, None, [
+            "target checkout: worktree has uncommitted or untracked changes; "
+            "clean and commit the target checkout before verification"
+        ]
+    try:
+        snapshot_dir = _snapshot_revision(path, revision)
+    except (OSError, ValueError, tarfile.TarError) as exc:
+        return revision, None, [
+            f"target checkout version manifest unavailable: could not export a clean snapshot of "
+            f"{revision} from {path} ({exc}); run the verifier from the known-good checkout and pin/check "
+            "the restored checkout explicitly via --target-checkout"
+        ]
     manifest_digest = None
     snippet = (
         "import importlib.util, pathlib, sys\n"
@@ -362,7 +434,7 @@ def checkout_identity(target_checkout):
         "    path = pathlib.Path(origin).resolve()\n"
         "    if not path.is_relative_to(root) or not path.is_file():\n"
         "        raise SystemExit(\n"
-        "            f'{label} origin is outside target checkout or not a regular file; '\n"
+        "            f'{label} origin is outside target checkout snapshot or not a regular file; '\n"
         "            'target checkout version manifest unavailable'\n"
         "        )\n"
         "package = importlib.util.find_spec('ralph_control')\n"
@@ -373,27 +445,30 @@ def checkout_identity(target_checkout):
         "print(version_manifest()['manifest_digest'])\n"
     )
     try:
-        result = subprocess.run(
-            [sys.executable, "-I", "-c", snippet, str(path)],
-            cwd=str(path),
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=False,
-        )
-    except OSError as exc:
-        errors.append(f"target checkout: cannot inspect version_manifest(): {exc}")
-    else:
-        lines = result.stdout.strip().splitlines()
-        if result.returncode == 0 and lines:
-            manifest_digest = lines[-1].strip()
-        else:
-            detail = result.stderr.strip().splitlines()[-1] if result.stderr.strip() else "no output"
-            errors.append(
-                f"target checkout version manifest unavailable: ralph_control.versions could not be loaded "
-                f"from {path} ({detail}); run the verifier from the known-good checkout and pin/check the "
-                "restored checkout explicitly via --target-checkout"
+        try:
+            result = subprocess.run(
+                [sys.executable, "-I", "-c", snippet, snapshot_dir],
+                cwd=snapshot_dir,
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
             )
+        except OSError as exc:
+            errors.append(f"target checkout: cannot inspect version_manifest(): {exc}")
+        else:
+            lines = result.stdout.strip().splitlines()
+            if result.returncode == 0 and lines:
+                manifest_digest = lines[-1].strip()
+            else:
+                detail = result.stderr.strip().splitlines()[-1] if result.stderr.strip() else "no output"
+                errors.append(
+                    f"target checkout version manifest unavailable: ralph_control.versions could not be loaded "
+                    f"from snapshot of {path} ({detail}); run the verifier from the known-good checkout and "
+                    "pin/check the restored checkout explicitly via --target-checkout"
+                )
+    finally:
+        shutil.rmtree(snapshot_dir, ignore_errors=True)
     return revision, manifest_digest, errors
 
 
