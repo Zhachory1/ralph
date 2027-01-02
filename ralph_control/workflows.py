@@ -31,6 +31,23 @@ def _is_cleanup_unverified(error):
     return False
 
 
+def _is_timeout_error(error):
+    seen = set()
+    current = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        type_name = type(current).__name__.lower()
+        text = (str(current) + " " + type_name).lower()
+        if isinstance(current, TimeoutError) or "timeout" in type_name or "timedout" in type_name or "timed out" in text:
+            return True
+        current = getattr(current, "cause", None) or getattr(current, "__cause__", None)
+    return False
+
+
+def _is_unconfirmed_failure(error):
+    return _is_timeout_error(error) or _is_cleanup_unverified(error)
+
+
 class CouncilFailure(Exception):
     def __init__(self, message, cleanup_unverified=False):
         super().__init__(message)
@@ -54,8 +71,8 @@ async def _drain_council_handles(handles):
         if not handle.done():
             handle.cancel()
     joined = await asyncio.gather(*handles, return_exceptions=True)
-    cleanup_unverified = any(
-        isinstance(result, BaseException) and _is_cleanup_unverified(result)
+    cleanup_unverified = _is_unconfirmed_failure(primary) or any(
+        isinstance(result, BaseException) and _is_unconfirmed_failure(result)
         for result in joined
     )
     raise CouncilFailure(
@@ -177,9 +194,13 @@ class RalphRunWorkflow:
                         ),
                     )
                 except ActivityError as error:
+                    cause = error.__cause__ or error
+                    status = "pending_reconciliation" if _is_unconfirmed_failure(cause) else "failed_worker"
                     return await self._finalize(
-                        run_id, "failed_worker",
-                        f"Step `{step_id}` failed in the isolated worker: {type(error.__cause__).__name__}.",
+                        run_id, status,
+                        f"Step `{step_id}` failed in the isolated worker: {type(cause).__name__}."
+                        + (" Worker cleanup or timeout outcome is unconfirmed; reconcile before retry."
+                           if status == "pending_reconciliation" else ""),
                     )
                 artifact = await workflow.execute_activity(
                     "record_artifact_activity", args=[run_id, step_id, step["role"], worker_result],

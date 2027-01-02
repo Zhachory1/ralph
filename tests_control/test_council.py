@@ -3,9 +3,12 @@
 import asyncio
 import unittest
 
+from ralph_control.activities import _cleanup_failure
 from ralph_control.agent_runner import WorkerError, parse_council_output
 from ralph_control.plans import synthesize_plan, validate_plan
-from ralph_control.workflows import CouncilFailure, _drain_council_handles
+from ralph_control.workflows import (
+    CouncilFailure, _drain_council_handles, _is_cleanup_unverified,
+)
 
 
 class CouncilTests(unittest.TestCase):
@@ -64,6 +67,37 @@ class CouncilTests(unittest.TestCase):
             return caught.exception
 
         self.assertTrue(asyncio.run(run()).cleanup_unverified)
+
+    def test_timeout_without_cleanup_ack_is_pending_reconciliation(self):
+        async def slow():
+            await asyncio.sleep(10)
+
+        async def run():
+            with self.assertRaises(CouncilFailure) as caught:
+                await _drain_council_handles([asyncio.create_task(slow())])
+            return caught.exception
+
+        # A normal task does not time out here; exercise timeout classification
+        # directly and through a timeout-like failed reviewer task.
+        async def timeout_failure():
+            await asyncio.sleep(0.01)
+            raise TimeoutError("activity timed out")
+
+        async def failing_run():
+            with self.assertRaises(CouncilFailure) as caught:
+                await _drain_council_handles([asyncio.create_task(timeout_failure())])
+            return caught.exception
+
+        self.assertTrue(asyncio.run(failing_run()).cleanup_unverified)
+
+    def test_cleanup_failure_is_non_retryable_typed_and_nested(self):
+        failure = _cleanup_failure(WorkerError("container cleanup could not be verified"))
+        self.assertEqual(failure.type, "CleanupUnverified")
+        self.assertTrue(failure.non_retryable)
+        inner = RuntimeError("worker container could not be stopped")
+        outer = RuntimeError("activity failed")
+        outer.__cause__ = inner
+        self.assertTrue(_is_cleanup_unverified(outer))
 
     def test_valid_read_only_council_plan_passes(self):
         plan = synthesize_plan({

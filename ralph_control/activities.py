@@ -5,6 +5,7 @@ import json
 import os
 
 from temporalio import activity
+from temporalio.exceptions import ApplicationError
 
 from .agent_runner import WorkerError, run_fixture_assignment, run_fixture_council
 from .contracts import CleanupUnverified, ContractError, canonical_json, sha256_text
@@ -236,6 +237,13 @@ async def finalize_activity(run_id, status, summary):
     return await asyncio.to_thread(work)
 
 
+def _cleanup_failure(error):
+    message = str(error)
+    if "cleanup" in message.lower() or "could not be stopped" in message.lower():
+        return ApplicationError(message, type="CleanupUnverified", non_retryable=True)
+    return None
+
+
 async def _await_with_heartbeats(task, payload, heartbeat, interval=2.0):
     while not task.done():
         done, _ = await asyncio.wait({task}, timeout=interval)
@@ -264,14 +272,17 @@ async def run_agent_activity(payload):
         try:
             await worker
         except WorkerError as cleanup_error:
-            message = str(cleanup_error)
-            if "cleanup" in message or "could not be stopped" in message:
-                raise RuntimeError("worker cancellation cleanup unverified: " + message) from cleanup_error
+            failure = _cleanup_failure(cleanup_error)
+            if failure is not None:
+                raise failure from cleanup_error
         except Exception:
             pass
         raise
     except WorkerError as error:
-        raise RuntimeError(str(error)) from error
+        failure = _cleanup_failure(error)
+        if failure is not None:
+            raise failure from error
+        raise ApplicationError(str(error), non_retryable=False) from error
     activity.heartbeat({"step_id": payload["step_id"], "commit": result["commit"]})
     return result
 
@@ -293,16 +304,17 @@ async def run_council_activity(payload):
         try:
             await worker
         except WorkerError as cleanup_error:
-            message = str(cleanup_error)
-            if "cleanup" in message or "could not be stopped" in message:
-                raise CleanupUnverified("council cancellation cleanup unverified: " + message) from cleanup_error
+            failure = _cleanup_failure(cleanup_error)
+            if failure is not None:
+                raise failure from cleanup_error
         except Exception:
             pass
         raise
-    except CleanupUnverified:
-        raise
     except WorkerError as error:
-        raise RuntimeError(str(error)) from error
+        failure = _cleanup_failure(error)
+        if failure is not None:
+            raise failure from error
+        raise ApplicationError(str(error), non_retryable=False) from error
 
 
 @activity.defn
