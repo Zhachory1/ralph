@@ -1,4 +1,4 @@
-"""Cutover readiness evidence verifier accepts complete records and rejects malformed ones."""
+"""Cutover verifier accepts complete stage records matching tested pins and rejects malformed ones."""
 
 import json
 import os
@@ -8,21 +8,21 @@ import sys
 import tempfile
 import unittest
 
-from ralph_control.cutover import EXPECTED_TRIGGERS, validate_cutover_record
+from ralph_control.cutover import (
+    KNOWN_LEGACY_TRIGGERS,
+    STAGES,
+    VERSION_KEYS,
+    validate_cutover_record,
+    validate_pins,
+)
 from ralph_control.versions import version_manifest
 
 ROOT = Path(__file__).resolve().parents[1]
 REVISION = "a" * 40
 
 
-def valid_record():
+def valid_pins():
     return {
-        "schema_version": 1,
-        "owner_approval": {
-            "approved": True,
-            "approver": "owner",
-            "window": "2027-01-02T10:00Z/2027-01-02T12:00Z",
-        },
         "versions": {
             "repository_revision": REVISION,
             "manifest_digest": version_manifest()["manifest_digest"],
@@ -33,6 +33,32 @@ def valid_record():
             "gateway_image": "sha256:" + "c" * 64,
             "deployment": "2027-01-02.1",
         },
+        "legacy_triggers": list(KNOWN_LEGACY_TRIGGERS),
+        "replacement_schedules": [
+            {"id": "pr-review-discovery", "cadence_seconds": 300},
+            {"id": "gmail-code-intake", "cadence_seconds": 600},
+        ],
+    }
+
+
+def valid_pre_record(pins=None):
+    pins = pins or valid_pins()
+    return {
+        "schema_version": 1,
+        "owner_approval": {
+            "approved": True,
+            "approver": "owner",
+            "window": "2027-01-02T10:00Z/2027-01-02T12:00Z",
+        },
+        "versions": dict(pins["versions"]),
+    }
+
+
+def valid_post_record(pins=None):
+    pins = pins or valid_pins()
+    return {
+        "schema_version": 1,
+        "versions": dict(pins["versions"]),
         "memory": {
             "source": "legacy-memory",
             "destination": "temporal-memory",
@@ -49,21 +75,16 @@ def valid_record():
         },
         "old_triggers": [
             {"label": label, "disabled": True, "readback": f"{label} disabled"}
-            for label in EXPECTED_TRIGGERS
+            for label in pins["legacy_triggers"]
         ],
         "schedules": [
             {
-                "id": "pr-review-discovery",
-                "cadence_seconds": 300,
+                "id": item["id"],
+                "cadence_seconds": item["cadence_seconds"],
                 "healthy_path_model_calls": 0,
                 "active_triggers": 1,
-            },
-            {
-                "id": "gmail-code-intake",
-                "cadence_seconds": 600,
-                "healthy_path_model_calls": 0,
-                "active_triggers": 1,
-            },
+            }
+            for item in pins["replacement_schedules"]
         ],
         "smoke": {
             "first_request": "plan -> review_cycle -> gate -> action",
@@ -72,17 +93,95 @@ def valid_record():
             "document_read": True,
             "legacy_unreviewed_blocked": True,
         },
-        "rollback": {
-            "fence_drain": "workers stopped and workflows drained",
-            "restored_config": "config revision 7",
-            "unresolved_actions": 0,
-        },
     }
 
 
-class CutoverRecordValidationTests(unittest.TestCase):
-    def assert_invalid(self, record, fragment=None, expected_digest=None):
-        errors = validate_cutover_record(record, expected_digest)
+def valid_rollback_record():
+    return {
+        "schema_version": 1,
+        "fence_drain": "workers stopped and workflows drained",
+        "restored_config": "config revision 7",
+        "unresolved_actions": 0,
+        "memory_read_verified": True,
+        "document_read_verified": True,
+    }
+
+
+def record_for(stage, pins=None):
+    if stage == "pre":
+        return valid_pre_record(pins)
+    if stage == "post":
+        return valid_post_record(pins)
+    return valid_rollback_record()
+
+
+class PinsValidationTests(unittest.TestCase):
+    def assert_pins_invalid(self, pins, fragment=None, expected_digest=None):
+        errors = validate_pins(pins, expected_digest)
+        self.assertTrue(errors, "expected pins validation errors")
+        if fragment is not None:
+            self.assertTrue(
+                any(fragment in error for error in errors),
+                f"expected an error containing {fragment!r}, got {errors!r}",
+            )
+
+    def test_valid_pins(self):
+        self.assertEqual(validate_pins(valid_pins()), [])
+
+    def test_pins_manifest_digest_mismatch(self):
+        pins = valid_pins()
+        pins["versions"]["manifest_digest"] = "0" * 64
+        self.assert_pins_invalid(pins, "manifest_digest")
+        self.assert_pins_invalid(valid_pins(), "manifest_digest", expected_digest="0" * 64)
+
+    def test_pins_shape_and_keys(self):
+        self.assert_pins_invalid([], "expected an object")
+        pins = valid_pins()
+        pins["extra"] = "x"
+        self.assert_pins_invalid(pins, "unexpected key 'extra'")
+        pins = valid_pins()
+        del pins["legacy_triggers"]
+        self.assert_pins_invalid(pins, "missing key 'legacy_triggers'")
+        pins = valid_pins()
+        pins["versions"]["extra"] = "x"
+        self.assert_pins_invalid(pins, "unexpected key 'extra'")
+        pins = valid_pins()
+        pins["versions"]["repository_revision"] = "A" * 40
+        self.assert_pins_invalid(pins, "repository_revision")
+        pins = valid_pins()
+        pins["versions"]["temporal"] = ""
+        self.assert_pins_invalid(pins, "pins.versions.temporal")
+
+    def test_pins_inventory_validation(self):
+        pins = valid_pins()
+        pins["legacy_triggers"] = []
+        self.assert_pins_invalid(pins, "legacy_triggers")
+        pins = valid_pins()
+        pins["legacy_triggers"].append(pins["legacy_triggers"][0])
+        self.assert_pins_invalid(pins, "duplicate legacy trigger")
+        pins = valid_pins()
+        pins["legacy_triggers"][0] = ""
+        self.assert_pins_invalid(pins, "legacy_triggers[0]")
+        pins = valid_pins()
+        pins["replacement_schedules"] = []
+        self.assert_pins_invalid(pins, "replacement_schedules")
+        pins = valid_pins()
+        pins["replacement_schedules"][0]["cadence_seconds"] = 59
+        self.assert_pins_invalid(pins, "cadence_seconds")
+        pins = valid_pins()
+        pins["replacement_schedules"][0]["cadence_seconds"] = True
+        self.assert_pins_invalid(pins, "cadence_seconds")
+        pins = valid_pins()
+        pins["replacement_schedules"][1]["id"] = pins["replacement_schedules"][0]["id"]
+        self.assert_pins_invalid(pins, "duplicate schedule id")
+        pins = valid_pins()
+        pins["replacement_schedules"][0]["extra"] = "x"
+        self.assert_pins_invalid(pins, "unexpected key 'extra'")
+
+
+class StageRecordValidationTests(unittest.TestCase):
+    def assert_invalid(self, record, stage, fragment=None, pins=None, expected_digest=None):
+        errors = validate_cutover_record(record, pins if pins is not None else valid_pins(), stage, expected_digest)
         self.assertTrue(errors, "expected validation errors")
         if fragment is not None:
             self.assertTrue(
@@ -91,173 +190,267 @@ class CutoverRecordValidationTests(unittest.TestCase):
             )
         return errors
 
-    def test_valid_record(self):
-        self.assertEqual(validate_cutover_record(valid_record()), [])
+    def test_valid_records_for_every_stage(self):
+        for stage in STAGES:
+            with self.subTest(stage=stage):
+                self.assertEqual(validate_cutover_record(record_for(stage), valid_pins(), stage), [])
 
-    def test_valid_record_with_explicit_expected_digest(self):
-        digest = version_manifest()["manifest_digest"]
-        self.assertEqual(validate_cutover_record(valid_record(), digest), [])
+    def test_invalid_stage(self):
+        self.assertTrue(validate_cutover_record(valid_pre_record(), valid_pins(), "cutover"))
 
-    def test_manifest_digest_mismatch(self):
-        record = valid_record()
+    def test_pins_errors_are_reported(self):
+        pins = valid_pins()
+        pins["versions"]["manifest_digest"] = "0" * 64
+        self.assert_invalid(valid_pre_record(), "pre", "manifest_digest", pins=pins)
+
+    def test_stage_specific_keys_are_exact(self):
+        pre = valid_pre_record()
+        pre["memory"] = valid_post_record()["memory"]
+        self.assert_invalid(pre, "pre", "unexpected key 'memory'")
+        post = valid_post_record()
+        post["rollback"] = {"fence_drain": "x", "restored_config": "x", "unresolved_actions": 0}
+        self.assert_invalid(post, "post", "unexpected key 'rollback'")
+        rollback = valid_rollback_record()
+        rollback["versions"] = valid_pins()["versions"]
+        self.assert_invalid(rollback, "rollback", "unexpected key 'versions'")
+        rollback = valid_rollback_record()
+        del rollback["memory_read_verified"]
+        self.assert_invalid(rollback, "rollback", "missing key 'memory_read_verified'")
+
+    def test_pre_does_not_require_post_or_rollback_evidence(self):
+        pre = valid_pre_record()
+        self.assertNotIn("smoke", pre)
+        self.assertNotIn("rollback", pre)
+        self.assertEqual(validate_cutover_record(pre, valid_pins(), "pre"), [])
+
+    def test_post_does_not_require_rollback_evidence(self):
+        post = valid_post_record()
+        self.assertNotIn("rollback", post)
+        self.assertNotIn("fence_drain", post)
+        self.assertEqual(validate_cutover_record(post, valid_pins(), "post"), [])
+
+    def test_schema_version_checks(self):
+        for stage in STAGES:
+            for bad in ("1", True, 2, None):
+                record = record_for(stage)
+                record["schema_version"] = bad
+                self.assert_invalid(record, stage, "schema_version")
+
+    def test_versions_mismatch_per_field(self):
+        for stage in ("pre", "post"):
+            for key in VERSION_KEYS:
+                with self.subTest(stage=stage, key=key):
+                    pins = valid_pins()
+                    record = record_for(stage, pins)
+                    if key == "repository_revision":
+                        record["versions"][key] = "d" * 40
+                    else:
+                        record["versions"][key] = "different-" + pins["versions"][key]
+                    self.assert_invalid(record, stage, f"versions.{key}")
+
+    def test_versions_manifest_mismatch_against_pins(self):
+        pins = valid_pins()
+        record = valid_post_record(pins)
         record["versions"]["manifest_digest"] = "0" * 64
-        self.assert_invalid(record, "manifest_digest")
-        self.assertTrue(validate_cutover_record(valid_record(), "0" * 64))
+        self.assert_invalid(record, "post", "versions.manifest_digest", pins=pins)
 
-    def test_non_object_and_missing_top_level_key(self):
-        self.assert_invalid([], "expected an object")
-        record = valid_record()
-        del record["smoke"]
-        self.assert_invalid(record, "missing key 'smoke'")
+    def test_versions_shape(self):
+        for stage in ("pre", "post"):
+            record = record_for(stage)
+            record["versions"]["extra"] = "x"
+            self.assert_invalid(record, stage, "unexpected key 'extra'")
+            record = record_for(stage)
+            del record["versions"]["deployment"]
+            self.assert_invalid(record, stage, "missing key 'deployment'")
+            record = record_for(stage)
+            record["versions"]["repository_revision"] = "A" * 40
+            self.assert_invalid(record, stage, "repository_revision")
+            record = record_for(stage)
+            record["versions"]["temporal"] = ""
+            self.assert_invalid(record, stage, "versions.temporal")
 
-    def test_extra_top_level_and_nested_keys(self):
-        record = valid_record()
-        record["notes"] = "extra"
-        self.assert_invalid(record, "unexpected key 'notes'")
-        record = valid_record()
-        record["versions"]["extra"] = "x"
-        self.assert_invalid(record, "unexpected key 'extra'")
-        record = valid_record()
-        record["memory"]["extra"] = "x"
-        self.assert_invalid(record, "unexpected key 'extra'")
-        record = valid_record()
-        record["old_triggers"][0]["extra"] = "x"
-        self.assert_invalid(record, "unexpected key 'extra'")
-        record = valid_record()
-        record["schedules"][0]["extra"] = "x"
-        self.assert_invalid(record, "unexpected key 'extra'")
-
-    def test_bad_revision_and_shape(self):
-        for revision in ("A" * 40, "a" * 39, "g" * 40, 123, "", None):
-            record = valid_record()
-            record["versions"]["repository_revision"] = revision
-            self.assert_invalid(record, "repository_revision")
-        record = valid_record()
-        record["versions"]["temporal"] = ""
-        self.assert_invalid(record, "versions.temporal")
-        record = valid_record()
-        record["memory"] = []
-        self.assert_invalid(record, "memory: expected an object")
-        record = valid_record()
-        record["old_triggers"] = {}
-        self.assert_invalid(record, "old_triggers: expected a list")
-        record = valid_record()
-        record["schedules"] = []
-        self.assert_invalid(record, "schedules: expected a non-empty list")
-        record = valid_record()
-        record["schema_version"] = "1"
-        self.assert_invalid(record, "schema_version")
-
-    def test_bool_vs_int(self):
-        record = valid_record()
-        record["schema_version"] = True
-        self.assert_invalid(record, "schema_version")
-        record = valid_record()
-        record["owner_approval"]["approved"] = 1
-        self.assert_invalid(record, "owner_approval.approved")
-        record = valid_record()
-        record["memory"]["verified"] = 1
-        self.assert_invalid(record, "memory.verified")
-        record = valid_record()
-        record["schedules"][0]["cadence_seconds"] = True
-        self.assert_invalid(record, "cadence_seconds")
-        record = valid_record()
-        record["schedules"][0]["active_triggers"] = True
-        self.assert_invalid(record, "active_triggers")
-        record = valid_record()
-        record["rollback"]["unresolved_actions"] = False
-        self.assert_invalid(record, "unresolved_actions")
-        record = valid_record()
-        record["old_triggers"][0]["disabled"] = 1
-        self.assert_invalid(record, "old_triggers[0].disabled")
-
-    def test_trigger_labels_missing_duplicate_unexpected(self):
-        record = valid_record()
-        record["old_triggers"] = record["old_triggers"][:-1]
-        self.assert_invalid(record, "missing trigger label")
-        record = valid_record()
-        record["old_triggers"][1]["label"] = record["old_triggers"][0]["label"]
-        self.assert_invalid(record, "duplicate trigger label")
-        record = valid_record()
-        record["old_triggers"].append({"label": "ai.ralph.other", "disabled": True, "readback": "off"})
-        self.assert_invalid(record, "unexpected trigger label")
-
-    def test_trigger_disabled_false_and_empty_readback(self):
-        record = valid_record()
-        record["old_triggers"][0]["disabled"] = False
-        self.assert_invalid(record, "old_triggers[0].disabled")
-        record = valid_record()
-        record["old_triggers"][0]["readback"] = ""
-        self.assert_invalid(record, "old_triggers[0].readback")
-
-    def test_schedule_checks(self):
-        record = valid_record()
-        record["schedules"][0]["cadence_seconds"] = 59
-        self.assert_invalid(record, "cadence_seconds")
-        record = valid_record()
-        record["schedules"][0]["healthy_path_model_calls"] = 1
-        self.assert_invalid(record, "healthy_path_model_calls")
-        record = valid_record()
-        record["schedules"][0]["active_triggers"] = 0
-        self.assert_invalid(record, "active_triggers")
-        record = valid_record()
-        record["schedules"][0]["active_triggers"] = 2
-        self.assert_invalid(record, "active_triggers")
-        record = valid_record()
-        record["schedules"][1]["id"] = record["schedules"][0]["id"]
-        self.assert_invalid(record, "duplicate schedule id")
-        record = valid_record()
-        record["schedules"][0]["id"] = ""
-        self.assert_invalid(record, "id")
-
-    def test_unresolved_actions(self):
-        record = valid_record()
-        record["rollback"]["unresolved_actions"] = 1
-        self.assert_invalid(record, "rollback.unresolved_actions")
-        record = valid_record()
-        record["rollback"]["fence_drain"] = ""
-        self.assert_invalid(record, "rollback.fence_drain")
-
-    def test_memory_and_document_unverified(self):
-        for section in ("memory", "documents"):
-            record = valid_record()
-            record[section]["verified"] = False
-            self.assert_invalid(record, f"{section}.verified")
-            record = valid_record()
-            record[section]["evidence"] = ""
-            self.assert_invalid(record, f"{section}.evidence")
-            record = valid_record()
-            record[section]["source"] = "   "
-            self.assert_invalid(record, f"{section}.source")
-            record = valid_record()
-            del record[section]["rollback_source"]
-            self.assert_invalid(record, "missing key 'rollback_source'")
-
-    def test_owner_approval_checks(self):
-        record = valid_record()
+    def test_pre_owner_approval_checks(self):
+        record = valid_pre_record()
         record["owner_approval"]["approved"] = False
-        self.assert_invalid(record, "owner_approval.approved")
-        record = valid_record()
+        self.assert_invalid(record, "pre", "owner_approval.approved")
+        record = valid_pre_record()
+        record["owner_approval"]["approved"] = 1
+        self.assert_invalid(record, "pre", "owner_approval.approved")
+        record = valid_pre_record()
         record["owner_approval"]["approver"] = ""
-        self.assert_invalid(record, "owner_approval.approver")
-        record = valid_record()
+        self.assert_invalid(record, "pre", "owner_approval.approver")
+        record = valid_pre_record()
         record["owner_approval"]["window"] = ""
-        self.assert_invalid(record, "owner_approval.window")
+        self.assert_invalid(record, "pre", "owner_approval.window")
+        record = valid_pre_record()
+        record["owner_approval"]["extra"] = "x"
+        self.assert_invalid(record, "pre", "unexpected key 'extra'")
+        record = valid_pre_record()
+        del record["owner_approval"]
+        self.assert_invalid(record, "pre", "missing key 'owner_approval'")
+
+
+class PostRecordValidationTests(unittest.TestCase):
+    assert_invalid = StageRecordValidationTests.assert_invalid
+
+    def test_legacy_trigger_labels_missing_extra_duplicate(self):
+        record = valid_post_record()
+        record["old_triggers"] = record["old_triggers"][:-1]
+        self.assert_invalid(record, "post", "missing legacy trigger")
+        record = valid_post_record()
+        record["old_triggers"].append({"label": "ai.ralph.unlisted", "disabled": True, "readback": "off"})
+        self.assert_invalid(record, "post", "unexpected trigger label")
+        record = valid_post_record()
+        record["old_triggers"][1]["label"] = record["old_triggers"][0]["label"]
+        self.assert_invalid(record, "post", "duplicate trigger label")
+        record = valid_post_record()
+        record["old_triggers"] = {}
+        self.assert_invalid(record, "post", "old_triggers: expected a list")
+
+    def test_extra_discovered_legacy_trigger_accepted_when_in_pins(self):
+        pins = valid_pins()
+        pins["legacy_triggers"].append("ai.ralph.discovered-extra")
+        record = valid_post_record(pins)
+        self.assertEqual(len(record["old_triggers"]), len(KNOWN_LEGACY_TRIGGERS) + 1)
+        self.assertEqual(validate_cutover_record(record, pins, "post"), [])
+
+    def test_old_trigger_disabled_and_readback(self):
+        record = valid_post_record()
+        record["old_triggers"][0]["disabled"] = False
+        self.assert_invalid(record, "post", "old_triggers[0].disabled")
+        record = valid_post_record()
+        record["old_triggers"][0]["disabled"] = 1
+        self.assert_invalid(record, "post", "old_triggers[0].disabled")
+        record = valid_post_record()
+        record["old_triggers"][0]["readback"] = ""
+        self.assert_invalid(record, "post", "old_triggers[0].readback")
+        record = valid_post_record()
+        record["old_triggers"][0]["extra"] = "x"
+        self.assert_invalid(record, "post", "unexpected key 'extra'")
+
+    def test_schedule_completeness_against_pins(self):
+        record = valid_post_record()
+        record["schedules"] = record["schedules"][:-1]
+        self.assert_invalid(record, "post", "missing replacement schedule")
+        record = valid_post_record()
+        record["schedules"].append({
+            "id": "unlisted-schedule",
+            "cadence_seconds": 60,
+            "healthy_path_model_calls": 0,
+            "active_triggers": 1,
+        })
+        self.assert_invalid(record, "post", "unexpected schedule id")
+        record = valid_post_record()
+        record["schedules"][1]["id"] = record["schedules"][0]["id"]
+        self.assert_invalid(record, "post", "duplicate schedule id")
+        record = valid_post_record()
+        record["schedules"] = []
+        self.assert_invalid(record, "post", "schedules: expected a non-empty list")
+
+    def test_schedule_cadence_and_healthy_path(self):
+        record = valid_post_record()
+        record["schedules"][0]["cadence_seconds"] = record["schedules"][0]["cadence_seconds"] + 1
+        self.assert_invalid(record, "post", "does not match pins cadence")
+        record = valid_post_record()
+        record["schedules"][0]["cadence_seconds"] = 59
+        self.assert_invalid(record, "post", "cadence_seconds")
+        record = valid_post_record()
+        record["schedules"][0]["cadence_seconds"] = True
+        self.assert_invalid(record, "post", "cadence_seconds")
+        record = valid_post_record()
+        record["schedules"][0]["healthy_path_model_calls"] = 1
+        self.assert_invalid(record, "post", "healthy_path_model_calls")
+        record = valid_post_record()
+        record["schedules"][0]["healthy_path_model_calls"] = False
+        self.assert_invalid(record, "post", "healthy_path_model_calls")
+        record = valid_post_record()
+        record["schedules"][0]["active_triggers"] = 0
+        self.assert_invalid(record, "post", "active_triggers")
+        record = valid_post_record()
+        record["schedules"][0]["active_triggers"] = 2
+        self.assert_invalid(record, "post", "active_triggers")
+        record = valid_post_record()
+        record["schedules"][0]["active_triggers"] = True
+        self.assert_invalid(record, "post", "active_triggers")
+        record = valid_post_record()
+        record["schedules"][0]["extra"] = "x"
+        self.assert_invalid(record, "post", "unexpected key 'extra'")
+
+    def test_memory_and_document_checks(self):
+        for section in ("memory", "documents"):
+            record = valid_post_record()
+            record[section]["verified"] = False
+            self.assert_invalid(record, "post", f"{section}.verified")
+            record = valid_post_record()
+            record[section]["verified"] = 1
+            self.assert_invalid(record, "post", f"{section}.verified")
+            record = valid_post_record()
+            record[section]["evidence"] = ""
+            self.assert_invalid(record, "post", f"{section}.evidence")
+            record = valid_post_record()
+            record[section]["source"] = "   "
+            self.assert_invalid(record, "post", f"{section}.source")
+            record = valid_post_record()
+            del record[section]["rollback_source"]
+            self.assert_invalid(record, "post", "missing key 'rollback_source'")
+            record = valid_post_record()
+            record[section]["extra"] = "x"
+            self.assert_invalid(record, "post", "unexpected key 'extra'")
 
     def test_smoke_checks(self):
-        record = valid_record()
+        record = valid_post_record()
         record["smoke"]["first_request"] = ""
-        self.assert_invalid(record, "smoke.first_request")
+        self.assert_invalid(record, "post", "smoke.first_request")
         for key in ("approval_denied_no_side_effect", "memory_read", "document_read", "legacy_unreviewed_blocked"):
-            record = valid_record()
+            record = valid_post_record()
             record["smoke"][key] = False
-            self.assert_invalid(record, f"smoke.{key}")
+            self.assert_invalid(record, "post", f"smoke.{key}")
+            record = valid_post_record()
+            record["smoke"][key] = 1
+            self.assert_invalid(record, "post", f"smoke.{key}")
+
+
+class RollbackRecordValidationTests(unittest.TestCase):
+    assert_invalid = StageRecordValidationTests.assert_invalid
+
+    def test_rollback_evidence_checks(self):
+        record = valid_rollback_record()
+        record["unresolved_actions"] = 1
+        self.assert_invalid(record, "rollback", "unresolved_actions")
+        record = valid_rollback_record()
+        record["unresolved_actions"] = False
+        self.assert_invalid(record, "rollback", "unresolved_actions")
+        record = valid_rollback_record()
+        record["fence_drain"] = ""
+        self.assert_invalid(record, "rollback", "fence_drain")
+        record = valid_rollback_record()
+        record["restored_config"] = " "
+        self.assert_invalid(record, "rollback", "restored_config")
+        record = valid_rollback_record()
+        record["memory_read_verified"] = False
+        self.assert_invalid(record, "rollback", "memory_read_verified")
+        record = valid_rollback_record()
+        record["document_read_verified"] = 1
+        self.assert_invalid(record, "rollback", "document_read_verified")
+        record = valid_rollback_record()
+        record["extra"] = "x"
+        self.assert_invalid(record, "rollback", "unexpected key 'extra'")
 
 
 class CutoverCliTests(unittest.TestCase):
-    def run_cli(self, record_path):
+    def run_cli(self, record_path, pins_path, stage):
         return subprocess.run(
-            [sys.executable, "-m", "ralph_control.cutover", "--record", str(record_path)],
+            [
+                sys.executable,
+                "-m",
+                "ralph_control.cutover",
+                "--record",
+                str(record_path),
+                "--pins",
+                str(pins_path),
+                "--stage",
+                stage,
+            ],
             cwd=ROOT,
             text=True,
             stdout=subprocess.PIPE,
@@ -265,38 +458,67 @@ class CutoverCliTests(unittest.TestCase):
             check=False,
         )
 
-    def test_valid_record_exits_zero(self):
+    def write_private(self, directory, name, payload):
+        path = Path(directory) / name
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        os.chmod(path, 0o600)
+        return path
+
+    def test_valid_records_exit_zero_for_every_stage(self):
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "cutover-record.json"
-            path.write_text(json.dumps(valid_record()), encoding="utf-8")
-            os.chmod(path, 0o600)
-            result = self.run_cli(path)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout), {"valid": True, "errors": []})
+            pins_path = self.write_private(directory, "pins.json", valid_pins())
+            for stage in STAGES:
+                with self.subTest(stage=stage):
+                    record_path = self.write_private(directory, f"{stage}.json", record_for(stage))
+                    result = self.run_cli(record_path, pins_path, stage)
+                    self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+                    self.assertEqual(json.loads(result.stdout), {"valid": True, "errors": []})
 
     def test_invalid_record_exits_nonzero(self):
-        record = valid_record()
-        record["rollback"]["unresolved_actions"] = 2
+        record = valid_post_record()
+        record["rollback"] = {"fence_drain": "x", "restored_config": "x", "unresolved_actions": 0}
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "cutover-record.json"
-            path.write_text(json.dumps(record), encoding="utf-8")
-            result = self.run_cli(path)
+            pins_path = self.write_private(directory, "pins.json", valid_pins())
+            record_path = self.write_private(directory, "post.json", record)
+            result = self.run_cli(record_path, pins_path, "post")
         self.assertEqual(result.returncode, 1)
         payload = json.loads(result.stdout)
         self.assertFalse(payload["valid"])
-        self.assertTrue(any("unresolved_actions" in error for error in payload["errors"]))
+        self.assertTrue(any("unexpected key 'rollback'" in error for error in payload["errors"]))
 
-    def test_invalid_json_and_missing_file_exit_nonzero(self):
+    def test_invalid_pins_and_missing_files_exit_nonzero(self):
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "cutover-record.json"
-            path.write_text("{not json", encoding="utf-8")
-            result = self.run_cli(path)
+            pins = valid_pins()
+            pins["versions"]["manifest_digest"] = "0" * 64
+            pins_path = self.write_private(directory, "pins.json", pins)
+            record_path = self.write_private(directory, "pre.json", valid_pre_record())
+            result = self.run_cli(record_path, pins_path, "pre")
+            self.assertEqual(result.returncode, 1)
+            payload = json.loads(result.stdout)
+            self.assertFalse(payload["valid"])
+            self.assertTrue(any("manifest_digest" in error for error in payload["errors"]))
+
+            good_pins = self.write_private(directory, "good-pins.json", valid_pins())
+            missing_record = Path(directory) / "missing.json"
+            result = self.run_cli(missing_record, good_pins, "pre")
             self.assertEqual(result.returncode, 1)
             payload = json.loads(result.stdout)
             self.assertFalse(payload["valid"])
             self.assertTrue(payload["errors"])
-            missing = Path(directory) / "missing.json"
-            result = self.run_cli(missing)
+
+            missing_pins = Path(directory) / "missing-pins.json"
+            result = self.run_cli(record_path, missing_pins, "pre")
+            self.assertEqual(result.returncode, 1)
+            payload = json.loads(result.stdout)
+            self.assertFalse(payload["valid"])
+            self.assertTrue(payload["errors"])
+
+    def test_invalid_json_exits_nonzero(self):
+        with tempfile.TemporaryDirectory() as directory:
+            pins_path = self.write_private(directory, "pins.json", valid_pins())
+            record_path = Path(directory) / "post.json"
+            record_path.write_text("{not json", encoding="utf-8")
+            result = self.run_cli(record_path, pins_path, "post")
             self.assertEqual(result.returncode, 1)
             payload = json.loads(result.stdout)
             self.assertFalse(payload["valid"])

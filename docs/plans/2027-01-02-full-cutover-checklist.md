@@ -30,21 +30,45 @@ Do not schedule the window until every item has recorded evidence:
 - [ ] Owner approval for the exact deployment change and cutover window is
   recorded in the private operations record.
 
-### Verify the evidence record
+### Verify the evidence records
 
-Before the cutover window, write the readiness evidence as JSON at a private,
-owner-only path outside the repository (for example
-`$CUTOVER_RECORD/cutover-record.json`, directory mode `0700`, file mode `0600`)
-and run:
+Keep the stage evidence records and the trusted tested deployment pins at
+private, owner-only paths outside the repository (for example under
+`$CUTOVER_RECORD`, directory mode `0700`, files mode `0600`). The pins file
+records the tested `versions`, the actual discovered `legacy_triggers`
+inventory, and the `replacement_schedules` with their cadences; completeness is
+checked against that pins inventory, not a hardcoded label list.
+
+Before the cutover window, write the pre-window evidence (`schema_version`,
+`owner_approval`, `versions`) and verify it against the pins:
 
 ```sh
-python -m ralph_control.cutover --record "$CUTOVER_RECORD/cutover-record.json"
+python -m ralph_control.cutover --record "$CUTOVER_RECORD/pre.json" \
+  --pins "$CUTOVER_RECORD/pins.json" --stage pre
 ```
 
-The verifier prints `{"valid": ..., "errors": [...]}` and exits nonzero if the
-record is unreadable, malformed, incomplete, or does not match the pinned
-version manifest digest. A nonzero exit means do not cut over; fix every
-reported error and rerun until it exits 0.
+After the smoke checks in section 6, write the post-window evidence
+(`schema_version`, `versions`, `memory`, `documents`, `old_triggers`,
+`schedules`, `smoke`) and verify it:
+
+```sh
+python -m ralph_control.cutover --record "$CUTOVER_RECORD/post.json" \
+  --pins "$CUTOVER_RECORD/pins.json" --stage post
+```
+
+Only if rollback runs, write the rollback evidence (`schema_version`,
+`fence_drain`, `restored_config`, `unresolved_actions`,
+`memory_read_verified`, `document_read_verified`) and verify it:
+
+```sh
+python -m ralph_control.cutover --record "$CUTOVER_RECORD/rollback.json" \
+  --pins "$CUTOVER_RECORD/pins.json" --stage rollback
+```
+
+The verifier prints `{"valid": ..., "errors": [...]}`. A nonzero exit means the
+record is unreadable, malformed, incomplete, or does not match the trusted pins
+or version manifest digest: do not cut over (or do not enable dispatch, for
+rollback) until every reported error is fixed and the verifier exits 0.
 
 ## 2. Freeze the old path
 

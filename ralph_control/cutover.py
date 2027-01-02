@@ -1,4 +1,4 @@
-"""Readiness evidence verifier for the full cutover to the Temporal control plane."""
+"""Stage-aware readiness evidence verifier for the full cutover to the Temporal control plane."""
 
 import argparse
 import json
@@ -6,24 +6,50 @@ from pathlib import Path
 
 from .versions import version_manifest
 
-EXPECTED_TRIGGERS = (
+# Initial known launchd labels from the runbook; completeness comes from the
+# trusted pins inventory, not this list.
+KNOWN_LEGACY_TRIGGERS = (
     "ai.ralph.pr-review-discovery",
     "ai.ralph.pr-maintenance-discovery",
     "ai.ralph.gmail-code-intake",
     "ai.ralph.chat-code-intake",
 )
 
-TOP_LEVEL_KEYS = (
-    "schema_version",
-    "owner_approval",
-    "versions",
-    "memory",
-    "documents",
-    "old_triggers",
-    "schedules",
-    "smoke",
-    "rollback",
+STAGES = ("pre", "post", "rollback")
+
+VERSION_KEYS = (
+    "repository_revision",
+    "manifest_digest",
+    "temporal",
+    "postgresql",
+    "tuff",
+    "opencode_image",
+    "gateway_image",
+    "deployment",
 )
+
+PINS_KEYS = ("versions", "legacy_triggers", "replacement_schedules")
+
+STAGE_KEYS = {
+    "pre": ("schema_version", "owner_approval", "versions"),
+    "post": (
+        "schema_version",
+        "versions",
+        "memory",
+        "documents",
+        "old_triggers",
+        "schedules",
+        "smoke",
+    ),
+    "rollback": (
+        "schema_version",
+        "fence_drain",
+        "restored_config",
+        "unresolved_actions",
+        "memory_read_verified",
+        "document_read_verified",
+    ),
+}
 
 HEX_DIGITS = set("0123456789abcdef")
 
@@ -75,35 +101,15 @@ def _check_int(record, key, path, errors, minimum=None, required=None):
         errors.append(f"{path}.{key}: must be {required}")
 
 
-def _validate_owner_approval(section, errors):
-    path = "owner_approval"
-    obj = _object_with_keys(section, ("approved", "approver", "window"), path, errors)
-    if obj is None:
+def _check_schema_version(record, errors):
+    if "schema_version" not in record:
         return
-    _check_bool(obj, "approved", path, errors)
-    _check_string(obj, "approver", path, errors)
-    _check_string(obj, "window", path, errors)
+    version = record["schema_version"]
+    if type(version) is not int or version != 1:
+        errors.append("record.schema_version: expected integer 1")
 
 
-def _validate_versions(section, expected_digest, errors):
-    path = "versions"
-    obj = _object_with_keys(
-        section,
-        (
-            "repository_revision",
-            "manifest_digest",
-            "temporal",
-            "postgresql",
-            "tuff",
-            "opencode_image",
-            "gateway_image",
-            "deployment",
-        ),
-        path,
-        errors,
-    )
-    if obj is None:
-        return
+def _validate_version_values(obj, path, errors):
     if "repository_revision" in obj:
         revision = obj["repository_revision"]
         if not (
@@ -112,14 +118,96 @@ def _validate_versions(section, expected_digest, errors):
             and all(char in HEX_DIGITS for char in revision)
         ):
             errors.append(f"{path}.repository_revision: expected a 40-character lowercase hex revision")
-    if "manifest_digest" in obj:
-        digest = obj["manifest_digest"]
-        if not _nonempty_string(digest):
-            errors.append(f"{path}.manifest_digest: expected a non-empty string")
-        elif digest != expected_digest:
-            errors.append(f"{path}.manifest_digest: does not match the pinned manifest digest")
-    for key in ("temporal", "postgresql", "tuff", "opencode_image", "gateway_image", "deployment"):
-        _check_string(obj, key, path, errors)
+    for key in VERSION_KEYS:
+        if key != "repository_revision":
+            _check_string(obj, key, path, errors)
+
+
+def validate_pins(pins, expected_manifest_digest=None):
+    if expected_manifest_digest is None:
+        expected_manifest_digest = version_manifest()["manifest_digest"]
+    errors = []
+    obj = _object_with_keys(pins, PINS_KEYS, "pins", errors)
+    if obj is None:
+        return errors
+    if "versions" in obj:
+        versions = _object_with_keys(obj["versions"], VERSION_KEYS, "pins.versions", errors)
+        if versions is not None:
+            _validate_version_values(versions, "pins.versions", errors)
+            if "manifest_digest" in versions:
+                digest = versions["manifest_digest"]
+                if _nonempty_string(digest) and digest != expected_manifest_digest:
+                    errors.append("pins.versions.manifest_digest: does not match the pinned version manifest digest")
+    if "legacy_triggers" in obj:
+        _validate_legacy_triggers(obj["legacy_triggers"], errors)
+    if "replacement_schedules" in obj:
+        _validate_replacement_schedules(obj["replacement_schedules"], errors)
+    return errors
+
+
+def _validate_legacy_triggers(value, errors):
+    path = "pins.legacy_triggers"
+    if not isinstance(value, list) or not value:
+        errors.append(f"{path}: expected a non-empty list")
+        return
+    seen = set()
+    for index, item in enumerate(value):
+        item_path = f"{path}[{index}]"
+        if not _nonempty_string(item):
+            errors.append(f"{item_path}: expected a non-empty string")
+        elif item in seen:
+            errors.append(f"{path}: duplicate legacy trigger '{item}'")
+        else:
+            seen.add(item)
+
+
+def _validate_replacement_schedules(value, errors):
+    path = "pins.replacement_schedules"
+    if not isinstance(value, list) or not value:
+        errors.append(f"{path}: expected a non-empty list")
+        return
+    seen = set()
+    for index, item in enumerate(value):
+        item_path = f"{path}[{index}]"
+        obj = _object_with_keys(item, ("id", "cadence_seconds"), item_path, errors)
+        if obj is None:
+            continue
+        if "id" in obj:
+            schedule_id = obj["id"]
+            if not _nonempty_string(schedule_id):
+                errors.append(f"{item_path}.id: expected a non-empty string")
+            elif schedule_id in seen:
+                errors.append(f"{path}: duplicate schedule id '{schedule_id}'")
+            else:
+                seen.add(schedule_id)
+        _check_int(obj, "cadence_seconds", item_path, errors, minimum=60)
+
+
+def _validate_versions_against_pins(section, pins_versions, errors):
+    path = "versions"
+    obj = _object_with_keys(section, VERSION_KEYS, path, errors)
+    if obj is None:
+        return
+    _validate_version_values(obj, path, errors)
+    if not isinstance(pins_versions, dict):
+        return
+    for key in VERSION_KEYS:
+        if key not in obj or key not in pins_versions:
+            continue
+        value = obj[key]
+        expected = pins_versions[key]
+        if type(value) is not type(expected) or value != expected:
+            errors.append(f"{path}.{key}: does not match tested pins")
+
+
+def _validate_owner_approval(section, errors):
+    path = "owner_approval"
+    obj = _object_with_keys(section, ("approved", "approver", "window"), path, errors)
+    if obj is None:
+        return
+    _check_bool(obj, "approved", path, errors)
+    _check_string(obj, "approver", path, errors)
+    _check_string(obj, "window", path, errors)
 
 
 def _validate_store_section(section, path, errors):
@@ -131,7 +219,7 @@ def _validate_store_section(section, path, errors):
     _check_bool(obj, "verified", path, errors)
 
 
-def _validate_old_triggers(value, errors):
+def _validate_post_old_triggers(value, pins_triggers, errors):
     path = "old_triggers"
     if not isinstance(value, list):
         errors.append(f"{path}: expected a list")
@@ -152,18 +240,21 @@ def _validate_old_triggers(value, errors):
         _check_string(obj, "readback", item_path, errors)
     for label in sorted({label for label in labels if labels.count(label) > 1}):
         errors.append(f"{path}: duplicate trigger label '{label}'")
-    for label in sorted(set(EXPECTED_TRIGGERS) - set(labels)):
-        errors.append(f"{path}: missing trigger label '{label}'")
-    for label in sorted(set(labels) - set(EXPECTED_TRIGGERS)):
-        errors.append(f"{path}: unexpected trigger label '{label}'")
+    if not isinstance(pins_triggers, list):
+        return
+    expected = {item for item in pins_triggers if _nonempty_string(item)}
+    for label in sorted(expected - set(labels)):
+        errors.append(f"{path}: missing legacy trigger '{label}' from pins")
+    for label in sorted(set(labels) - expected):
+        errors.append(f"{path}: unexpected trigger label '{label}' not in pins")
 
 
-def _validate_schedules(value, errors):
+def _validate_post_schedules(value, pins_schedules, errors):
     path = "schedules"
     if not isinstance(value, list) or not value:
         errors.append(f"{path}: expected a non-empty list")
         return
-    seen = set()
+    cadences = {}
     for index, item in enumerate(value):
         item_path = f"{path}[{index}]"
         obj = _object_with_keys(
@@ -175,13 +266,29 @@ def _validate_schedules(value, errors):
             schedule_id = obj["id"]
             if not _nonempty_string(schedule_id):
                 errors.append(f"{item_path}.id: expected a non-empty string")
-            elif schedule_id in seen:
+            elif schedule_id in cadences:
                 errors.append(f"{path}: duplicate schedule id '{schedule_id}'")
             else:
-                seen.add(schedule_id)
+                cadences[schedule_id] = (index, obj.get("cadence_seconds"))
         _check_int(obj, "cadence_seconds", item_path, errors, minimum=60)
         _check_int(obj, "healthy_path_model_calls", item_path, errors, required=0)
         _check_int(obj, "active_triggers", item_path, errors, required=1)
+    if not isinstance(pins_schedules, list):
+        return
+    expected = {
+        item["id"]: item.get("cadence_seconds")
+        for item in pins_schedules
+        if isinstance(item, dict) and _nonempty_string(item.get("id"))
+    }
+    for schedule_id in sorted(set(expected) - set(cadences)):
+        errors.append(f"{path}: missing replacement schedule '{schedule_id}' from pins")
+    for schedule_id in sorted(set(cadences) - set(expected)):
+        errors.append(f"{path}: unexpected schedule id '{schedule_id}' not in pins")
+    for schedule_id in sorted(set(cadences) & set(expected)):
+        index, cadence = cadences[schedule_id]
+        expected_cadence = expected[schedule_id]
+        if type(cadence) is not int or cadence != expected_cadence:
+            errors.append(f"{path}[{index}].cadence_seconds: does not match pins cadence for '{schedule_id}'")
 
 
 def _validate_smoke(section, errors):
@@ -199,66 +306,79 @@ def _validate_smoke(section, errors):
         _check_bool(obj, key, path, errors)
 
 
-def _validate_rollback(section, errors):
+def _validate_rollback(obj, errors):
     path = "rollback"
-    obj = _object_with_keys(section, ("fence_drain", "restored_config", "unresolved_actions"), path, errors)
-    if obj is None:
-        return
     _check_string(obj, "fence_drain", path, errors)
     _check_string(obj, "restored_config", path, errors)
     _check_int(obj, "unresolved_actions", path, errors, required=0)
+    _check_bool(obj, "memory_read_verified", path, errors)
+    _check_bool(obj, "document_read_verified", path, errors)
 
 
-def validate_cutover_record(record, expected_manifest_digest=None):
-    if expected_manifest_digest is None:
-        expected_manifest_digest = version_manifest()["manifest_digest"]
+def validate_cutover_record(record, pins, stage, expected_manifest_digest=None):
     errors = []
-    obj = _object_with_keys(record, TOP_LEVEL_KEYS, "record", errors)
+    if stage not in STAGES:
+        return [f"stage: expected one of {', '.join(STAGES)}"]
+    pins_errors = validate_pins(pins, expected_manifest_digest)
+    if pins_errors:
+        return pins_errors
+    obj = _object_with_keys(record, STAGE_KEYS[stage], f"record ({stage})", errors)
     if obj is None:
         return errors
-    if "schema_version" in obj:
-        version = obj["schema_version"]
-        if type(version) is not int or version != 1:
-            errors.append("record.schema_version: expected integer 1")
-    if "owner_approval" in obj:
-        _validate_owner_approval(obj["owner_approval"], errors)
-    if "versions" in obj:
-        _validate_versions(obj["versions"], expected_manifest_digest, errors)
-    if "memory" in obj:
-        _validate_store_section(obj["memory"], "memory", errors)
-    if "documents" in obj:
-        _validate_store_section(obj["documents"], "documents", errors)
-    if "old_triggers" in obj:
-        _validate_old_triggers(obj["old_triggers"], errors)
-    if "schedules" in obj:
-        _validate_schedules(obj["schedules"], errors)
-    if "smoke" in obj:
-        _validate_smoke(obj["smoke"], errors)
-    if "rollback" in obj:
-        _validate_rollback(obj["rollback"], errors)
+    _check_schema_version(obj, errors)
+    pins_versions = pins.get("versions")
+    if stage == "pre":
+        if "owner_approval" in obj:
+            _validate_owner_approval(obj["owner_approval"], errors)
+        if "versions" in obj:
+            _validate_versions_against_pins(obj["versions"], pins_versions, errors)
+    elif stage == "post":
+        if "versions" in obj:
+            _validate_versions_against_pins(obj["versions"], pins_versions, errors)
+        if "memory" in obj:
+            _validate_store_section(obj["memory"], "memory", errors)
+        if "documents" in obj:
+            _validate_store_section(obj["documents"], "documents", errors)
+        if "old_triggers" in obj:
+            _validate_post_old_triggers(obj["old_triggers"], pins.get("legacy_triggers"), errors)
+        if "schedules" in obj:
+            _validate_post_schedules(obj["schedules"], pins.get("replacement_schedules"), errors)
+        if "smoke" in obj:
+            _validate_smoke(obj["smoke"], errors)
+    else:
+        _validate_rollback(obj, errors)
     return errors
 
 
-def _load_record(path):
+def _load_json(path, label):
     path = Path(path)
     if not path.is_file():
-        raise ValueError(f"file is missing: {path}")
-    text = path.read_text(encoding="utf-8")
-    return json.loads(text)
+        raise ValueError(f"{label} file is missing: {path}")
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Verify a full-cutover readiness evidence record.")
+    parser = argparse.ArgumentParser(description="Verify stage-specific full-cutover evidence against tested pins.")
     parser.add_argument("--record", required=True, help="Path to the private owner-only cutover evidence JSON record.")
+    parser.add_argument("--pins", required=True, help="Path to the trusted tested deployment pins JSON file.")
+    parser.add_argument("--stage", required=True, choices=STAGES, help="Cutover stage to verify.")
     args = parser.parse_args(argv)
+    errors = []
+    record = pins = None
     try:
-        record = _load_record(args.record)
+        record = _load_json(args.record, "record")
     except OSError as exc:
-        errors = [f"record: cannot read {args.record}: {exc.strerror or exc}"]
+        errors.append(f"record: cannot read {args.record}: {exc.strerror or exc}")
     except ValueError as exc:
-        errors = [f"record: invalid JSON in {args.record}: {exc}"]
-    else:
-        errors = validate_cutover_record(record)
+        errors.append(f"record: invalid JSON in {args.record}: {exc}")
+    try:
+        pins = _load_json(args.pins, "pins")
+    except OSError as exc:
+        errors.append(f"pins: cannot read {args.pins}: {exc.strerror or exc}")
+    except ValueError as exc:
+        errors.append(f"pins: invalid JSON in {args.pins}: {exc}")
+    if not errors:
+        errors = validate_cutover_record(record, pins, args.stage)
     print(json.dumps({"valid": not errors, "errors": errors}, sort_keys=True))
     return 0 if not errors else 1
 
