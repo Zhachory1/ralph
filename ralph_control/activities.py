@@ -524,6 +524,9 @@ def _read_exact_commit_file(artifact_root, ref, path, workspace_root):
             raise WorkerError("could not prepare check repository")
         if _git_bytes(repo, ["fetch", "-q", str(bundle_path), "HEAD"]).returncode != 0:
             raise WorkerError("could not load check artifact")
+        tip = _git_bytes(repo, ["rev-parse", "FETCH_HEAD"])
+        if tip.returncode != 0 or tip.stdout.decode("utf-8", "replace").strip() != commit:
+            raise WorkerError("check artifact revision mismatch")
         exists = _git_bytes(repo, ["cat-file", "-e", commit + "^{commit}"])
         if exists.returncode != 0:
             raise WorkerError("check artifact commit is missing")

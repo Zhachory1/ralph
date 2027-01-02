@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from ralph_control.activities import _plan_question, _run_registered_check
+from ralph_control.agent_runner import WorkerError
 from ralph_control.plans import (
     PlanValidationError, plan_digest, synthesize_plan, validate_plan,
 )
@@ -168,6 +169,39 @@ class RegisteredCheckTests(unittest.TestCase):
             )
             self.assertFalse(passed)
             self.assertIn("path is invalid", reason)
+
+    def test_declared_commit_must_be_bundle_tip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            env = {**os.environ, "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
+                   "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.invalid"}
+            for args in (["init", "-q", "-b", "main"], ["config", "user.name", "Test"],
+                         ["config", "user.email", "test@example.invalid"]):
+                subprocess.run(["git", "-C", str(repo), *args], check=True, env=env)
+            (repo / "RESULT.md").write_text("first\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "RESULT.md"], check=True, env=env)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "first"], check=True, env=env)
+            first = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
+                                   capture_output=True, text=True, check=True).stdout.strip()
+            (repo / "RESULT.md").write_text("second\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "-am", "second"], check=True, env=env)
+            bundle = subprocess.run(["git", "-C", str(repo), "bundle", "create", "-", "HEAD"],
+                                    capture_output=True, check=True).stdout
+            digest = hashlib.sha256(bundle).hexdigest()
+            artifacts = root / "artifacts"
+            (artifacts / "bundles").mkdir(parents=True)
+            (artifacts / "bundles" / (digest + ".bundle")).write_bytes(bundle)
+            ref = {"commit": first, "artifact_digest": digest,
+                   "artifact_file": digest + ".bundle"}
+            workspace = root / "workspace"
+            workspace.mkdir()
+            with self.assertRaisesRegex(WorkerError, "revision mismatch"):
+                _run_registered_check(
+                    "artifact.text_contains", {"path": "RESULT.md", "text": "second"},
+                    artifacts, ref, workspace,
+                )
 
     def test_symlink_blob_is_not_a_regular_file(self):
         with tempfile.TemporaryDirectory() as tmp:
