@@ -30,19 +30,41 @@ Do not schedule the window until every item has recorded evidence:
 - [ ] Owner approval for the exact deployment change and cutover window is
   recorded in the private operations record.
 
-## 2. Preserve memory and documents
+## 2. Freeze the old path
+
+- [ ] Pause new old-path intake before draining. Account for every active run:
+  let it finish or explicitly pause/cancel it and record the disposition.
+- [ ] Disable every old Multica handler, Autopilot, Issue Wakeup, and launchd
+  trigger. The known launchd labels are:
+  - `ai.ralph.pr-review-discovery`
+  - `ai.ralph.pr-maintenance-discovery`
+  - `ai.ralph.gmail-code-intake`
+  - `ai.ralph.chat-code-intake`
+  Check the actual host inventory too; do not rely on this list alone.
+- [ ] Verify disabled/absent state for every old trigger with readback. Do not
+  leave a per-workflow fallback armed.
+- [ ] Wait until every old-path run is quiescent or explicitly paused/cancelled
+  and no legacy process or trigger can still write memory or documents. Record
+  that the old path is frozen and quiescent.
+
+## 3. Preserve memory and documents
+
+Preparation copies before the window are allowed, but the final snapshot or
+sync and verification must happen only after section 2 confirms old writers are
+quiescent. If any old writer runs again, return to section 2 and redo the final
+sync and verification.
 
 - [ ] Identify the configured durable memory (for example Hindsight) and every
   document store Ralph reads or writes. Record source and destination
   identifiers in the private cutover record.
-- [ ] Copy or connect the memory and documents to their destination, keeping
-  the original export or revision as the rollback source.
+- [ ] After legacy writers are quiescent, take the final copy or sync to the
+  destination, keeping the original export or revision as the rollback source.
 - [ ] Verify a non-secret read from the destination runtime and record the
   query, result summary, timestamp, and version.
 - [ ] Confirm originals remain intact and no raw private messages, credentials,
   or unrelated private material are copied into public docs or commit history.
 
-## 3. Pin versions
+## 4. Pin versions
 
 - [ ] Record the repository revision: `git rev-parse HEAD`.
 - [ ] Record the deterministic control-plane manifest from that revision:
@@ -57,22 +79,6 @@ Do not schedule the window until every item has recorded evidence:
   gateway image, deployment revision, and worker environment versions.
 - [ ] Abort the window if any application, template, role, service, or
   deployment version is unpinned or differs from the tested revision.
-
-## 4. Freeze the old path
-
-- [ ] Pause new old-path intake before draining. Account for every active run:
-  let it finish or explicitly pause/cancel it and record the disposition.
-- [ ] Disable every old Multica handler, Autopilot, Issue Wakeup, and launchd
-  trigger. The known launchd labels are:
-  - `ai.ralph.pr-review-discovery`
-  - `ai.ralph.pr-maintenance-discovery`
-  - `ai.ralph.gmail-code-intake`
-  - `ai.ralph.chat-code-intake`
-  Check the actual host inventory too; do not rely on this list alone.
-- [ ] Verify disabled/absent state for every old trigger with readback. Do not
-  leave a per-workflow fallback armed.
-- [ ] Record that the old path is frozen and no external action can be started
-  by an old schedule.
 
 ## 5. One-window switch
 
@@ -100,14 +106,24 @@ Do not schedule the window until every item has recorded evidence:
 
 ## 7. Rollback
 
-- [ ] Pause new Temporal intake and disable Temporal schedule triggers.
-- [ ] Restore the previous versioned configuration and re-enable old triggers
-  only as an explicit rollback action.
+- [ ] Pause new Temporal intake and disable every Temporal schedule trigger.
+- [ ] Fence Temporal execution: stop dispatch from Temporal workers or drain
+  every running workflow, letting active work finish or explicitly pausing or
+  cancelling it and recording each disposition. Confirm no Temporal workflow,
+  child gate, or worker can dispatch new work.
+- [ ] Inspect and reconcile every `executing`, `publishing`, or
+  `outcome_unknown` gate action against the target ref before restoring old
+  intake. Do not re-enable legacy triggers while a running Temporal workflow or
+  unresolved external action could still mutate state.
+- [ ] Only after Temporal execution is quiescent and external actions are
+  reconciled, restore the previous versioned configuration and re-enable old
+  triggers as an explicit rollback action.
 - [ ] Restore memory/documents from the preserved source only if destination
   verification failed; never replay a completed external action merely to
   finish rollback.
-- [ ] Record the rollback reason, resulting trigger state, and any completed
-  external actions that remain recorded.
+- [ ] Record the rollback reason, resulting trigger state, fence/drain
+  evidence, reconciled actions, and any completed external actions that remain
+  recorded.
 
 ## 8. Private cutover record
 
