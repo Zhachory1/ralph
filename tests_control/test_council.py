@@ -113,7 +113,7 @@ class CouncilTests(unittest.TestCase):
         })
         plan["steps"].insert(0, {
             "id": "design_review",
-            "type": "council_review",
+            "type": "review",
             "review_roles": ["reviewer", "sre"],
             "objective": "Review the design for risk and operability",
         })
@@ -198,29 +198,36 @@ class CouncilTests(unittest.TestCase):
         with self.assertRaises(ApplicationError):
             _check_fixture_council({"artifact_refs": {}, "publish_bound": True})
 
-    def test_council_ordering_dependency_is_not_an_artifact_input(self):
+    def test_review_ordering_dependency_is_not_an_artifact_input(self):
         plan = synthesize_plan({
             "source": "tuff", "source_key": "task-council-order",
             "objective": "Review a small feature",
         })
         plan["steps"].insert(0, {
-            "id": "design_review", "type": "council_review", "review_roles": ["reviewer", "sre"],
-            "objective": "Review the design", "needs": ["implement"],
+            "id": "design_review", "type": "review", "review_roles": ["reviewer", "sre"],
+            "objective": "Review the design",
         })
         plan["steps"].insert(1, {
-            "id": "audit", "type": "council_review", "review_roles": ["reviewer", "cfo"],
-            "objective": "Audit the prior review", "needs": ["design_review"],
+            "id": "audit", "type": "review", "review_roles": ["reviewer", "cfo"],
+            "objective": "Audit the prior review", "needs": ["review", "design_review"],
+            "rework_role": "software_engineer", "max_rounds": 1,
         })
+        plan["steps"][-1]["needs"] = ["audit"]
         plan["limits"]["max_steps"] = 5
         validate_plan(plan)
         steps = {step["id"]: step for step in plan["steps"]}
-        refs, missing = _council_artifact_refs(steps["audit"], steps, {"design_review": {"council": {}}})
-        self.assertEqual((refs, missing), ({}, []))
+        refs, missing = _council_artifact_refs(
+            steps["audit"], steps, {"design_review": {"council": {}}},
+        )
+        self.assertEqual((refs, missing), ({}, ["review"]))
         artifact = {"commit": "a" * 40, "artifact_digest": "b" * 64, "artifact_file": "b" * 64 + ".bundle"}
-        refs, missing = _council_artifact_refs(steps["design_review"], steps, {"implement": artifact})
-        self.assertEqual(refs, {"implement": artifact})
-        self.assertEqual(missing, [])
+        refs, missing = _council_artifact_refs(
+            steps["audit"], steps, {"review": artifact, "design_review": {"council": {}}},
+        )
+        self.assertEqual((refs, missing), ({"review": artifact}, []))
         refs, missing = _council_artifact_refs(steps["design_review"], steps, {})
+        self.assertEqual((refs, missing), ({}, []))
+        refs, missing = _council_artifact_refs(steps["review"], steps, {})
         self.assertEqual((refs, missing), ({}, ["implement"]))
 
     def test_council_cannot_depend_on_policy_action(self):
@@ -229,10 +236,10 @@ class CouncilTests(unittest.TestCase):
             "objective": "Review a small feature",
         })
         plan["steps"].insert(0, {
-            "id": "publish_review", "type": "council_review", "review_roles": ["reviewer", "sre"],
+            "id": "publish_review", "type": "review", "review_roles": ["reviewer", "sre"],
             "objective": "Review the publish", "needs": ["publish"],
         })
-        with self.assertRaisesRegex(PlanValidationError, "council dependency"):
+        with self.assertRaisesRegex(PlanValidationError, "review dependency"):
             validate_plan(plan)
 
 

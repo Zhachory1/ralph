@@ -18,7 +18,7 @@ def wait_plan():
          "objective": "Implement the change"},
         {"id": "z_pause", "type": "wait", "kind": "timer", "seconds": 30,
          "objective": "Wait before review", "needs": ["implement"]},
-        {"id": "a_review", "type": "review_cycle",
+        {"id": "a_review", "type": "review",
          "review_roles": ["reviewer", "sre"], "rework_role": "software_engineer",
          "max_rounds": 2, "objective": "Review the change",
          "needs": ["implement", "z_pause"]},

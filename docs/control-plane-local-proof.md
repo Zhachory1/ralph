@@ -12,7 +12,7 @@ credentials, or remote deployment.
   digest, question, and approving actor; standing approvals and free text are
   not authority.
 - `ralph_control/plans.py` — strict plan schema, role/step registries
-  (including bounded `review_cycle`, durable `human_question` choices, and
+  (including unified bounded `review`, durable `human_question` choices,
   deterministic registered `check` steps, and bounded durable `wait` timer
   steps), dependency/limit validation,
   registered Feature Delivery, ML Experiments, Incident Management, and
@@ -21,9 +21,9 @@ credentials, or remote deployment.
 - `ralph_control/store.py` and `migrations/` — PostgreSQL receipts, plans,
   artifacts, actions, question bindings, Tuff events, and execution receipts.
 - `ralph_control/workflows.py`, `activities.py`, `worker.py` — generic Temporal
-  plan interpreter, parallel council-review fan-out with recorded findings,
-  bounded `review_cycle` review/rework with artifact-backed rework, durable
-  timer `wait` steps recorded as progress comments, gate child
+  plan interpreter, parallel review fan-out with recorded findings, unified
+  bounded review/rework with artifact-backed rework, durable timer `wait` steps
+  recorded as progress comments, gate child
   workflow, and separate control/agent/gate task queues.
 - `ralph_control/tuff.py` — narrow Tuff MCP adapter for explicit questions,
   durable answers, comments, and marker reconciliation that requires the exact
@@ -99,8 +99,8 @@ component that can write the target.
 
 Before the first submission, complete the mandatory gateway and OpenCode
 worker setup in the next sections. All registered templates and synthesized
-plans now include a `review_cycle`, and fixture council mode rejects that
-review; the fixture worker remains for deterministic runner and gate tests, not
+plans now include a `review`, and fixture council mode rejects artifact-backed or
+publish-bound reviews; the fixture worker remains for deterministic runner and gate tests, not
 end-to-end submissions.
 
 ## Model gateway boundary
@@ -215,7 +215,7 @@ credential was not changed.
 
 Fixture mode is deliberately rejected for artifact-backed council reviews and
 for any review in a publish-bound plan, so all four registered templates now
-require the OpenCode worker path for their review or review_cycle steps. The
+require the OpenCode worker path for their review steps. The
 fixture worker remains for deterministic runner and gate tests. Do not weaken
 that rejection; configure the real worker instead:
 
@@ -308,17 +308,17 @@ that rejection; configure the real worker instead:
    Keep the control and gate workers running from their own env files. Submit
    only after the restarted agent worker is connected to Temporal.
 
-For the publishing templates, the review_cycle reviewers receive the implement
+For the publishing templates, the review reviewers receive the implement
 commit extracted from its verified bundle at `/review/implement/` read-only.
 Blocking findings trigger a bounded rework assignment with the prior revision
 mounted read-only at `/prior/implement/`; unresolved blocking findings halt the
-gate, and publication consumes only the terminal review_cycle result. Missing or
+gate, and publication consumes only the terminal review result. Missing or
 tampered artifacts fail before publication. For Investigation/Spike, the
 researcher reads staged evidence at `/inputs` and writes only findings to
 `RESULT.md`; its review council inspects that evidence artifact at
 `/review/implement/`. The OpenCode-backed template path is covered by control
 tests for artifact mounts, read-only role mounts, evidence staging, fixture
-rejection, bounded review cycles, and template ordering; a separate paid live
+rejection, bounded review rounds, and template ordering; a separate paid live
 model run is still required before claiming live template execution.
 
 ## Submit and approve a run

@@ -58,13 +58,13 @@ def _plan_question(plan):
         elif step["type"] == "policy_action":
             detail = (f"{step['id']}: policy_action {step['kind']} target={step['target']} "
                       f"branch={step['branch']} needs={needs}")
-        elif step["type"] == "council_review":
-            detail = (f"{step['id']}: council_review roles={','.join(step['review_roles'])} "
+        elif step["type"] == "review":
+            detail = (f"{step['id']}: review review_roles={','.join(step['review_roles'])} "
                       f"needs={needs} objective={objective}")
-        elif step["type"] == "review_cycle":
-            detail = (f"{step['id']}: review_cycle rework_role={step['rework_role']} "
-                      f"review_roles={','.join(step['review_roles'])} max_rounds={step['max_rounds']} "
-                      f"needs={needs} objective={objective}")
+            if "rework_role" in step:
+                detail += f" rework_role={step['rework_role']}"
+            if "max_rounds" in step:
+                detail += f" max_rounds={step['max_rounds']}"
         elif step["type"] == "human_question":
             detail = (f"{step['id']}: human_question needs={needs} "
                       f"question={step['question']} choices={','.join(step['choices'])}")

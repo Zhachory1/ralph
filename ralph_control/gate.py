@@ -106,7 +106,7 @@ class Gate:
         if not isinstance(plan, dict):
             return "action plan is missing; replanning required before publication"
         try:
-            validate_plan(plan)
+            validate_plan(plan, allow_legacy=True)
         except PlanValidationError:
             return "action plan requires replanning before publication"
         return None

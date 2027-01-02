@@ -10,7 +10,7 @@ import unittest
 
 from ralph_control.contracts import action_digest, action_question_marker, make_action, validate_action
 from ralph_control.gate import Gate, GateError
-from ralph_control.plans import synthesize_plan
+from ralph_control.plans import TEMPLATES, synthesize_plan
 from ralph_control.tuff import TuffError
 
 
@@ -259,6 +259,14 @@ class GateTests(unittest.TestCase):
         replay = self.gate.execute_action(descriptor["action_id"])
         self.assertEqual(replay["state"], "succeeded")
         self.assertEqual(replay["attempts"], 1)
+
+    def test_stored_legacy_feature_v1_plan_with_review_still_asks(self):
+        legacy = copy.deepcopy(TEMPLATES[("feature-delivery", 1)])
+        legacy["objective"] = "Legacy feature request"
+        legacy["steps"][0]["objective"] = "Legacy feature request"
+        self.store.plans["run-1"] = {"plan": legacy}
+        prepared = self.gate.prepare_action(self.descriptor())
+        self.assertEqual(prepared["state"], "asking")
 
     def test_legacy_unreviewed_plan_cannot_prepare_or_publish(self):
         legacy = copy.deepcopy(self.store.plans["run-1"]["plan"])
