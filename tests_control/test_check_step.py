@@ -1,6 +1,9 @@
-"""Deterministic check steps validate artifacts without a model."""
+"""Deterministic check steps read exact commit blobs without checkout conversion."""
 
+import hashlib
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 
@@ -22,6 +25,36 @@ def check_plan():
          "needs": ["implement"]},
     ]
     return plan
+
+
+def make_artifact(root, files):
+    repo = root / "repo"
+    repo.mkdir()
+    env = {**os.environ, "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
+           "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.invalid"}
+    for args in (["init", "-q", "-b", "main"], ["config", "user.name", "Test"],
+                 ["config", "user.email", "test@example.invalid"]):
+        subprocess.run(["git", "-C", str(repo), *args], check=True, env=env)
+    for name, data in files.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(data, str):
+            path.write_text(data, encoding="utf-8")
+        else:
+            path.write_bytes(data)
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, env=env)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "artifact"], check=True, env=env)
+    commit = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
+                            capture_output=True, text=True, check=True).stdout.strip()
+    bundle = subprocess.run(["git", "-C", str(repo), "bundle", "create", "-", "HEAD"],
+                            capture_output=True, check=True).stdout
+    digest = hashlib.sha256(bundle).hexdigest()
+    bundles = root / "artifacts" / "bundles"
+    bundles.mkdir(parents=True)
+    (bundles / (digest + ".bundle")).write_bytes(bundle)
+    return root / "artifacts", {
+        "commit": commit, "artifact_digest": digest, "artifact_file": digest + ".bundle",
+    }
 
 
 class CheckPlanTests(unittest.TestCase):
@@ -87,78 +120,86 @@ class CheckPlanTests(unittest.TestCase):
 
 
 class RegisteredCheckTests(unittest.TestCase):
-    def test_file_nonempty_and_text_contains(self):
+    def test_checks_read_exact_blob_not_checkout_conversion(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            artifact = root / "implement"
-            artifact.mkdir()
-            target = artifact / "RESULT.md"
-            target.write_text("# Result\nneeds-marker\n", encoding="utf-8")
+            artifacts, ref = make_artifact(root, {
+                ".gitattributes": "RESULT.md text eol=crlf\n",
+                "RESULT.md": "line1\nline2\n",
+                "empty.txt": "",
+                "bad.txt": b"\xff\xfe",
+            })
+            workspace = root / "workspace"
+            workspace.mkdir()
             passed, details, reason = _run_registered_check(
-                "artifact.file_nonempty", {"path": "RESULT.md"}, root, "implement",
+                "artifact.file_nonempty", {"path": "RESULT.md"}, artifacts, ref, workspace,
             )
-            self.assertTrue(passed)
-            self.assertGreater(details["bytes"], 0)
-            self.assertIsNone(reason)
-            passed, _, reason = _run_registered_check(
-                "artifact.text_contains", {"path": "RESULT.md", "text": "needs-marker"},
-                root, "implement",
+            self.assertTrue(passed, reason)
+            self.assertEqual(details["bytes"], len(b"line1\nline2\n"))
+            passed, details, reason = _run_registered_check(
+                "artifact.text_contains", {"path": "RESULT.md", "text": "line1\nline2"},
+                artifacts, ref, workspace,
             )
-            self.assertTrue(passed)
-            self.assertIsNone(reason)
+            self.assertTrue(passed, reason)
             passed, _, reason = _run_registered_check(
-                "artifact.text_contains", {"path": "RESULT.md", "text": "missing-marker"},
-                root, "implement",
+                "artifact.text_contains", {"path": "RESULT.md", "text": "line1\r\nline2"},
+                artifacts, ref, workspace,
             )
             self.assertFalse(passed)
             self.assertIn("not found", reason)
-
-            target.write_text("", encoding="utf-8")
             passed, _, reason = _run_registered_check(
-                "artifact.file_nonempty", {"path": "RESULT.md"}, root, "implement",
+                "artifact.file_nonempty", {"path": "empty.txt"}, artifacts, ref, workspace,
             )
             self.assertFalse(passed)
             self.assertIn("empty", reason)
-
-            target.unlink()
             passed, _, reason = _run_registered_check(
-                "artifact.file_nonempty", {"path": "RESULT.md"}, root, "implement",
+                "artifact.file_nonempty", {"path": "missing.txt"}, artifacts, ref, workspace,
             )
             self.assertFalse(passed)
             self.assertIn("missing", reason)
-
-            outside = root / "outside.txt"
-            outside.write_text("secret", encoding="utf-8")
             passed, _, reason = _run_registered_check(
-                "artifact.file_nonempty", {"path": "../outside.txt"}, root, "implement",
-            )
-            self.assertFalse(passed)
-            self.assertIn("escapes", reason)
-
-            target.symlink_to(outside)
-            passed, _, reason = _run_registered_check(
-                "artifact.file_nonempty", {"path": "RESULT.md"}, root, "implement",
-            )
-            self.assertFalse(passed)
-            self.assertIn("missing or is a symlink", reason)
-            target.unlink()
-            sibling = artifact / "sibling.txt"
-            sibling.write_text("inside", encoding="utf-8")
-            target.symlink_to(sibling)
-            passed, _, reason = _run_registered_check(
-                "artifact.file_nonempty", {"path": "RESULT.md"}, root, "implement",
-            )
-            self.assertFalse(passed)
-            self.assertIn("missing or is a symlink", reason)
-
-            target.unlink()
-            target.write_bytes(b"\xff\xfe")
-            passed, _, reason = _run_registered_check(
-                "artifact.text_contains", {"path": "RESULT.md", "text": "x"},
-                root, "implement",
+                "artifact.text_contains", {"path": "bad.txt", "text": "x"},
+                artifacts, ref, workspace,
             )
             self.assertFalse(passed)
             self.assertIn("UTF-8", reason)
+            passed, _, reason = _run_registered_check(
+                "artifact.file_nonempty", {"path": "../outside.txt"}, artifacts, ref, workspace,
+            )
+            self.assertFalse(passed)
+            self.assertIn("path is invalid", reason)
+
+    def test_symlink_blob_is_not_a_regular_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            env = {**os.environ, "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
+                   "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.invalid"}
+            for args in (["init", "-q", "-b", "main"], ["config", "user.name", "Test"],
+                         ["config", "user.email", "test@example.invalid"]):
+                subprocess.run(["git", "-C", str(repo), *args], check=True, env=env)
+            link = repo / "RESULT.md"
+            link.symlink_to("inside.txt")
+            (repo / "inside.txt").write_text("data", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, env=env)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "symlink"], check=True, env=env)
+            commit = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
+                                    capture_output=True, text=True, check=True).stdout.strip()
+            bundle = subprocess.run(["git", "-C", str(repo), "bundle", "create", "-", "HEAD"],
+                                    capture_output=True, check=True).stdout
+            digest = hashlib.sha256(bundle).hexdigest()
+            artifacts = root / "artifacts"
+            (artifacts / "bundles").mkdir(parents=True)
+            (artifacts / "bundles" / (digest + ".bundle")).write_bytes(bundle)
+            ref = {"commit": commit, "artifact_digest": digest, "artifact_file": digest + ".bundle"}
+            workspace = root / "workspace"
+            workspace.mkdir()
+            passed, _, reason = _run_registered_check(
+                "artifact.file_nonempty", {"path": "RESULT.md"}, artifacts, ref, workspace,
+            )
+            self.assertFalse(passed)
+            self.assertIn("regular file", reason)
 
 
 if __name__ == "__main__":

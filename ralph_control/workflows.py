@@ -399,15 +399,25 @@ class RalphRunWorkflow:
                         + (" Cleanup or timeout outcome is unconfirmed; reconcile before retry."
                            if status == "pending_reconciliation" else ""),
                     )
-                recorded = await workflow.execute_activity(
-                    "record_check_artifact_activity",
-                    args=[run_id, step_id, step["kind"], step["objective"],
-                          check_result["passed"], check_result.get("details", {}),
-                          check_result.get("reason")],
-                    task_queue=TASK_QUEUE_CONTROL, start_to_close_timeout=timedelta(seconds=30),
-                    schedule_to_close_timeout=timedelta(seconds=60),
-                    retry_policy=RetryPolicy(maximum_attempts=2),
-                )
+                try:
+                    recorded = await workflow.execute_activity(
+                        "record_check_artifact_activity",
+                        args=[run_id, step_id, step["kind"], step["objective"],
+                              check_result["passed"], check_result.get("details", {}),
+                              check_result.get("reason")],
+                        task_queue=TASK_QUEUE_CONTROL, start_to_close_timeout=timedelta(seconds=30),
+                        schedule_to_close_timeout=timedelta(seconds=60),
+                        retry_policy=RetryPolicy(maximum_attempts=2),
+                    )
+                except ActivityError as error:
+                    cause = error.__cause__ or error
+                    status = "pending_reconciliation" if _is_unconfirmed_failure(cause) else "failed_worker"
+                    return await self._finalize(
+                        run_id, status,
+                        f"Check `{step_id}` result could not be recorded: {type(cause).__name__}."
+                        + (" Prior write outcome is unconfirmed; reconcile before retry."
+                           if status == "pending_reconciliation" else ""),
+                    )
                 results[step_id] = {"check": recorded, "passed": recorded["passed"]}
                 await self._comment(
                     run_id, f"step-{step_id}-check",
