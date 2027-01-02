@@ -11,6 +11,8 @@ from .contracts import ContractError, SCHEMA_VERSION, STEP_RE, canonical_json, s
 
 
 MAX_OBJECTIVE = 2000
+MAX_REVIEW_ROUNDS = 3
+ARTIFACT_STEP_TYPES = ("agent_task", "review_cycle")
 PLAN_KEYS = {
     "schema_version",
     "plan_id",
@@ -91,12 +93,21 @@ TEMPLATES = {
                 "objective": "Implement the requested change in the isolated workspace and return a commit artifact.",
             },
             {
+                "id": "review",
+                "type": "review_cycle",
+                "review_roles": ["reviewer", "sre"],
+                "rework_role": "software_engineer",
+                "max_rounds": 2,
+                "objective": "Review the change and revise blocking findings.",
+                "needs": ["implement"],
+            },
+            {
                 "id": "publish",
                 "type": "policy_action",
                 "kind": "git.publish_branch",
                 "target": "proof-main",
                 "branch": "ralph-proof",
-                "needs": ["implement"],
+                "needs": ["review"],
             },
         ],
         "limits": {
@@ -116,10 +127,12 @@ TEMPLATES = {
         "steps": [
             {"id": "implement", "type": "agent_task", "role": "software_engineer",
              "objective": "Implement the requested ML experiment change in the isolated workspace."},
-            {"id": "review", "type": "council_review", "review_roles": ["reviewer", "sre"],
-             "objective": "Review experiment reproducibility, risk, and evaluation evidence.", "needs": ["implement"]},
+            {"id": "review", "type": "review_cycle", "review_roles": ["reviewer", "sre"],
+             "rework_role": "software_engineer", "max_rounds": 2,
+             "objective": "Review experiment reproducibility, risk, and evaluation evidence and revise blocking findings.",
+             "needs": ["implement"]},
             {"id": "publish", "type": "policy_action", "kind": "git.publish_branch",
-             "target": "proof-main", "branch": "ralph-proof", "needs": ["implement", "review"]},
+             "target": "proof-main", "branch": "ralph-proof", "needs": ["review"]},
         ],
         "limits": {"max_steps": 4, "max_attempts": 2, "max_workers": 2, "max_spend_cents": 150},
     },
@@ -133,8 +146,12 @@ TEMPLATES = {
         "steps": [
             {"id": "implement", "type": "agent_task", "role": "sre",
              "objective": "Mitigate the incident and document evidence in the isolated workspace."},
+            {"id": "review", "type": "review_cycle", "review_roles": ["reviewer", "sre"],
+             "rework_role": "software_engineer", "max_rounds": 2,
+             "objective": "Review incident mitigation evidence and revise blocking findings.",
+             "needs": ["implement"]},
             {"id": "publish", "type": "policy_action", "kind": "git.publish_branch",
-             "target": "proof-main", "branch": "ralph-proof", "needs": ["implement"]},
+             "target": "proof-main", "branch": "ralph-proof", "needs": ["review"]},
         ],
         "limits": {"max_steps": 4, "max_attempts": 2, "max_workers": 2, "max_spend_cents": 150},
     },
@@ -185,6 +202,22 @@ def _validate_limits(limits, defaults, label, errors, allow_less=True):
     return ok
 
 
+def _validate_review_roles(step_id, roles, limits, errors):
+    if (not isinstance(roles, list) or len(roles) < 2
+            or len(roles) > limits["max_workers"]):
+        errors.append(f"{step_id}.review_roles must list unique roles within max_workers")
+        return
+    if any(not isinstance(role, str) for role in roles):
+        errors.append(f"{step_id}.review_roles must contain role names")
+        return
+    if len(set(roles)) != len(roles):
+        errors.append(f"{step_id}.review_roles must list unique roles within max_workers")
+        return
+    for role in roles:
+        if role not in ROLE_REGISTRY or not ROLE_REGISTRY[role]["read_only"]:
+            errors.append(f"{step_id} uses a non-review role: {role}")
+
+
 def _validate_steps(steps, limits, errors):
     if not isinstance(steps, list) or not steps or len(steps) > limits["max_steps"]:
         errors.append("steps must be a non-empty list within max_steps")
@@ -218,7 +251,7 @@ def _validate_steps(steps, limits, errors):
             if set(step) - {"id", "type", "role", "objective", "needs", "limits"}:
                 errors.append(f"{step_id} has unsupported fields for agent_task")
             role = step.get("role")
-            if role not in ROLE_REGISTRY:
+            if not isinstance(role, str) or role not in ROLE_REGISTRY:
                 errors.append(f"{step_id} uses an unregistered role")
             _text(step.get("objective"), MAX_OBJECTIVE, f"{step_id}.objective", errors)
             if "limits" in step:
@@ -226,19 +259,33 @@ def _validate_steps(steps, limits, errors):
         elif kind == "council_review":
             if set(step) - {"id", "type", "review_roles", "objective", "needs"}:
                 errors.append(f"{step_id} has unsupported fields for council_review")
-            roles = step.get("review_roles")
-            if (not isinstance(roles, list) or len(roles) < 2
-                    or len(roles) > limits["max_workers"] or len(set(roles)) != len(roles)):
-                errors.append(f"{step_id}.review_roles must list unique roles within max_workers")
-            else:
-                for role in roles:
-                    if role not in ROLE_REGISTRY or not ROLE_REGISTRY[role]["read_only"]:
-                        errors.append(f"{step_id} uses a non-review role: {role}")
+            _validate_review_roles(step_id, step.get("review_roles"), limits, errors)
             _text(step.get("objective"), MAX_OBJECTIVE, f"{step_id}.objective", errors)
+        elif kind == "review_cycle":
+            if set(step) - {"id", "type", "review_roles", "rework_role", "objective", "needs", "max_rounds", "limits"}:
+                errors.append(f"{step_id} has unsupported fields for review_cycle")
+            step_limits = limits
+            if "limits" in step and not _validate_limits(step["limits"], limits, f"{step_id}.limits", errors):
+                step_limits = limits
+            elif "limits" in step:
+                step_limits = step["limits"]
+            _validate_review_roles(step_id, step.get("review_roles"), step_limits, errors)
+            rework_role = step.get("rework_role")
+            if (not isinstance(rework_role, str) or rework_role not in ROLE_REGISTRY
+                    or ROLE_REGISTRY[rework_role]["read_only"]
+                    or "sandbox.write" not in ROLE_REGISTRY[rework_role]["capabilities"]):
+                errors.append(f"{step_id} uses a non-write rework role: {rework_role}")
+            rounds = step.get("max_rounds")
+            if type(rounds) is not int or not 1 <= rounds <= MAX_REVIEW_ROUNDS:
+                errors.append(f"{step_id}.max_rounds must be between 1 and {MAX_REVIEW_ROUNDS}")
+            _text(step.get("objective"), MAX_OBJECTIVE, f"{step_id}.objective", errors)
+            if not needs:
+                errors.append(f"{step_id} must depend on an upstream artifact producer")
         elif kind == "policy_action":
             if set(step) - {"id", "type", "kind", "target", "branch", "needs"}:
                 errors.append(f"{step_id} has unsupported fields for policy_action")
-            if step.get("kind") not in REGISTERED_ACTIONS:
+            kind_value = step.get("kind")
+            if not isinstance(kind_value, str) or kind_value not in REGISTERED_ACTIONS:
                 errors.append(f"{step_id} uses an unregistered action kind")
             if not isinstance(step.get("target"), str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", step["target"]):
                 errors.append(f"{step_id}.target is invalid")
@@ -257,13 +304,21 @@ def _validate_steps(steps, limits, errors):
                 errors.append(f"{step_id} depends on itself")
 
     for step_id, step in by_id.items():
-        if step.get("type") == "council_review":
+        if step.get("type") in ("council_review", "review_cycle"):
+            label = "council" if step.get("type") == "council_review" else "review_cycle"
             for dependency in dependencies.get(step_id, []):
                 target = by_id.get(dependency)
-                if target is not None and target.get("type") not in ("agent_task", "council_review"):
+                if target is not None and target.get("type") not in ("agent_task", "council_review", "review_cycle"):
                     errors.append(
-                        f"{step_id} council dependency {dependency} must be an agent_task or council_review step"
+                        f"{step_id} {label} dependency {dependency} must be an agent_task, council_review, or review_cycle step"
                     )
+        if step.get("type") == "review_cycle":
+            producers = [
+                dependency for dependency in dependencies.get(step_id, [])
+                if by_id.get(dependency, {}).get("type") in ARTIFACT_STEP_TYPES
+            ]
+            if len(producers) != 1:
+                errors.append(f"{step_id} review_cycle must depend on exactly one upstream artifact producer")
 
     # Kahn's algorithm both rejects cycles and states a deterministic order.
     order = []
@@ -278,6 +333,30 @@ def _validate_steps(steps, limits, errors):
             remaining.pop(key)
         for values in remaining.values():
             values.difference_update(ready)
+    review_cycles = [
+        step_id for step_id, step in by_id.items() if step.get("type") == "review_cycle"
+    ]
+    review_inputs = {}
+    for review_id in review_cycles:
+        producers = [
+            dependency for dependency in dependencies.get(review_id, [])
+            if by_id.get(dependency, {}).get("type") in ARTIFACT_STEP_TYPES
+        ]
+        if len(producers) == 1:
+            review_inputs[review_id] = producers[0]
+
+    def review_covers(review_id, producer_id):
+        current = review_inputs.get(review_id)
+        seen = set()
+        while isinstance(current, str) and current not in seen:
+            if current == producer_id:
+                return True
+            seen.add(current)
+            if by_id.get(current, {}).get("type") != "review_cycle":
+                return False
+            current = review_inputs.get(current)
+        return False
+
     for step_id, step in by_id.items():
         if step.get("type") == "policy_action":
             ancestors = set(dependencies.get(step_id, []))
@@ -290,6 +369,51 @@ def _validate_steps(steps, limits, errors):
                         frontier.append(parent)
             if not any(by_id.get(node, {}).get("type") == "agent_task" for node in ancestors):
                 errors.append(f"{step_id} has no upstream agent_task producer")
+            producers = [
+                dependency for dependency in dependencies.get(step_id, [])
+                if by_id.get(dependency, {}).get("type") in ARTIFACT_STEP_TYPES
+            ]
+            if len(producers) != 1:
+                errors.append(f"{step_id} policy_action must depend on exactly one upstream artifact producer")
+            else:
+                producer_id = producers[0]
+                root_id = producer_id
+                seen_chain = set()
+                while by_id.get(root_id, {}).get("type") == "review_cycle" and root_id not in seen_chain:
+                    seen_chain.add(root_id)
+                    parent_id = review_inputs.get(root_id)
+                    if not isinstance(parent_id, str):
+                        break
+                    root_id = parent_id
+                cycles = [
+                    review_id for review_id in review_cycles
+                    if review_covers(review_id, root_id)
+                ]
+                if cycles:
+                    terminals = [
+                        review_id for review_id in cycles
+                        if not any(
+                            other != review_id and review_covers(other, review_id)
+                            for other in cycles
+                        )
+                    ]
+                    if len(terminals) != 1:
+                        errors.append(
+                            f"{step_id} policy_action requires one terminal review_cycle chain for its artifact"
+                        )
+                    elif producer_id != terminals[0]:
+                        if by_id.get(producer_id, {}).get("type") == "review_cycle":
+                            errors.append(
+                                f"{step_id} policy_action must consume the terminal review_cycle result"
+                            )
+                        else:
+                            errors.append(
+                                f"{step_id} policy_action must consume the review_cycle result covering its artifact"
+                            )
+                else:
+                    errors.append(
+                        f"{step_id} policy_action requires one terminal review_cycle chain for its artifact"
+                    )
     return order
 
 
@@ -311,8 +435,12 @@ def validate_plan(plan, organization_limits=None):
         errors.append("origin must be template or synthesized")
     if origin == "template":
         template = plan.get("template")
-        template_key = (template.get("id"), template.get("version")) if isinstance(template, dict) else None
-        if template_key not in TEMPLATES:
+        if (not isinstance(template, dict) or not isinstance(template.get("id"), str)
+                or type(template.get("version")) is not int):
+            template_key = None
+        else:
+            template_key = (template["id"], template["version"])
+        if template_key is None or template_key not in TEMPLATES:
             errors.append("template must identify a registered template and version")
             definition = None
         elif plan.get("acceptance_required") is not False:
@@ -326,12 +454,12 @@ def validate_plan(plan, organization_limits=None):
             # A template cannot change steps, roles, dependencies, or gates; its
             # agent objectives carry the request's content and may vary.
             plan_shape = [
-                {k: v for k, v in step.items() if not (step.get("type") == "agent_task" and k == "objective")}
+                {k: v for k, v in step.items() if not (step.get("type") in ("agent_task", "review_cycle") and k == "objective")}
                 for step in (plan.get("steps") if isinstance(plan.get("steps"), list) else [])
                 if isinstance(step, dict)
             ]
             definition_shape = [
-                {k: v for k, v in step.items() if not (step.get("type") == "agent_task" and k == "objective")}
+                {k: v for k, v in step.items() if not (step.get("type") in ("agent_task", "review_cycle") and k == "objective")}
                 for step in definition["steps"]
             ]
             if plan_shape != definition_shape:
@@ -408,12 +536,21 @@ def synthesize_plan(request):
                 "objective": objective,
             },
             {
+                "id": "review",
+                "type": "review_cycle",
+                "review_roles": ["reviewer", "sre"],
+                "rework_role": "software_engineer",
+                "max_rounds": 2,
+                "objective": "Review the proposed change and revise blocking findings.",
+                "needs": ["implement"],
+            },
+            {
                 "id": "publish",
                 "type": "policy_action",
                 "kind": "git.publish_branch",
                 "target": "proof-main",
                 "branch": "ralph-proof",
-                "needs": ["implement"],
+                "needs": ["review"],
             },
         ],
         "limits": {

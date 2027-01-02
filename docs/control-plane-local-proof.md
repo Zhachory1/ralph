@@ -11,14 +11,17 @@ credentials, or remote deployment.
   decision validation. An explicit Tuff question answer must match the action,
   digest, question, and approving actor; standing approvals and free text are
   not authority.
-- `ralph_control/plans.py` — strict plan schema, role/step registries,
-  dependency/limit validation, one Feature Delivery template, and a fixture
-  planner for synthesized plans that require owner acceptance.
+- `ralph_control/plans.py` — strict plan schema, role/step registries
+  (including bounded `review_cycle`), dependency/limit validation, registered
+  Feature Delivery, ML Experiments, Incident Management, and Investigation/Spike
+  templates, and a fixture planner for synthesized plans that require owner
+  acceptance.
 - `ralph_control/store.py` and `migrations/` — PostgreSQL receipts, plans,
   artifacts, actions, question bindings, Tuff events, and execution receipts.
 - `ralph_control/workflows.py`, `activities.py`, `worker.py` — generic Temporal
   plan interpreter, parallel council-review fan-out with recorded findings,
-  gate child workflow, and separate control/agent/gate task queues.
+  bounded `review_cycle` review/rework with artifact-backed rework, gate child
+  workflow, and separate control/agent/gate task queues.
 - `ralph_control/tuff.py` — narrow Tuff MCP adapter for explicit questions,
   durable answers, comments, and marker reconciliation that requires the exact
   expected agent author, choices, and approval-card body. It fails closed on
@@ -91,22 +94,11 @@ queue names alone are not treated as an authorization boundary; the Docker
 sandbox has no host network, secret, or target mount, and the gate is the only
 component that can write the target.
 
-Submit a template plan and answer its question in Tuff:
-
-```sh
-.venv/bin/python -m ralph_control.proof submit --root "$RALPH_PROOF_ROOT" \
-  --category feature-delivery --objective "Local proof: change the proof artifact"
-# use the printed workflow_id
-.venv/bin/python -m ralph_control.proof questions --root "$RALPH_PROOF_ROOT" --workflow-id "$WORKFLOW"
-.venv/bin/python -m ralph_control.proof answer --root "$RALPH_PROOF_ROOT" \
-  --question-id "$QUESTION" --choice approve
-.venv/bin/python -m ralph_control.proof inspect --root "$RALPH_PROOF_ROOT" --workflow-id "$WORKFLOW"
-.venv/bin/python -m ralph_control.proof wait --root "$RALPH_PROOF_ROOT" --workflow-id "$WORKFLOW"
-```
-
-Use `--category unknown` for a synthesized plan. It first asks an explicit
-plan-acceptance question; after approval it runs the worker and asks a separate
-exact action question. Deny either question to verify no side effect.
+Before the first submission, complete the mandatory gateway and OpenCode
+worker setup in the next sections. All registered templates and synthesized
+plans now include a `review_cycle`, and fixture council mode rejects that
+review; the fixture worker remains for deterministic runner and gate tests, not
+end-to-end submissions.
 
 ## Model gateway boundary
 
@@ -216,11 +208,12 @@ bundle was fetched and inspected. The temporary exported key, gateway token,
 process, and test artifacts were deleted after the test; the stored OpenCode
 credential was not changed.
 
-## OpenCode worker setup for council templates
+## Mandatory OpenCode worker setup
 
 Fixture mode is deliberately rejected for artifact-backed council reviews and
-for any council in a publish-bound plan, so the ML Experiments and
-Investigation/Spike templates require the OpenCode worker path. Do not weaken
+for any review in a publish-bound plan, so all four registered templates now
+require the OpenCode worker path for their review or review_cycle steps. The
+fixture worker remains for deterministic runner and gate tests. Do not weaken
 that rejection; configure the real worker instead:
 
 1. Start the gateway container, its `$EGRESS` network, and the internal
@@ -311,24 +304,41 @@ that rejection; configure the real worker instead:
 
    Keep the control and gate workers running from their own env files. Submit
    only after the restarted agent worker is connected to Temporal.
-5. Submit the template and inspect the run as usual:
 
-   ```sh
-   .venv/bin/python -m ralph_control.proof submit --root "$RALPH_PROOF_ROOT" \
-     --category ml-experiment --objective "Local proof: evaluate the change"
-   .venv/bin/python -m ralph_control.proof submit --root "$RALPH_PROOF_ROOT" \
-     --category investigation-spike --objective "Local proof: investigate the job"
-   ```
+For the publishing templates, the review_cycle reviewers receive the implement
+commit extracted from its verified bundle at `/review/implement/` read-only.
+Blocking findings trigger a bounded rework assignment with the prior revision
+mounted read-only at `/prior/implement/`; unresolved blocking findings halt the
+gate, and publication consumes only the terminal review_cycle result. Missing or
+tampered artifacts fail before publication. For Investigation/Spike, the
+researcher reads staged evidence at `/inputs` and writes only findings to
+`RESULT.md`; its review council inspects that evidence artifact at
+`/review/implement/`. The OpenCode-backed template path is covered by control
+tests for artifact mounts, read-only role mounts, evidence staging, fixture
+rejection, bounded review cycles, and template ordering; a separate paid live
+model run is still required before claiming live template execution.
 
-For ML Experiments, the council reviewers receive the implement commit extracted
-from its verified bundle at `/review/implement/` read-only; missing or tampered
-artifacts fail before publication, and any blocking finding halts the gate.
-For Investigation/Spike, the researcher reads staged evidence at `/inputs` and
-writes only findings to `RESULT.md`; its review council inspects that evidence
-artifact at `/review/implement/`. The OpenCode-backed template path is covered
-by control tests for artifact mounts, read-only role mounts, evidence staging,
-fixture rejection, and template ordering; a separate paid live model run is
-still required before claiming live template execution.
+## Submit and approve a run
+
+After the gateway and restarted OpenCode agent worker are ready, submit a
+template plan and answer its question in Tuff:
+
+```sh
+.venv/bin/python -m ralph_control.proof submit --root "$RALPH_PROOF_ROOT" \
+  --category feature-delivery --objective "Local proof: change the proof artifact"
+# use the printed workflow_id
+.venv/bin/python -m ralph_control.proof questions --root "$RALPH_PROOF_ROOT" --workflow-id "$WORKFLOW"
+.venv/bin/python -m ralph_control.proof answer --root "$RALPH_PROOF_ROOT" \
+  --question-id "$QUESTION" --choice approve
+.venv/bin/python -m ralph_control.proof inspect --root "$RALPH_PROOF_ROOT" --workflow-id "$WORKFLOW"
+.venv/bin/python -m ralph_control.proof wait --root "$RALPH_PROOF_ROOT" --workflow-id "$WORKFLOW"
+```
+
+Other templates use the same command with `--category ml-experiment`,
+`--category incident-management`, or `--category investigation-spike`.
+Use `--category unknown` for a synthesized plan. It first asks an explicit
+plan-acceptance question; after approval it runs the worker and asks a separate
+exact action question. Deny either question to verify no side effect.
 
 ## Checks run locally
 

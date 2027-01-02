@@ -1,0 +1,225 @@
+"""Bounded review/rework cycles and artifact-backed rework prompts."""
+
+from pathlib import Path
+import unittest
+
+from ralph_control.activities import _plan_question
+from ralph_control.opencode_runner import _assignment_prompt, _docker_command
+from ralph_control.plans import PlanValidationError, plan_digest, synthesize_plan, validate_plan
+from ralph_control.workflows import (
+    _blocking_findings, _council_artifact_refs, _policy_artifact_producer, _rework_objective,
+)
+
+
+def cycle_plan():
+    plan = synthesize_plan({
+        "source": "tuff", "source_key": "cycle-1", "objective": "Ship a reviewed feature",
+    })
+    plan["steps"] = [
+        {
+            "id": "implement", "type": "agent_task", "role": "software_engineer",
+            "objective": "Implement the feature",
+        },
+        {
+            "id": "review", "type": "review_cycle",
+            "review_roles": ["reviewer", "sre"],
+            "rework_role": "software_engineer",
+            "max_rounds": 2,
+            "objective": "Review and revise the feature",
+            "needs": ["implement"],
+        },
+        {
+            "id": "publish", "type": "policy_action", "kind": "git.publish_branch",
+            "target": "proof-main", "branch": "ralph-proof", "needs": ["review"],
+        },
+    ]
+    plan["limits"] = {
+        "max_steps": 4, "max_attempts": 2, "max_workers": 2, "max_spend_cents": 100,
+    }
+    return plan
+
+
+class ReviewCycleTests(unittest.TestCase):
+    def test_valid_bounded_review_cycle_orders_before_publish(self):
+        plan = cycle_plan()
+        order = validate_plan(plan)
+        self.assertEqual(order, ["implement", "review", "publish"])
+        row = {"plan": plan, "plan_digest": plan_digest(plan)}
+        card = _plan_question(row)
+        self.assertIn("review: review_cycle rework_role=software_engineer", card)
+        self.assertIn("review_roles=reviewer,sre", card)
+        self.assertIn("max_rounds=2", card)
+        self.assertIn("objective=Review and revise the feature", card)
+
+    def test_review_cycle_rejects_bad_roles_rounds_and_inputs(self):
+        bad = cycle_plan()
+        bad["steps"][1]["rework_role"] = "sre"
+        with self.assertRaisesRegex(PlanValidationError, "non-write rework role"):
+            validate_plan(bad)
+
+        bad = cycle_plan()
+        bad["steps"][1]["max_rounds"] = 4
+        with self.assertRaisesRegex(PlanValidationError, "max_rounds"):
+            validate_plan(bad)
+
+        bad = cycle_plan()
+        bad["steps"][1]["review_roles"] = ["reviewer", "software_engineer"]
+        with self.assertRaisesRegex(PlanValidationError, "non-review role"):
+            validate_plan(bad)
+
+        bad = cycle_plan()
+        bad["steps"][1]["needs"] = []
+        with self.assertRaisesRegex(PlanValidationError, "upstream artifact producer"):
+            validate_plan(bad)
+
+        bad = cycle_plan()
+        bad["steps"].insert(1, {
+            "id": "implement_two", "type": "agent_task", "role": "software_engineer",
+            "objective": "Duplicate producer",
+        })
+        bad["steps"][2]["needs"] = ["implement", "implement_two"]
+        with self.assertRaisesRegex(PlanValidationError, "exactly one upstream artifact producer"):
+            validate_plan(bad)
+
+        bad = cycle_plan()
+        bad["steps"][2]["needs"] = ["implement"]
+        bad["steps"][1]["needs"] = ["publish"]
+        with self.assertRaisesRegex(PlanValidationError, "review_cycle dependency"):
+            validate_plan(bad)
+
+        bad = cycle_plan()
+        bad["steps"][1]["limits"] = {
+            "max_steps": 4, "max_attempts": 2, "max_workers": 1, "max_spend_cents": 100,
+        }
+        with self.assertRaisesRegex(PlanValidationError, "within max_workers"):
+            validate_plan(bad)
+
+        bad = cycle_plan()
+        bad["steps"][2]["needs"] = ["implement", "review"]
+        with self.assertRaisesRegex(PlanValidationError, "exactly one upstream artifact producer"):
+            validate_plan(bad)
+
+        bad = cycle_plan()
+        bad["steps"][2]["needs"] = ["implement"]
+        with self.assertRaisesRegex(PlanValidationError, "must consume the review_cycle result"):
+            validate_plan(bad)
+
+        bad = cycle_plan()
+        bad["steps"].insert(2, {
+            "id": "audit", "type": "review_cycle", "review_roles": ["reviewer", "sre"],
+            "rework_role": "software_engineer", "max_rounds": 1,
+            "objective": "Audit the first review", "needs": ["review"],
+        })
+        with self.assertRaisesRegex(PlanValidationError, "terminal review_cycle result"):
+            validate_plan(bad)
+
+        bad = cycle_plan()
+        bad["steps"].insert(2, {
+            "id": "parallel_review", "type": "review_cycle",
+            "review_roles": ["reviewer", "cfo"], "rework_role": "software_engineer",
+            "max_rounds": 1, "objective": "Parallel review", "needs": ["implement"],
+        })
+        with self.assertRaisesRegex(PlanValidationError, "one terminal review_cycle chain"):
+            validate_plan(bad)
+
+        bad = cycle_plan()
+        bad["steps"] = [
+            {"id": "implement", "type": "agent_task", "role": "software_engineer",
+             "objective": "Implement without review"},
+            {"id": "publish", "type": "policy_action", "kind": "git.publish_branch",
+             "target": "proof-main", "branch": "ralph-proof", "needs": ["implement"]},
+        ]
+        with self.assertRaisesRegex(PlanValidationError, "one terminal review_cycle chain"):
+            validate_plan(bad)
+
+        bad = cycle_plan()
+        bad["steps"][0]["role"] = {"unexpected": "object"}
+        with self.assertRaisesRegex(PlanValidationError, "unregistered role"):
+            validate_plan(bad)
+
+        bad = cycle_plan()
+        bad["steps"][1]["review_roles"] = ["reviewer", {"unexpected": "object"}]
+        with self.assertRaisesRegex(PlanValidationError, "review_roles must contain role names"):
+            validate_plan(bad)
+
+        bad = cycle_plan()
+        bad["steps"][1]["rework_role"] = []
+        with self.assertRaisesRegex(PlanValidationError, "non-write rework role"):
+            validate_plan(bad)
+
+        bad = cycle_plan()
+        bad["steps"][2]["kind"] = {}
+        with self.assertRaisesRegex(PlanValidationError, "unregistered action kind"):
+            validate_plan(bad)
+
+        bad = cycle_plan()
+        bad["origin"] = "template"
+        bad["acceptance_required"] = False
+        bad["template"] = {"id": {"unexpected": "object"}, "version": 1}
+        with self.assertRaisesRegex(PlanValidationError, "registered template"):
+            validate_plan(bad)
+
+    def test_policy_action_uses_only_the_single_reviewed_artifact(self):
+        artifact = {"commit": "a" * 40, "artifact_digest": "b" * 64, "artifact_file": "b" * 64 + ".bundle"}
+        reworked = {"commit": "c" * 40, "artifact_digest": "d" * 64, "artifact_file": "d" * 64 + ".bundle"}
+        steps = {
+            "implement": {"type": "agent_task"},
+            "review": {"type": "review_cycle"},
+            "publish": {"type": "policy_action"},
+        }
+        ambiguous = {"needs": ["implement", "review"]}
+        self.assertIsNone(_policy_artifact_producer(
+            ambiguous, steps, {"implement": artifact, "review": reworked},
+        ))
+        self.assertEqual(_policy_artifact_producer(
+            {"needs": ["review"]}, steps, {"implement": artifact, "review": reworked},
+        ), reworked)
+        self.assertIsNone(_policy_artifact_producer({"needs": ["review"]}, steps, {}))
+
+    def test_rework_objective_is_bounded_and_uses_blocking_findings_only(self):
+        findings = [
+            {"role": "reviewer", "finding": "Missing regression test", "blocking": True},
+            {"role": "sre", "finding": "Nice to have note", "blocking": False},
+            {"role": "sre", "finding": "Unsafe deploy path\nwith newline", "blocking": True},
+        ]
+        self.assertEqual(len(_blocking_findings(findings)), 2)
+        objective = _rework_objective("Ship it", findings)
+        self.assertIn("Missing regression test", objective)
+        self.assertIn("Unsafe deploy path with newline", objective)
+        self.assertNotIn("Nice to have note", objective)
+        self.assertLessEqual(len(objective), 2000)
+        bounded = _rework_objective("x" * 2000, [
+            {"role": "reviewer", "finding": "y" * 4000, "blocking": True},
+        ])
+        self.assertLessEqual(len(bounded), 2000)
+        self.assertIn("y" * 320, bounded)
+
+    def test_review_cycle_artifact_refs_accept_agent_and_cycle_producers(self):
+        artifact = {"commit": "a" * 40, "artifact_digest": "b" * 64, "artifact_file": "b" * 64 + ".bundle"}
+        steps = {
+            "implement": {"type": "agent_task"},
+            "review": {"type": "review_cycle"},
+            "audit": {"type": "review_cycle"},
+        }
+        refs, missing = _council_artifact_refs(
+            {"needs": ["review"]}, steps, {"review": artifact},
+        )
+        self.assertEqual((refs, missing), ({"review": artifact}, []))
+        refs, missing = _council_artifact_refs(
+            {"needs": ["implement", "review"]}, steps, {"implement": artifact},
+        )
+        self.assertEqual((refs, missing), ({"implement": artifact}, ["review"]))
+
+    def test_rework_prompt_and_mount_expose_prior_artifact_read_only(self):
+        prompt = _assignment_prompt("software_engineer", "Revise it", False, prior_artifacts=True)
+        self.assertIn("/prior/<step-id>/", prompt)
+        command = " ".join(_docker_command(
+            Path("/tmp/w"), Path("/tmp/c"), "obj", "img", "ralph-worker-x", "none", "true",
+            prompt=prompt, extra_mounts=[(Path("/tmp/prior"), "/prior")],
+        ))
+        self.assertIn("/tmp/prior:/prior:ro", command)
+        self.assertIn("/prior/<step-id>/", command)
+
+
+if __name__ == "__main__":
+    unittest.main()

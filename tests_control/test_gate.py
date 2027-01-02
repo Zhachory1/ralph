@@ -10,6 +10,7 @@ import unittest
 
 from ralph_control.contracts import action_digest, action_question_marker, make_action, validate_action
 from ralph_control.gate import Gate, GateError
+from ralph_control.plans import synthesize_plan
 from ralph_control.tuff import TuffError
 
 
@@ -36,9 +37,13 @@ def make_commit(repo, content="proof"):
 class FakeStore:
     def __init__(self):
         self.requests = {"run-1": {"work_item_ref": "task-1"}}
+        self.plans = {}
         self.actions = {}
         self.question_markers = {}
         self.receipts = {}
+
+    def get_plan(self, run_id):
+        return self.plans.get(run_id)
 
     def create_action(self, descriptor, destination, destination_digest_value):
         validate_action(descriptor)
@@ -103,6 +108,17 @@ class FakeStore:
             if decision is not None:
                 row["decision"] = decision
         return row
+
+    def block_if_pre_publish(self, action_id, error, decision=None):
+        row = self.actions[action_id]
+        if (row["state"] in ("prepared", "asking", "approved")
+                or (row["state"] == "executing" and row.get("execution_phase") == "claimed")):
+            row["state"] = "blocked"
+            row["last_error"] = error
+            if decision is not None:
+                row["decision"] = decision
+            return row
+        return None
 
     def claim_execution(self, action_id, token):
         row = self.actions[action_id]
@@ -203,6 +219,9 @@ class GateTests(unittest.TestCase):
         self.bundle = bundle_dir / (self.digest + ".bundle")
         self.bundle.write_bytes(result.stdout)
         self.store = FakeStore()
+        self.store.plans["run-1"] = {"plan": synthesize_plan({
+            "source": "tuff", "source_key": "gate-run", "objective": "Publish the proof artifact",
+        })}
         self.adapter = FakeAdapter()
         self.gate = Gate(self.store, lambda task_id: self.adapter,
                          self.artifact_root,
@@ -240,6 +259,243 @@ class GateTests(unittest.TestCase):
         replay = self.gate.execute_action(descriptor["action_id"])
         self.assertEqual(replay["state"], "succeeded")
         self.assertEqual(replay["attempts"], 1)
+
+    def test_legacy_unreviewed_plan_cannot_prepare_or_publish(self):
+        legacy = copy.deepcopy(self.store.plans["run-1"]["plan"])
+        legacy["steps"] = [
+            {"id": "implement", "type": "agent_task", "role": "software_engineer",
+             "objective": "Implement"},
+            {"id": "publish", "type": "policy_action", "kind": "git.publish_branch",
+             "target": "proof-main", "branch": "ralph-proof", "needs": ["implement"]},
+        ]
+        self.store.plans["run-1"] = {"plan": legacy}
+        descriptor = self.descriptor()
+        prepared = self.gate.prepare_action(descriptor)
+        self.assertEqual(prepared["state"], "blocked")
+        self.assertIn("replanning", prepared["error"])
+        self.assertEqual(self.adapter.asked, [])
+        ref = git("--git-dir", str(self.bare), "rev-parse", "--verify", "refs/heads/ralph-proof")
+        self.assertNotEqual(ref.returncode, 0)
+
+    def test_legacy_unreviewed_plan_blocks_already_approved_action(self):
+        descriptor = self.descriptor()
+        self.gate.prepare_action(descriptor)
+        self.approve(descriptor["action_id"])
+        self.assertEqual(self.gate.poll_action(descriptor["action_id"])["state"], "approved")
+        legacy = copy.deepcopy(self.store.plans["run-1"]["plan"])
+        legacy["steps"] = [
+            {"id": "implement", "type": "agent_task", "role": "software_engineer",
+             "objective": "Implement"},
+            {"id": "publish", "type": "policy_action", "kind": "git.publish_branch",
+             "target": "proof-main", "branch": "ralph-proof", "needs": ["implement"]},
+        ]
+        self.store.plans["run-1"] = {"plan": legacy}
+        with self.assertRaisesRegex(GateError, "replanning"):
+            self.gate.execute_action(descriptor["action_id"])
+        ref = git("--git-dir", str(self.bare), "rev-parse", "--verify", "refs/heads/ralph-proof")
+        self.assertNotEqual(ref.returncode, 0)
+        self.assertEqual(self.store.actions[descriptor["action_id"]]["state"], "blocked")
+
+    def test_missing_plan_blocks_preparation_and_asking(self):
+        self.store.plans.clear()
+        descriptor = self.descriptor()
+        prepared = self.gate.prepare_action(descriptor)
+        self.assertEqual(prepared["state"], "blocked")
+        self.assertIn("plan is missing", prepared["error"])
+        self.assertEqual(self.adapter.asked, [])
+
+    def test_legacy_plan_blocks_asking_with_replanning_reason(self):
+        descriptor = self.descriptor()
+        self.gate.prepare_action(descriptor)
+        legacy = copy.deepcopy(self.store.plans["run-1"]["plan"])
+        legacy["steps"] = [
+            {"id": "implement", "type": "agent_task", "role": "software_engineer",
+             "objective": "Implement"},
+            {"id": "publish", "type": "policy_action", "kind": "git.publish_branch",
+             "target": "proof-main", "branch": "ralph-proof", "needs": ["implement"]},
+        ]
+        self.store.plans["run-1"] = {"plan": legacy}
+        polled = self.gate.poll_action(descriptor["action_id"])
+        self.assertEqual(polled["state"], "blocked")
+        self.assertIn("replanning", polled["error"])
+
+    def test_legacy_plan_preserves_in_progress_reconciliation_state(self):
+        descriptor = self.descriptor()
+        action_id = descriptor["action_id"]
+        self.gate.prepare_action(descriptor)
+        self.approve(action_id)
+        self.gate.poll_action(action_id)
+        legacy = copy.deepcopy(self.store.plans["run-1"]["plan"])
+        legacy["steps"] = [
+            {"id": "implement", "type": "agent_task", "role": "software_engineer",
+             "objective": "Implement"},
+            {"id": "publish", "type": "policy_action", "kind": "git.publish_branch",
+             "target": "proof-main", "branch": "ralph-proof", "needs": ["implement"]},
+        ]
+        self.store.plans["run-1"] = {"plan": legacy}
+        self.assertIsNotNone(self.store.claim_execution(action_id, "live-token"))
+        self.assertIsNotNone(self.store.mark_publishing(action_id, "live-token"))
+        with self.assertRaisesRegex(GateError, "already in progress or outcome is unknown"):
+            self.gate.execute_action(action_id)
+        row = self.store.actions[action_id]
+        self.assertEqual(row["state"], "executing")
+        self.assertEqual(row["execution_phase"], "publishing")
+        self.assertEqual(row["execution_token"], "live-token")
+        ref = git("--git-dir", str(self.bare), "rev-parse", "--verify", "refs/heads/ralph-proof")
+        self.assertNotEqual(ref.returncode, 0)
+
+    def test_legacy_plan_prepare_reentry_preserves_publishing(self):
+        descriptor = self.descriptor()
+        action_id = descriptor["action_id"]
+        self.gate.prepare_action(descriptor)
+        self.approve(action_id)
+        self.gate.poll_action(action_id)
+        legacy = copy.deepcopy(self.store.plans["run-1"]["plan"])
+        legacy["steps"] = [
+            {"id": "implement", "type": "agent_task", "role": "software_engineer",
+             "objective": "Implement"},
+            {"id": "publish", "type": "policy_action", "kind": "git.publish_branch",
+             "target": "proof-main", "branch": "ralph-proof", "needs": ["implement"]},
+        ]
+        self.store.plans["run-1"] = {"plan": legacy}
+        self.assertIsNotNone(self.store.claim_execution(action_id, "live-token"))
+        self.assertIsNotNone(self.store.mark_publishing(action_id, "live-token"))
+        reentered = self.gate.prepare_action(descriptor)
+        self.assertEqual(reentered["state"], "executing")
+        self.assertEqual(reentered["execution_phase"], "publishing")
+        row = self.store.actions[action_id]
+        self.assertEqual(row["state"], "executing")
+        self.assertEqual(row["execution_token"], "live-token")
+
+    def test_legacy_plan_block_race_to_publishing_is_not_overwritten(self):
+        descriptor = self.descriptor()
+        action_id = descriptor["action_id"]
+        self.gate.prepare_action(descriptor)
+        self.approve(action_id)
+        self.gate.poll_action(action_id)
+        legacy = copy.deepcopy(self.store.plans["run-1"]["plan"])
+        legacy["steps"] = [
+            {"id": "implement", "type": "agent_task", "role": "software_engineer",
+             "objective": "Implement"},
+            {"id": "publish", "type": "policy_action", "kind": "git.publish_branch",
+             "target": "proof-main", "branch": "ralph-proof", "needs": ["implement"]},
+        ]
+        self.store.plans["run-1"] = {"plan": legacy}
+
+        def race_to_publishing(target_id, reason):
+            row = self.store.actions[target_id]
+            row["state"] = "executing"
+            row["execution_phase"] = "publishing"
+            row["execution_token"] = "race-token"
+            return None
+
+        self.store.block_if_pre_publish = race_to_publishing
+        with self.assertRaisesRegex(GateError, "already in progress"):
+            self.gate.execute_action(action_id)
+        row = self.store.actions[action_id]
+        self.assertEqual(row["state"], "executing")
+        self.assertEqual(row["execution_phase"], "publishing")
+        self.assertEqual(row["execution_token"], "race-token")
+        ref = git("--git-dir", str(self.bare), "rev-parse", "--verify", "refs/heads/ralph-proof")
+        self.assertNotEqual(ref.returncode, 0)
+
+    def test_gate_summary_hides_raw_internal_errors(self):
+        descriptor = self.descriptor()
+        self.gate.prepare_action(descriptor)
+        row = self.store.actions[descriptor["action_id"]]
+        row["last_error"] = "fatal: '/private/host/secret/path' git timeout args --token=secret"
+        summary = self.gate._summary(row)
+        self.assertNotIn("/private/host/secret", str(summary))
+        self.assertNotIn("secret", str(summary).lower())
+        self.assertIn("inspect gate logs", summary["error"])
+
+    def _race_to_publishing(self, target_id, reason, decision=None):
+        row = self.store.actions[target_id]
+        row["state"] = "executing"
+        row["execution_phase"] = "publishing"
+        row["execution_token"] = "race-token"
+        return None
+
+    def test_destination_drift_block_race_preserves_publishing(self):
+        descriptor = self.descriptor()
+        action_id = descriptor["action_id"]
+        self.gate.prepare_action(descriptor)
+        self.approve(action_id)
+        self.gate.poll_action(action_id)
+        other = Path(self.tmp.name) / "other.git"
+        git("init", "--bare", "-q", str(other))
+        self.gate.targets["proof-main"]["remote"] = str(other)
+        self.store.block_if_pre_publish = self._race_to_publishing
+        with self.assertRaisesRegex(GateError, "already in progress"):
+            self.gate.execute_action(action_id)
+        row = self.store.actions[action_id]
+        self.assertEqual(row["state"], "executing")
+        self.assertEqual(row["execution_phase"], "publishing")
+        self.assertEqual(row["execution_token"], "race-token")
+
+    def test_ref_drift_block_race_preserves_publishing(self):
+        descriptor = self.descriptor()
+        action_id = descriptor["action_id"]
+        self.gate.prepare_action(descriptor)
+        self.approve(action_id)
+        self.gate.poll_action(action_id)
+        scratch = Path(self.tmp.name) / "drift"
+        git("init", "-q", "-b", "main", str(scratch))
+        git("config", "user.name", "Other", cwd=scratch)
+        git("config", "user.email", "other@example.invalid", cwd=scratch)
+        (scratch / "OTHER.md").write_text("other", encoding="utf-8")
+        git("add", "OTHER.md", cwd=scratch)
+        git("commit", "-q", "-m", "other", cwd=scratch)
+        git("push", "-q", str(self.bare), "HEAD:refs/heads/ralph-proof", cwd=scratch)
+        self.store.block_if_pre_publish = self._race_to_publishing
+        with self.assertRaisesRegex(GateError, "already in progress"):
+            self.gate.execute_action(action_id)
+        row = self.store.actions[action_id]
+        self.assertEqual(row["state"], "executing")
+        self.assertEqual(row["execution_phase"], "publishing")
+        self.assertEqual(row["execution_token"], "race-token")
+
+    def test_live_approval_recheck_block_race_preserves_publishing(self):
+        descriptor = self.descriptor()
+        action_id = descriptor["action_id"]
+        self.gate.prepare_action(descriptor)
+        self.approve(action_id)
+        self.gate.poll_action(action_id)
+        qid = self.store.actions[action_id]["question_id"]
+        self.adapter.answers[qid] = {
+            "question_id": qid, "answered": True, "label": "Deny", "text": None,
+            "answered_by": "owner", "answered_by_name": "Owner",
+        }
+        self.store.block_if_pre_publish = self._race_to_publishing
+        with self.assertRaisesRegex(GateError, "already in progress"):
+            self.gate.execute_action(action_id)
+        row = self.store.actions[action_id]
+        self.assertEqual(row["state"], "executing")
+        self.assertEqual(row["execution_phase"], "publishing")
+        self.assertEqual(row["execution_token"], "race-token")
+        ref = git("--git-dir", str(self.bare), "rev-parse", "--verify", "refs/heads/ralph-proof")
+        self.assertNotEqual(ref.returncode, 0)
+
+    def test_legacy_plan_still_reconciles_remote_commit_without_second_push(self):
+        descriptor = self.descriptor()
+        action_id = descriptor["action_id"]
+        self.gate.prepare_action(descriptor)
+        self.approve(action_id)
+        self.gate.poll_action(action_id)
+        git("-C", str(Path(self.tmp.name) / "source"), "push", "-q", str(self.bare),
+            "HEAD:refs/heads/ralph-proof")
+        legacy = copy.deepcopy(self.store.plans["run-1"]["plan"])
+        legacy["steps"] = [
+            {"id": "implement", "type": "agent_task", "role": "software_engineer",
+             "objective": "Implement"},
+            {"id": "publish", "type": "policy_action", "kind": "git.publish_branch",
+             "target": "proof-main", "branch": "ralph-proof", "needs": ["implement"]},
+        ]
+        self.store.plans["run-1"] = {"plan": legacy}
+        result = self.gate.execute_action(action_id)
+        self.assertEqual(result["state"], "succeeded")
+        ref = git("--git-dir", str(self.bare), "rev-parse", "refs/heads/ralph-proof")
+        self.assertEqual(ref.stdout.strip(), self.commit)
 
     def test_denial_does_not_publish(self):
         descriptor = self.descriptor()

@@ -11,7 +11,10 @@ import uuid
 
 from temporalio import activity
 
-from .contracts import canonical_json, sha256_text, validate_action, validate_decision
+from .contracts import (
+    action_digest, canonical_json, public_gate_error, sha256_text, validate_action, validate_decision,
+)
+from .plans import PlanValidationError, validate_plan
 from .store import Store
 from .tuff import TuffAdapter, TuffClient
 
@@ -94,12 +97,57 @@ class Gate:
             raise GateError("request not found for action")
         return self.tuff_factory(request["work_item_ref"])
 
+    def _plan_block_reason(self, descriptor):
+        try:
+            plan_row = self.store.get_plan(descriptor["run_id"])
+        except AttributeError:
+            plan_row = None
+        plan = plan_row.get("plan") if isinstance(plan_row, dict) else None
+        if not isinstance(plan, dict):
+            return "action plan is missing; replanning required before publication"
+        try:
+            validate_plan(plan)
+        except PlanValidationError:
+            return "action plan requires replanning before publication"
+        return None
+
+    def _block_action(self, descriptor, reason):
+        existing = self.store.get_action(descriptor["action_id"])
+        if existing is not None:
+            row = self.store.block_if_pre_publish(descriptor["action_id"], reason)
+            if row is None:
+                row = self.store.get_action(descriptor["action_id"])
+            summary = self._summary(row)
+            if summary.get("state") == "blocked":
+                summary["error"] = public_gate_error(reason)
+            return summary
+        return {
+            "action_id": descriptor["action_id"],
+            "state": "blocked",
+            "question_id": None,
+            "descriptor_digest": action_digest(descriptor),
+            "destination": None,
+            "destination_digest": None,
+            "execution_phase": None,
+            "decision": None,
+            "result": None,
+            "attempts": 0,
+            "error": public_gate_error(reason),
+        }
+
     def prepare_action(self, descriptor):
         validate_action(descriptor)
+        plan_block = self._plan_block_reason(descriptor)
+        if plan_block is not None:
+            return self._block_action(descriptor, plan_block)
         destination, destination_digest = self._resolve_destination(descriptor)
         existing = self.store.get_action(descriptor["action_id"])
         if existing is not None and existing.get("destination_digest") != destination_digest:
-            self.store.mark_blocked(descriptor["action_id"], "destination mapping changed after action was prepared")
+            blocked = self.store.block_if_pre_publish(
+                descriptor["action_id"], "destination mapping changed after action was prepared",
+            )
+            if blocked is None:
+                return self._summary(self.store.get_action(descriptor["action_id"]))
             raise GateError("destination mapping changed after action was prepared")
         row = self.store.create_action(descriptor, destination, destination_digest)
         action_id = row["action_id"]
@@ -137,6 +185,7 @@ class Gate:
             "decision": row.get("decision"),
             "result": row.get("result"),
             "attempts": row.get("attempts", 0),
+            "error": public_gate_error(row.get("last_error")) if row.get("last_error") else None,
         }
 
     def _decision_binding(self, row):
@@ -155,6 +204,12 @@ class Gate:
             raise GateError("action not found")
         if row["state"] != "asking":
             return self._summary(row)
+        plan_block = self._plan_block_reason(row["descriptor"])
+        if plan_block is not None:
+            blocked = self.store.block_if_pre_publish(action_id, plan_block)
+            if blocked is None:
+                blocked = self.store.get_action(action_id)
+            return self._summary(blocked)
         adapter = self._adapter(row["descriptor"])
         answer = adapter.get_answer(row["question_id"])
         if answer.get("answered") is True or answer.get("closed") or answer.get("closed_why"):
@@ -204,8 +259,15 @@ class Gate:
         answer = adapter.get_answer(row["question_id"])
         outcome = validate_decision(descriptor, self._decision_binding(row), answer)
         if outcome != "approve":
-            self.store.mark_blocked(action_id, "approval is no longer valid", answer)
-            raise GateError("approval is no longer valid")
+            blocked = self.store.block_if_pre_publish(
+                action_id, "approval is no longer valid", decision=answer,
+            )
+            if blocked is not None:
+                raise GateError("approval is no longer valid")
+            latest = self.store.get_action(action_id)
+            if latest is not None and latest["state"] == "succeeded":
+                return
+            raise GateError("publish is already in progress or outcome is unknown")
 
     def execute_action(self, action_id):
         row = self.store.get_action(action_id)
@@ -220,8 +282,15 @@ class Gate:
 
         destination, destination_digest = self._resolve_destination(descriptor)
         if destination_digest != row["destination_digest"] or destination != row["destination"]:
-            self.store.mark_blocked(action_id, "destination mapping changed after approval")
-            raise GateError("destination mapping changed after approval")
+            blocked = self.store.block_if_pre_publish(
+                action_id, "destination mapping changed after approval",
+            )
+            if blocked is not None:
+                raise GateError("destination mapping changed after approval")
+            latest = self.store.get_action(action_id)
+            if latest is not None and latest["state"] == "succeeded":
+                return self._summary(latest)
+            raise GateError("publish is already in progress or outcome is unknown")
         remote = destination["remote"]
         ref = destination["ref"]
         revision = descriptor["revision"]
@@ -230,12 +299,31 @@ class Gate:
         if current == revision:
             return self._succeed(row, destination)
         if current is not None:
-            self.store.mark_blocked(action_id, "target ref changed after approval")
-            raise GateError("target ref changed after approval")
+            blocked = self.store.block_if_pre_publish(
+                action_id, "target ref changed after approval",
+            )
+            if blocked is not None:
+                raise GateError("target ref changed after approval")
+            latest = self.store.get_action(action_id)
+            if latest is not None and latest["state"] == "succeeded":
+                return self._summary(latest)
+            raise GateError("publish is already in progress or outcome is unknown")
         if row["state"] == "outcome_unknown":
             raise GateError("prior publish outcome is unknown; manual reconciliation required")
         if row["state"] == "executing" and row.get("execution_phase") != "claimed":
             raise GateError("publish is already in progress or outcome is unknown")
+
+        plan_block = self._plan_block_reason(descriptor)
+        if plan_block is not None:
+            blocked = self.store.block_if_pre_publish(action_id, plan_block)
+            if blocked is None:
+                latest = self.store.get_action(action_id)
+                if latest is not None and latest["state"] == "succeeded":
+                    return self._summary(latest)
+                if latest is not None and latest["state"] == "blocked":
+                    raise GateError(plan_block)
+                raise GateError("publish is already in progress or outcome is unknown")
+            raise GateError(plan_block)
 
         # Both a fresh execution and takeover of an unpublished claim require
         # a fresh server-side answer check.

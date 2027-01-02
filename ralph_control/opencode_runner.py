@@ -46,15 +46,21 @@ def opencode_config(base_url, model_id):
     }, indent=2)
 
 
-def _assignment_prompt(role, objective, read_only):
+def _assignment_prompt(role, objective, read_only, prior_artifacts=False):
+    prior_line = (
+        "Read-only prior artifact revisions are mounted at /prior/<step-id>/. "
+        "Inspect them before writing the revised RESULT.md.\n"
+        if prior_artifacts else ""
+    )
     if read_only:
         return ("You are acting in the read-only role: " + role + ".\n"
                 "Authorized project/evidence inputs are mounted read-only at /inputs. "
                 "Do not modify project or input files. Inspect the mounted inputs and write only "
                 "your findings/evidence to RESULT.md in the current workspace.\n"
-                "Assignment objective: " + objective + "\nKeep the file short and finish.")
-    return ("You are acting as role: " + role + ".\n"
-            "Edit RESULT.md in the current workspace so it clearly states this assignment objective: "
+                + prior_line
+                + "Assignment objective: " + objective + "\nKeep the file short and finish.")
+    return ("You are acting as role: " + role + ".\n" + prior_line
+            + "Edit RESULT.md in the current workspace so it clearly states this assignment objective: "
             + objective + "\nKeep the file short and finish.")
 
 
@@ -422,7 +428,8 @@ def run_opencode_council(role, objective, workspace_root, image, model_id, gatew
 def run_opencode_assignment(objective, workspace_root, artifact_root, image, model_id,
                             gateway_url, gateway_token, cancel_event=None, container_name=None,
                             network="none", gateway_container=None, deadline_seconds=150,
-                            role="software_engineer", input_root=None, script=OPENCODE_SCRIPT):
+                            role="software_engineer", input_root=None, artifact_refs=None,
+                            script=OPENCODE_SCRIPT):
     if not isinstance(objective, str) or not objective.strip() or len(objective) > 2000:
         raise WorkerError("assignment objective is invalid")
     if not isinstance(role, str) or role not in ROLE_REGISTRY:
@@ -440,11 +447,13 @@ def run_opencode_assignment(objective, workspace_root, artifact_root, image, mod
     trusted = Path(tempfile.mkdtemp(prefix="ralph-trusted-", dir=roots[0]))
     config_dir = Path(tempfile.mkdtemp(prefix="ralph-config-", dir=roots[0]))
     name = container_name or ("ralph-worker-" + uuid.uuid4().hex[:16])
+    prior_root = None
     process = None
     result = None
     result_error = None
     cleanup_error = None
     try:
+        prior_root = _prepare_review_tree(roots[1], artifact_refs, roots[0])
         _git(["init", "-q", "-b", "main"], cwd=trusted)
         _git(["config", "user.name", "Ralph OpenCode worker"], cwd=trusted)
         _git(["config", "user.email", "opencode-worker@example.invalid"], cwd=trusted)
@@ -456,10 +465,14 @@ def run_opencode_assignment(objective, workspace_root, artifact_root, image, mod
         os.chmod(config_dir / "opencode.jsonc", 0o600)
         env = {key: value for key, value in os.environ.items() if key in ("PATH", "DOCKER_HOST", "DOCKER_CONFIG")}
         env["RALPH_GATEWAY_TOKEN"] = gateway_token
-        extra_mounts = [(resolved_input_root, "/inputs")] if resolved_input_root is not None else ()
+        extra_mounts = []
+        if resolved_input_root is not None:
+            extra_mounts.append((resolved_input_root, "/inputs"))
+        if prior_root is not None:
+            extra_mounts.append((prior_root, "/prior"))
         command = _docker_command(
             workspace, config_dir, objective, image, name, network, script,
-            prompt=_assignment_prompt(role, objective, read_only),
+            prompt=_assignment_prompt(role, objective, read_only, prior_root is not None),
             workspace_read_only=read_only,
             writable_file="RESULT.md" if read_only else None,
             extra_mounts=extra_mounts,
@@ -500,7 +513,10 @@ def run_opencode_assignment(objective, workspace_root, artifact_root, image, mod
         except (WorkerError, subprocess.SubprocessError) as error:
             cleanup_error = error
         if cleanup_error is None:
-            for directory in (workspace, trusted, config_dir):
+            directories = [workspace, trusted, config_dir]
+            if prior_root is not None:
+                directories.append(prior_root)
+            for directory in directories:
                 shutil.rmtree(directory, ignore_errors=True)
     if cleanup_error is not None:
         if result_error is not None:
