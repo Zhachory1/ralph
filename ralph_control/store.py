@@ -6,7 +6,7 @@ from pathlib import Path
 import psycopg
 from psycopg.types.json import Jsonb
 
-from .contracts import action_digest, action_question_marker, validate_action
+from .contracts import action_digest, action_question_marker, artifact_id_for, validate_action
 
 
 MIGRATIONS = Path(__file__).with_name("migrations")
@@ -232,7 +232,7 @@ class Store:
             return row
 
     def record_artifact(self, run_id, step_id, kind, digest, uri, metadata=None):
-        artifact_id = "art_" + digest[:24]
+        artifact_id = artifact_id_for(run_id, step_id, digest)
         with self.connection() as (connection, cursor):
             cursor.execute(
                 """

@@ -7,6 +7,7 @@ from ralph_control.contracts import (
     ContractError,
     action_digest,
     action_id_for,
+    artifact_id_for,
     canonical_json,
     make_action,
     receipt_key_for,
@@ -221,6 +222,15 @@ class ActionAndDecisionTests(unittest.TestCase):
         for case in cases:
             self.assertEqual(validate_decision(value, binding, case), "invalid", case)
         self.assertEqual(validate_decision(value, binding_for(value, "q-2"), answer(question_id="q-2")), "approve")
+
+    def test_artifact_ids_scope_identical_content_to_run_and_step(self):
+        digest = "e" * 64
+        first = artifact_id_for("run-a", "council", digest)
+        self.assertEqual(first, artifact_id_for("run-a", "council", digest))
+        self.assertNotEqual(first, artifact_id_for("run-b", "council", digest))
+        self.assertNotEqual(first, artifact_id_for("run-a", "other", digest))
+        with self.assertRaises(ContractError):
+            artifact_id_for("bad run", "council", digest)
 
     def test_ids_are_deterministic_and_canonical_json_is_stable(self):
         self.assertEqual(workflow_id_for("tuff", "task-1"), workflow_id_for("tuff", "task-1"))

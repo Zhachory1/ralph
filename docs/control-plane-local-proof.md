@@ -17,8 +17,8 @@ credentials, or remote deployment.
 - `ralph_control/store.py` and `migrations/` — PostgreSQL receipts, plans,
   artifacts, actions, question bindings, Tuff events, and execution receipts.
 - `ralph_control/workflows.py`, `activities.py`, `worker.py` — generic Temporal
-  plan interpreter, gate child workflow, and separate control/agent/gate task
-  queues.
+  plan interpreter, parallel council-review fan-out with recorded findings,
+  gate child workflow, and separate control/agent/gate task queues.
 - `ralph_control/tuff.py` — narrow Tuff MCP adapter for explicit questions,
   durable answers, comments, and marker reconciliation that requires the exact
   expected agent author, choices, and approval-card body. It fails closed on
@@ -202,9 +202,10 @@ Not proved here:
   required before claiming live agent execution.
 - **Mobile push:** the loopback Tuff stack has no phone reachability. Test HTTPS
   and a real push on the eventual deployment.
-- **Full Ralph workflow coverage:** only one Feature Delivery template, the
-  synthesized-plan path, and one publish action are proved. Councils, all
-  existing stages, skills, schedules, and other templates still need porting.
+- **Full Ralph workflow coverage:** one Feature Delivery template, synthesized
+  plans, a parallel fixture council step, and one publish action are proved.
+  Live specialist agents, all existing stages, skills, schedules, and other
+  templates still need porting.
 - **Remote cutover:** no remote deployment, real GitHub/merge/deploy action,
   Multica retirement, or full-cutover memory/document verification was done.
 - **Hostile worker:** Docker command tests verify no target network/secret mount,
