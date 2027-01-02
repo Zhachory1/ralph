@@ -202,6 +202,13 @@ def _validate_limits(limits, defaults, label, errors, allow_less=True):
     return ok
 
 
+def human_question_text(step):
+    return (
+        f"Ralph needs a decision for step `{step['id']}`.\n\n{step['question']}\n\n"
+        "Choose one:\n" + "\n".join("- " + choice for choice in step["choices"])
+    )
+
+
 def _validate_review_roles(step_id, roles, limits, errors):
     if (not isinstance(roles, list) or len(roles) < 2
             or len(roles) > limits["max_workers"]):
@@ -261,6 +268,23 @@ def _validate_steps(steps, limits, errors):
                 errors.append(f"{step_id} has unsupported fields for council_review")
             _validate_review_roles(step_id, step.get("review_roles"), limits, errors)
             _text(step.get("objective"), MAX_OBJECTIVE, f"{step_id}.objective", errors)
+        elif kind == "human_question":
+            if set(step) - {"id", "type", "question", "choices", "needs"}:
+                errors.append(f"{step_id} has unsupported fields for human_question")
+            question_ok = _text(step.get("question"), MAX_OBJECTIVE, f"{step_id}.question", errors)
+            choices = step.get("choices")
+            if not isinstance(choices, list) or not 2 <= len(choices) <= 8:
+                errors.append(f"{step_id}.choices must list 2 to 8 explicit choices")
+            elif any(
+                not isinstance(choice, str) or not choice.strip() or choice != choice.strip()
+                or len(choice) > 120 or "\n" in choice or "\r" in choice or "`" in choice
+                for choice in choices
+            ):
+                errors.append(f"{step_id}.choices must be single-line labels up to 120 characters without backticks")
+            elif len(set(choices)) != len(choices):
+                errors.append(f"{step_id}.choices must be unique")
+            elif question_ok and len(human_question_text(step)) > MAX_OBJECTIVE:
+                errors.append(f"{step_id}.question rendered prompt exceeds {MAX_OBJECTIVE} characters")
         elif kind == "review_cycle":
             if set(step) - {"id", "type", "review_roles", "rework_role", "objective", "needs", "max_rounds", "limits"}:
                 errors.append(f"{step_id} has unsupported fields for review_cycle")

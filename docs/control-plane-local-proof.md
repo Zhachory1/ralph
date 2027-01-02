@@ -12,10 +12,10 @@ credentials, or remote deployment.
   digest, question, and approving actor; standing approvals and free text are
   not authority.
 - `ralph_control/plans.py` — strict plan schema, role/step registries
-  (including bounded `review_cycle`), dependency/limit validation, registered
-  Feature Delivery, ML Experiments, Incident Management, and Investigation/Spike
-  templates, and a fixture planner for synthesized plans that require owner
-  acceptance.
+  (including bounded `review_cycle` and durable `human_question` choices),
+  dependency/limit validation, registered Feature Delivery, ML Experiments,
+  Incident Management, and Investigation/Spike templates, and a fixture planner
+  for synthesized plans that require owner acceptance.
 - `ralph_control/store.py` and `migrations/` — PostgreSQL receipts, plans,
   artifacts, actions, question bindings, Tuff events, and execution receipts.
 - `ralph_control/workflows.py`, `activities.py`, `worker.py` — generic Temporal

@@ -5,7 +5,7 @@ from datetime import timedelta
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import ActivityError
+from temporalio.exceptions import ActivityError, ApplicationError
 
 from .contracts import make_action, public_gate_error
 from .plans import ARTIFACT_STEP_TYPES, MAX_OBJECTIVE, effective_step_limits
@@ -146,6 +146,15 @@ def _recover_gate_result(latest, error_name):
     if latest.get("state") == "approved":
         return {**latest, "state": "outcome_unknown", "error": detail}
     return {**latest, "error": detail}
+
+
+def _finalize_failure_error(error):
+    cause = getattr(error, "cause", None) or getattr(error, "__cause__", None) or error
+    return ApplicationError(
+        "workflow finalization unconfirmed; persisted outcome is unknown: " + type(cause).__name__,
+        type="FinalizationUnconfirmed",
+        non_retryable=True,
+    )
 
 
 def _gate_failure(descriptor, gate_result):
@@ -293,6 +302,76 @@ class RalphRunWorkflow:
                     f"Step `{step_id}` produced commit `{artifact['commit']}` "
                     f"(artifact `{artifact['artifact_digest']}`).",
                 )
+            elif step["type"] == "human_question":
+                try:
+                    prepared = await workflow.execute_activity(
+                        "prepare_human_question_activity", args=[run_id, step_id],
+                        task_queue=TASK_QUEUE_CONTROL, start_to_close_timeout=timedelta(seconds=30),
+                        schedule_to_close_timeout=timedelta(minutes=2),
+                        retry_policy=RetryPolicy(maximum_attempts=3),
+                    )
+                except ActivityError as error:
+                    cause = error.__cause__ or error
+                    return await self._finalize(
+                        run_id, "blocked",
+                        f"Human question `{step_id}` could not be prepared: {type(cause).__name__}.",
+                    )
+                if prepared.get("state") != "ready":
+                    return await self._finalize(
+                        run_id, "blocked",
+                        f"Human question `{step_id}` could not be prepared: "
+                        f"{prepared.get('error', 'unavailable')}.",
+                    )
+                while True:
+                    try:
+                        answer = await workflow.execute_activity(
+                            "poll_human_question_activity",
+                            args=[run_id, step_id, prepared["question_id"]],
+                            task_queue=TASK_QUEUE_CONTROL, start_to_close_timeout=timedelta(seconds=15),
+                            schedule_to_close_timeout=timedelta(seconds=60),
+                            retry_policy=RetryPolicy(maximum_attempts=3),
+                        )
+                    except ActivityError as error:
+                        cause = error.__cause__ or error
+                        return await self._finalize(
+                            run_id, "blocked",
+                            f"Human question `{step_id}` could not be answered: {type(cause).__name__}.",
+                        )
+                    if answer.get("state") == "answered":
+                        try:
+                            artifact = await workflow.execute_activity(
+                                "record_human_answer_artifact_activity",
+                                args=[run_id, step_id, prepared["question_id"], answer["answer"],
+                                      answer.get("answered_by", "unknown")],
+                                task_queue=TASK_QUEUE_CONTROL, start_to_close_timeout=timedelta(seconds=30),
+                                schedule_to_close_timeout=timedelta(minutes=2),
+                                retry_policy=RetryPolicy(maximum_attempts=3),
+                            )
+                        except ActivityError as error:
+                            cause = error.__cause__ or error
+                            return await self._finalize(
+                                run_id, "blocked",
+                                f"Human question `{step_id}` answer could not be recorded: "
+                                f"{type(cause).__name__}.",
+                            )
+                        results[step_id] = {
+                            "answer": answer["answer"],
+                            "question_id": prepared["question_id"],
+                            "artifact_digest": artifact["artifact_digest"],
+                        }
+                        await self._comment(
+                            run_id, f"step-{step_id}-answer",
+                            f"Human question `{step_id}` answered with `{answer['answer']}` "
+                            f"(artifact `{artifact['artifact_digest']}`).",
+                        )
+                        break
+                    if answer.get("state") == "blocked":
+                        return await self._finalize(
+                            run_id, "blocked",
+                            f"Human question `{step_id}` could not be answered: "
+                            f"{answer.get('error', 'invalid answer')}.",
+                        )
+                    await workflow.sleep(timedelta(seconds=GATE_POLL_SECONDS))
             elif step["type"] == "policy_action":
                 producer = _policy_artifact_producer(step, steps, results)
                 if producer is None:
@@ -477,8 +556,12 @@ class RalphRunWorkflow:
         )
 
     async def _finalize(self, run_id, status, summary):
-        return await workflow.execute_activity(
-            "finalize_activity", args=[run_id, status, summary],
-            task_queue=TASK_QUEUE_CONTROL, start_to_close_timeout=timedelta(seconds=20),
-            retry_policy=RetryPolicy(maximum_attempts=2),
-        )
+        try:
+            return await workflow.execute_activity(
+                "finalize_activity", args=[run_id, status, summary],
+                task_queue=TASK_QUEUE_CONTROL, start_to_close_timeout=timedelta(seconds=20),
+                schedule_to_close_timeout=timedelta(seconds=60),
+                retry_policy=RetryPolicy(maximum_attempts=2),
+            )
+        except (ActivityError, TimeoutError) as error:
+            raise _finalize_failure_error(error) from error

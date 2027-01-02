@@ -119,21 +119,49 @@ roles, steps, dependencies, artifact types, budgets, and gates.
 
 The plan schema has these concepts:
 
-- **Step type:** a registered execution primitive such as `agent_task`,
-  `council_review`, `artifact`, `policy_action`, `human_question`, or a
-  bounded `review_cycle`. A step kind determines what the interpreter can do.
+- **Step kind:** the plan vocabulary is intentionally small and generic:
+  - `agent_task` — one bounded role assignment (research, implementation,
+    writing, triage, maintenance, or similar). Read-only versus write comes
+    from the role capability; the step produces an artifact or findings.
+  - `review` — parallel independent read-only reviewers inspect an artifact or
+    plan and return findings. It supports bounded rework up to `max_rounds`;
+    separate council and review-cycle kinds are not needed.
+  - `check` — a deterministic registered verification or tool run without a
+    model, such as tests, lint, schema validation, target-ref verification, or
+    a health probe. Only registered check kinds are allowed.
+  - `wait` — a durable timer, signal, or external-condition wait with a
+    bounded timeout, such as CI, deploy status, a PR event, or a timed
+    follow-up. It makes no model call.
+  - `human_question` — a durable Tuff decision or clarification block with
+    explicit choices and a recommendation. The answer is bound to the exact
+    question and plan version.
+  - `policy_action` — a privileged side effect bound to an exact target and
+    revision, with policy class, Tuff approval, one gate execution, and
+    reconciliation. Only registered action kinds are allowed.
 - **Role template:** a versioned job description, inputs, output contract,
   capability grants, runtime/model tier, and limits. Roles include project
   management, engineering, SRE, finance, operations, writing, and review.
-- **Dependency graph:** an acyclic ordering between steps with explicit input
-  artifact bindings. Repeated review/rework is a bounded `review_cycle` child
-  with a maximum number of rounds, not an unbounded cycle in the plan.
+- **Dependency graph and control edges:** an acyclic step graph with explicit
+  input artifact bindings. Independent ready steps may run concurrently.
+  Conditional edges (`when`) select branches only from recorded outcomes,
+  answers, or check results. Bounded fan-out/map runs a step over an explicit
+  list artifact with `max_concurrency` and a deterministic join. The `review`
+  bound is the only bounded repeat loop; there are no unbounded cycles,
+  runtime-generated edges, or model-written workflow code.
+- **Artifact bindings:** step outputs are immutable artifacts, not a separate
+  step kind. Each step declares which upstream outputs it consumes.
 - **Policy binding:** each potentially privileged action declares an action
   kind and policy class. The gate expands that class; the plan cannot narrow
   or waive it.
 - **Limits:** maximum duration, parallel workers, attempts per step, model
-  spend/tokens, and council size. Limits can be reduced by a plan or owner but
-  never exceed the organizational ceiling.
+  spend/tokens, review rounds, and fan-out concurrency. Limits can be reduced
+  by a plan or owner but never exceed the organizational ceiling.
+
+Step kinds do not map to domain workflows. Feature Delivery, ML Experiments,
+Incident Management, Investigation/Spike, PR review, PR maintenance, chat
+triage, and correspondence are templates or plans assembled from these
+primitives; domain operations belong to roles, registered check kinds, and
+registered policy action kinds.
 
 The **template registry** holds versioned Feature Delivery, ML Experiments,
 Incident Management, Investigation/Spike, and other defined workflows. A
@@ -142,9 +170,11 @@ the request.
 
 The **selector** first applies deterministic routing rules and template
 matching. If no template fits, a planner activity drafts a plan using only
-registered step types and role templates. The validator rejects unknown
-steps, cycles, undeclared capabilities, missing gates, excessive limits, or
-invalid artifact bindings before anything starts.
+the six registered step kinds, registered check/action kinds, and role
+templates. The validator rejects unknown step kinds, check kinds, action
+kinds, cycles, invalid conditional edges or fan-out, undeclared capabilities,
+missing review chains before policy actions, excessive limits, or invalid
+artifact bindings before anything starts.
 
 A template plan may start from the owner's authenticated request, subject to
 its stage gates. A synthesized plan is posted to Tuff first. Read-only
@@ -170,10 +200,16 @@ not yet started. A worker's output cannot silently rewrite the plan.
   summary. It contains a small generic scheduler/interpreter, not one
   generated workflow definition per request.
 - **Step child workflows:** each registered step kind has its own versioned
-  child workflow. Agent steps run scoped assignments; artifact steps publish
-  immutable references; council steps fan out parallel review children and
-  run a synthesis step; policy actions invoke the gate; review cycles repeat
-  only within their declared bound.
+  child workflow. `agent_task` steps run scoped assignments; `review` steps
+  fan out parallel read-only reviewers and optionally rework within the
+  declared bound; `check` steps run registered deterministic checks; `wait`
+  steps use durable timers/signals/condition polling; `human_question` steps
+  create one bound Tuff question and wait; `policy_action` steps invoke the
+  gate. Artifacts are outputs and bindings, not a step kind.
+- **Graph scheduler:** ready independent nodes run concurrently, conditional
+  edges are evaluated only against recorded results, and bounded fan-out/map
+  enforces concurrency and deterministic joins. The planner cannot generate
+  edges, code, or step kinds at runtime.
 - **`ApprovalWorkflow` / gate child:** creates one Tuff question for one
   canonical action, waits durably for a decision or expiry, and asks the gate
   to execute once after revalidation. It records the outcome or unknown state
@@ -376,7 +412,8 @@ pretends a work item is done when an external side effect is unknown.
 Local verification uses isolated ports, datastores, a synthetic Tuff workspace,
 a local bare Git remote, and no production credentials or live schedules.
 
-1. **Pure checks:** plan-schema validation, cycle/limit/gate rejection, role and
+1. **Pure checks:** plan-schema validation, step/check/action allowlists,
+   cycle/limit/gate rejection, conditional-edge and fan-out bounds, role and
    action policy matrix, canonical action digests, and idempotency keys.
 2. **Temporal replay tests:** saved histories replay across worker upgrades;
    new step versions do not rewrite in-flight plans.

@@ -304,12 +304,20 @@ async def _wait(state, workflow_id, timeout):
     return await asyncio.wait_for(handle.result(), timeout=timeout)
 
 
+def _wait_failure(error):
+    causes = [getattr(error, "cause", None), getattr(error, "__cause__", None)]
+    if (any(getattr(cause, "type", None) == "FinalizationUnconfirmed" for cause in causes)
+            or "FinalizationUnconfirmed" in str(error)):
+        return "workflow finalization unconfirmed: persisted outcome is unknown; reconcile before retry"
+    return "workflow did not complete: " + type(error).__name__ + ": " + str(error)
+
+
 def wait(root, workflow_id, timeout):
     state = _state(root)
     try:
         result = asyncio.run(_wait(state, workflow_id, timeout))
     except Exception as error:
-        raise SystemExit("workflow did not complete: " + type(error).__name__ + ": " + str(error))
+        raise SystemExit(_wait_failure(error))
     print(json.dumps(result, indent=2))
 
 
