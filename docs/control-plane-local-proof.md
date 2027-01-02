@@ -131,13 +131,17 @@ From the repository root, create the networks and start the gateway container:
 NET=ralph-worker-proof
 GW=ralph-gateway-proof
 EGRESS=ralph-gateway-egress
+MODEL="provider/model-id"   # replace with the exact allowed provider/model ID
 docker network create --internal "$NET"
 docker network create "$EGRESS"
 mkdir -p "$RALPH_PROOF_ROOT/gateway-state"
 # Private files (mode 600, never in Git):
 #   $RALPH_PROOF_ROOT/gateway-state/openrouter-key  (provider key)
 #   $RALPH_PROOF_ROOT/gateway-state/usage.json      (created by gateway)
-WORKER_TOKEN="$(openssl rand -hex 24)"   # use the same value in agent.env
+WORKER_TOKEN="$(openssl rand -hex 24)"
+WORKER_TOKEN_FILE="$RALPH_PROOF_ROOT/gateway-state/worker-token"
+printf '%s\n' "$WORKER_TOKEN" > "$WORKER_TOKEN_FILE"
+chmod 600 "$WORKER_TOKEN_FILE"
 docker run -d --name "$GW" --network "$EGRESS" \
   --read-only --tmpfs /tmp --user "$(id -u):$(id -g)" \
   --mount "type=bind,src=$PWD,dst=/app,readonly" \
@@ -148,7 +152,7 @@ docker run -d --name "$GW" --network "$EGRESS" \
   --env RALPH_GATEWAY_PORT=8788 \
   --env RALPH_OPENROUTER_API_KEY_FILE=/run/secrets/openrouter-key \
   --env RALPH_GATEWAY_TOKEN="$WORKER_TOKEN" \
-  --env RALPH_GATEWAY_ALLOWED_MODELS=<provider/model-id> \
+  --env RALPH_GATEWAY_ALLOWED_MODELS="$MODEL" \
   --env RALPH_GATEWAY_USAGE_FILE=/state/usage.json \
   --env RALPH_GATEWAY_MAX_REQUESTS=20 \
   python:3.12-slim python -m ralph_control.model_gateway
@@ -195,19 +199,29 @@ that rejection; configure the real worker instead:
    `$NET` network from the section above. The gateway image mounts this
    repository at `/app`, binds `0.0.0.0:8788`, and is connected to `$NET` as
    `ralph-gateway-proof`. Only the gateway container receives the provider key.
-2. Add these private values to `$RALPH_PROOF_ROOT/env/agent.env` (mode 600,
-   never in Git), using the same token passed to the gateway:
+2. Append these private values once to `$RALPH_PROOF_ROOT/env/agent.env`
+   (mode 600, never in Git). Set `MODEL` to the exact same model ID used for
+   `RALPH_GATEWAY_ALLOWED_MODELS` above; the token is read from the private
+   file written during gateway startup:
 
    ```sh
+   MODEL="provider/model-id"   # replace with the exact gateway allowlist ID
+   WORKER_TOKEN="$(cat "$RALPH_PROOF_ROOT/gateway-state/worker-token")"
+   umask 077
+   cat >> "$RALPH_PROOF_ROOT/env/agent.env" <<EOF
    RALPH_WORKER_MODE=opencode
    RALPH_OPENCODE_IMAGE=ghcr.io/anomalyco/opencode:2.4.5
-   RALPH_OPENCODE_MODEL=<provider/model-id>
-   RALPH_GATEWAY_URL=http://ralph-gateway-proof:8788/api/v1
-   RALPH_GATEWAY_TOKEN=<same-worker-token-as-gateway>
+   RALPH_OPENCODE_MODEL=$MODEL
+   RALPH_GATEWAY_URL="http://ralph-gateway-proof:8788/api/v1"
+   RALPH_GATEWAY_TOKEN=$WORKER_TOKEN
    RALPH_WORKER_NETWORK=ralph-worker-proof
    RALPH_GATEWAY_CONTAINER=ralph-gateway-proof
-   RALPH_EVIDENCE_DIR=$RALPH_PROOF_ROOT/evidence
+   RALPH_EVIDENCE_DIR="$RALPH_PROOF_ROOT/evidence"
+   EOF
    ```
+
+   The appended entries override the bootstrap defaults when the file is
+   sourced; append them only once to avoid duplicates.
 
 3. For Investigation/Spike, stage only approved, non-secret project or
    evidence files in `$RALPH_PROOF_ROOT/evidence/` before submitting. The
