@@ -406,7 +406,8 @@ class PolicyFailureGuardTests(unittest.TestCase):
             "implement": agent_step(),
             "check": check_step(needs=["implement"]),
             "remediation": self.STEPS["remediation"],
-            "review": review_step(needs=["remediation"]),
+            "recheck": check_step("recheck", needs=["remediation"]),
+            "review": review_step(needs=["remediation", "recheck"]),
             "publish": publish_step(needs=["review"]),
         }
         results = {
@@ -414,8 +415,47 @@ class PolicyFailureGuardTests(unittest.TestCase):
             "check": {"passed": False},
             "remediation": {"commit": "b" * 40, "artifact_digest": "c" * 64,
                             "artifact_file": "RESULT.md"},
+            "recheck": {"passed": True, "checked_commit": "b" * 40,
+                        "checked_artifact_digest": "c" * 64},
             "review": {"commit": "b" * 40, "artifact_digest": "c" * 64,
                        "artifact_file": "RESULT.md"},
+        }
+        self.assertIsNone(
+            _failed_check_policy_block(steps["publish"], "publish", steps, results),
+        )
+
+    def test_pure_helper_requires_passing_recheck_bound_to_final_artifact(self):
+        steps = {
+            "implement": agent_step(),
+            "check": check_step(needs=["implement"]),
+            "review": review_step(
+                needs=["implement", "check"],
+                when={"step": "check", "equals": False},
+            ),
+            "publish": publish_step(needs=["review"]),
+        }
+        results = {
+            "implement": {"commit": "a" * 40},
+            "check": {"passed": False},
+            "review": {"commit": "a" * 40, "artifact_digest": "c" * 64,
+                       "artifact_file": "RESULT.md"},
+        }
+        reason = _failed_check_policy_block(steps["publish"], "publish", steps, results)
+        self.assertIn("failed check `check`", reason)
+        self.assertIn("passing recheck bound to the final approved artifact", reason)
+
+        steps["recheck"] = check_step("recheck", needs=["review"])
+        steps["publish"] = publish_step(needs=["review", "recheck"])
+        results["recheck"] = {
+            "passed": True, "checked_commit": "d" * 40,
+            "checked_artifact_digest": "e" * 64,
+        }
+        reason = _failed_check_policy_block(steps["publish"], "publish", steps, results)
+        self.assertIn("passing recheck bound to the final approved artifact", reason)
+
+        results["recheck"] = {
+            "passed": True, "checked_commit": "a" * 40,
+            "checked_artifact_digest": "c" * 64,
         }
         self.assertIsNone(
             _failed_check_policy_block(steps["publish"], "publish", steps, results),
@@ -445,13 +485,19 @@ class PolicyFailureGuardTests(unittest.TestCase):
 
         steps["remediation"] = agent_step("remediation", needs=["check"],
                                          when={"step": "check", "equals": False})
+        steps["recheck"] = check_step("recheck", needs=["remediation"])
         steps["ack"] = {
             "id": "ack", "type": "wait", "kind": "timer", "seconds": 1,
-            "objective": "Acknowledge remediation", "needs": ["remediation", "check"],
+            "objective": "Acknowledge remediation",
+            "needs": ["remediation", "check", "recheck"],
         }
         steps["publish"] = publish_step(needs=["review", "ack"])
         results["remediation"] = {"commit": "d" * 40, "artifact_digest": "e" * 64,
                                   "artifact_file": "OTHER.md"}
+        results["recheck"] = {
+            "passed": True, "checked_commit": "a" * 40,
+            "checked_artifact_digest": "c" * 64,
+        }
         reason = _failed_check_policy_block(steps["publish"], "publish", steps, results)
         self.assertIn("failed check `check`", reason)
 
@@ -508,7 +554,7 @@ class PolicyFailureGuardTests(unittest.TestCase):
             _failed_check_policy_block(failing_steps["publish"], "publish", failing_steps, results),
         )
 
-    async def _run_policy_plan(self, steps, patched=True):
+    async def _run_policy_plan(self, steps, patched=True, captured_results=None):
         plan = empty_plan(steps)
         plan["limits"]["max_steps"] = 8
         order = validate_plan(plan)
@@ -526,9 +572,11 @@ class PolicyFailureGuardTests(unittest.TestCase):
                 return {"commit": "b" * 40, "artifact_digest": "c" * 64,
                         "artifact_file": "RESULT.md"}
             if name == "run_check_activity":
-                return {"passed": False, "reason": "nope", "details": {}}
+                passed = positional[0]["step_id"] == "recheck"
+                return {"passed": passed, "reason": None if passed else "nope", "details": {}}
             if name == "record_check_artifact_activity":
-                return {"passed": False, "artifact_digest": "d" * 64}
+                args = kwargs["args"]
+                return {"passed": args[4], "artifact_digest": "d" * 64}
             if name == "record_council_artifact_activity":
                 return {"artifact_digest": "e" * 64}
             if name == "append_tuff_comment_activity":
@@ -547,6 +595,13 @@ class PolicyFailureGuardTests(unittest.TestCase):
             patch_ids.append(patch_id)
             return patched
 
+        original_block = workflows._failed_check_policy_block
+
+        def capture_block(step, step_id, steps_map, results):
+            if captured_results is not None:
+                captured_results.append(dict(results))
+            return original_block(step, step_id, steps_map, results)
+
         contexts = [
             patch.object(workflows.workflow, "execute_activity",
                          new=AsyncMock(side_effect=execute_activity)),
@@ -556,6 +611,7 @@ class PolicyFailureGuardTests(unittest.TestCase):
                          new=Mock(side_effect=workflow_patched)),
             patch.object(RalphRunWorkflow, "_council_findings",
                          new=AsyncMock(return_value=[])),
+            patch.object(workflows, "_failed_check_policy_block", new=capture_block),
         ]
         for context in contexts:
             context.start()
@@ -616,7 +672,8 @@ class PolicyFailureGuardTests(unittest.TestCase):
             agent_step(),
             check_step(needs=["implement"]),
             agent_step("remediation", needs=["check"], when={"step": "check", "equals": False}),
-            review_step(needs=["remediation"]),
+            check_step("recheck", needs=["remediation"]),
+            review_step(needs=["remediation", "recheck"]),
             publish_step(needs=["review"]),
         ]
         result, calls, gate_calls, patch_ids = asyncio.run(self._run_policy_plan(steps))
@@ -625,6 +682,35 @@ class PolicyFailureGuardTests(unittest.TestCase):
         self.assertEqual(len(gate_calls), 1)
         self.assertEqual(patch_ids, ["failed-check-policy-guard-v1"])
         self.assertIn(("comment", "step-remediation-artifact"), calls)
+        self.assertIn(("comment", "step-recheck-check"), calls)
+
+    def test_failure_conditioned_review_without_recheck_blocked_before_gate(self):
+        steps = [
+            agent_step(),
+            check_step(needs=["implement"]),
+            review_step(needs=["implement", "check"],
+                        when={"step": "check", "equals": False}),
+            publish_step(needs=["review"]),
+        ]
+        result, calls, gate_calls, patch_ids = asyncio.run(self._run_policy_plan(steps))
+        self.assertEqual(result["status"], "blocked")
+        self.assertIn("passing recheck bound to the final approved artifact", result["summary"])
+        self.assertEqual(gate_calls, [])
+
+    def test_workflow_check_result_records_checked_artifact_identity(self):
+        steps = [
+            agent_step(),
+            check_step(needs=["implement"]),
+            agent_step("fallback", needs=["check"], when={"step": "check", "equals": False}),
+            review_step(needs=["implement", "check"]),
+            publish_step(needs=["review"]),
+        ]
+        captured = []
+        asyncio.run(self._run_policy_plan(steps, captured_results=captured))
+        check_result = captured[-1]["check"]
+        self.assertIs(check_result["passed"], False)
+        self.assertEqual(check_result["checked_commit"], "b" * 40)
+        self.assertEqual(check_result["checked_artifact_digest"], "c" * 64)
 
     def test_unrelated_check_failure_does_not_block_policy_action(self):
         steps = [
