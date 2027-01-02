@@ -132,16 +132,21 @@ NET=ralph-worker-proof
 GW=ralph-gateway-proof
 EGRESS=ralph-gateway-egress
 MODEL="provider/model-id"   # replace with the exact allowed provider/model ID
-docker network create --internal "$NET"
-docker network create "$EGRESS"
+docker network inspect "$NET" >/dev/null 2>&1 || docker network create --internal "$NET"
+docker network inspect "$EGRESS" >/dev/null 2>&1 || docker network create "$EGRESS"
 mkdir -p "$RALPH_PROOF_ROOT/gateway-state"
 # Private files (mode 600, never in Git):
 #   $RALPH_PROOF_ROOT/gateway-state/openrouter-key  (provider key)
+#   $RALPH_PROOF_ROOT/gateway-state/worker-token    (created below)
 #   $RALPH_PROOF_ROOT/gateway-state/usage.json      (created by gateway)
-WORKER_TOKEN="$(openssl rand -hex 24)"
 WORKER_TOKEN_FILE="$RALPH_PROOF_ROOT/gateway-state/worker-token"
-printf '%s\n' "$WORKER_TOKEN" > "$WORKER_TOKEN_FILE"
-chmod 600 "$WORKER_TOKEN_FILE"
+if [ ! -s "$WORKER_TOKEN_FILE" ]; then
+  (umask 077; openssl rand -hex 24 > "$WORKER_TOKEN_FILE")
+fi
+WORKER_TOKEN="$(cat "$WORKER_TOKEN_FILE")"
+# Explicit replacement: the old gateway is removed before the new one starts,
+# and the token file is reused so retries keep the same token.
+docker rm -f "$GW" >/dev/null 2>&1 || true
 docker run -d --name "$GW" --network "$EGRESS" \
   --read-only --tmpfs /tmp --user "$(id -u):$(id -g)" \
   --mount "type=bind,src=$PWD,dst=/app,readonly" \
@@ -221,7 +226,12 @@ that rejection; configure the real worker instead:
    ```
 
    The appended entries override the bootstrap defaults when the file is
-   sourced; append them only once to avoid duplicates.
+   sourced; append them only once to avoid duplicates. To rotate the worker
+   token later, remove `$RALPH_PROOF_ROOT/gateway-state/worker-token`, rerun
+   the gateway container setup so the replacement gateway starts with the new
+   token, update the `RALPH_GATEWAY_TOKEN` line in `agent.env`, and then
+   restart the agent worker. Never replace only the token file while an old
+   gateway container is still serving the previous token.
 
 3. For Investigation/Spike, stage only approved, non-secret project or
    evidence files in `$RALPH_PROOF_ROOT/evidence/` before submitting. The
