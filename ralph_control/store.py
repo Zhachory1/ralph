@@ -365,6 +365,23 @@ class Store:
             connection.commit()
             return row
 
+    def block_if_pre_publish(self, action_id, error):
+        with self.connection() as (connection, cursor):
+            cursor.execute(
+                """
+                UPDATE actions
+                SET state = 'blocked', last_error = %s, updated_at = now()
+                WHERE action_id = %s AND state <> 'succeeded'
+                  AND (state IN ('prepared', 'asking', 'approved')
+                       OR (state = 'executing' AND execution_phase = 'claimed'))
+                RETURNING *
+                """,
+                (error, action_id),
+            )
+            row = _row(cursor)
+            connection.commit()
+            return row
+
     def claim_execution(self, action_id, token):
         if not isinstance(token, str) or not token:
             raise StoreError("execution token is required")

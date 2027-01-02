@@ -37,6 +37,16 @@ class WorkflowRecoveryTests(unittest.TestCase):
         )
         self.assertEqual(status, "pending_reconciliation")
         self.assertIn("reconciled", summary)
+        status, summary = _gate_failure(
+            {"action_id": "act_test"}, {
+                "state": "blocked",
+                "error": "fatal: '/private/host/secret/path' token=secret",
+            },
+        )
+        self.assertEqual(status, "blocked")
+        self.assertNotIn("/private/host/secret", summary)
+        self.assertNotIn("secret", summary.lower())
+        self.assertIn("inspect gate logs", summary)
 
 
 if __name__ == "__main__":

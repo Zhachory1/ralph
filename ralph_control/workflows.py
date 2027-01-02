@@ -7,7 +7,7 @@ from temporalio import workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ActivityError
 
-from .contracts import make_action
+from .contracts import make_action, public_gate_error
 from .plans import ARTIFACT_STEP_TYPES, MAX_OBJECTIVE, effective_step_limits
 from .runtime import (
     GATE_POLL_SECONDS,
@@ -159,7 +159,7 @@ def _gate_failure(descriptor, gate_result):
     summary = f"Privileged action `{descriptor['action_id']}` ended in `{state}`. "
     detail = gate_result.get("error")
     if isinstance(detail, str) and detail.strip():
-        summary += detail.strip() + " "
+        summary += public_gate_error(detail) + " "
     summary += (
         "The target must be reconciled before any retry."
         if status == "pending_reconciliation"

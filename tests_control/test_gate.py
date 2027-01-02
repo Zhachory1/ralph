@@ -109,6 +109,15 @@ class FakeStore:
                 row["decision"] = decision
         return row
 
+    def block_if_pre_publish(self, action_id, error):
+        row = self.actions[action_id]
+        if (row["state"] in ("prepared", "asking", "approved")
+                or (row["state"] == "executing" and row.get("execution_phase") == "claimed")):
+            row["state"] = "blocked"
+            row["last_error"] = error
+            return row
+        return None
+
     def claim_execution(self, action_id, token):
         row = self.actions[action_id]
         if not (row["state"] == "approved"
@@ -332,6 +341,71 @@ class GateTests(unittest.TestCase):
         self.assertEqual(row["execution_token"], "live-token")
         ref = git("--git-dir", str(self.bare), "rev-parse", "--verify", "refs/heads/ralph-proof")
         self.assertNotEqual(ref.returncode, 0)
+
+    def test_legacy_plan_prepare_reentry_preserves_publishing(self):
+        descriptor = self.descriptor()
+        action_id = descriptor["action_id"]
+        self.gate.prepare_action(descriptor)
+        self.approve(action_id)
+        self.gate.poll_action(action_id)
+        legacy = copy.deepcopy(self.store.plans["run-1"]["plan"])
+        legacy["steps"] = [
+            {"id": "implement", "type": "agent_task", "role": "software_engineer",
+             "objective": "Implement"},
+            {"id": "publish", "type": "policy_action", "kind": "git.publish_branch",
+             "target": "proof-main", "branch": "ralph-proof", "needs": ["implement"]},
+        ]
+        self.store.plans["run-1"] = {"plan": legacy}
+        self.assertIsNotNone(self.store.claim_execution(action_id, "live-token"))
+        self.assertIsNotNone(self.store.mark_publishing(action_id, "live-token"))
+        reentered = self.gate.prepare_action(descriptor)
+        self.assertEqual(reentered["state"], "executing")
+        self.assertEqual(reentered["execution_phase"], "publishing")
+        row = self.store.actions[action_id]
+        self.assertEqual(row["state"], "executing")
+        self.assertEqual(row["execution_token"], "live-token")
+
+    def test_legacy_plan_block_race_to_publishing_is_not_overwritten(self):
+        descriptor = self.descriptor()
+        action_id = descriptor["action_id"]
+        self.gate.prepare_action(descriptor)
+        self.approve(action_id)
+        self.gate.poll_action(action_id)
+        legacy = copy.deepcopy(self.store.plans["run-1"]["plan"])
+        legacy["steps"] = [
+            {"id": "implement", "type": "agent_task", "role": "software_engineer",
+             "objective": "Implement"},
+            {"id": "publish", "type": "policy_action", "kind": "git.publish_branch",
+             "target": "proof-main", "branch": "ralph-proof", "needs": ["implement"]},
+        ]
+        self.store.plans["run-1"] = {"plan": legacy}
+
+        def race_to_publishing(target_id, reason):
+            row = self.store.actions[target_id]
+            row["state"] = "executing"
+            row["execution_phase"] = "publishing"
+            row["execution_token"] = "race-token"
+            return None
+
+        self.store.block_if_pre_publish = race_to_publishing
+        with self.assertRaisesRegex(GateError, "already in progress"):
+            self.gate.execute_action(action_id)
+        row = self.store.actions[action_id]
+        self.assertEqual(row["state"], "executing")
+        self.assertEqual(row["execution_phase"], "publishing")
+        self.assertEqual(row["execution_token"], "race-token")
+        ref = git("--git-dir", str(self.bare), "rev-parse", "--verify", "refs/heads/ralph-proof")
+        self.assertNotEqual(ref.returncode, 0)
+
+    def test_gate_summary_hides_raw_internal_errors(self):
+        descriptor = self.descriptor()
+        self.gate.prepare_action(descriptor)
+        row = self.store.actions[descriptor["action_id"]]
+        row["last_error"] = "fatal: '/private/host/secret/path' git timeout args --token=secret"
+        summary = self.gate._summary(row)
+        self.assertNotIn("/private/host/secret", str(summary))
+        self.assertNotIn("secret", str(summary).lower())
+        self.assertIn("inspect gate logs", summary["error"])
 
     def test_legacy_plan_still_reconciles_remote_commit_without_second_push(self):
         descriptor = self.descriptor()

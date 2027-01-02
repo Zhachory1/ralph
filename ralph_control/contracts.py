@@ -15,6 +15,41 @@ RUN_RE = re.compile(r"^[a-z0-9][a-z0-9_.:-]{0,79}$")
 STEP_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 
 
+PUBLIC_GATE_ERRORS = (
+    "action plan requires replanning before publication",
+    "action plan is missing; replanning required before publication",
+    "target ref changed after approval",
+    "publish is already in progress or outcome is unknown",
+    "prior publish outcome is unknown; manual reconciliation required",
+    "approval is no longer valid",
+    "destination mapping changed after approval",
+    "approved artifact bundle is missing",
+    "approved artifact bundle digest mismatch",
+    "target rejected the publish",
+    "publish outcome is unknown; reconciliation required",
+    "publish outcome could not be verified",
+    "artifact does not contain the approved revision",
+    "could not inspect target ref",
+    "target remote is unavailable or not bare",
+    "branch is not allowed for target",
+    "target is not configured for the gate",
+    "target lacks an allowed branch policy",
+    "invalid decision for action",
+)
+PUBLIC_GATE_FALLBACK = "gate action failed; inspect gate logs before retry."
+
+
+def public_gate_error(message):
+    """Return only an allowlisted, host-path-free reason for external comments."""
+    if not isinstance(message, str):
+        return PUBLIC_GATE_FALLBACK
+    text = message.strip()
+    for reason in PUBLIC_GATE_ERRORS:
+        if text == reason or text.startswith(reason + ":") or text.startswith(reason + " "):
+            return reason
+    return PUBLIC_GATE_FALLBACK
+
+
 class ContractError(ValueError):
     """A caller supplied a malformed workflow, action, or decision contract."""
 
