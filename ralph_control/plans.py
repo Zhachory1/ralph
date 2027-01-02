@@ -258,8 +258,18 @@ def validate_plan(plan, organization_limits=None):
         definition = TEMPLATES[("feature-delivery", 1)]
         if plan.get("plan_id") != definition["plan_id"] or plan.get("plan_version") != definition["plan_version"]:
             errors.append("template plan id/version does not match its template")
-        # A template cannot add or remove steps relative to the registered shape.
-        if plan.get("steps") != definition["steps"]:
+        # A template cannot change steps, roles, dependencies, or gates; its
+        # agent objectives carry the request's content and may vary.
+        plan_shape = [
+            {k: v for k, v in step.items() if not (step.get("type") == "agent_task" and k == "objective")}
+            for step in (plan.get("steps") if isinstance(plan.get("steps"), list) else [])
+            if isinstance(step, dict)
+        ]
+        definition_shape = [
+            {k: v for k, v in step.items() if not (step.get("type") == "agent_task" and k == "objective")}
+            for step in definition["steps"]
+        ]
+        if plan_shape != definition_shape:
             errors.append("template steps do not match the registered template")
     elif origin == "synthesized":
         if plan.get("template") is not None:
@@ -287,6 +297,9 @@ def effective_step_limits(plan, step):
 def feature_delivery_plan(request):
     definition = copy.deepcopy(TEMPLATES[("feature-delivery", 1)])
     definition["objective"] = request["objective"]
+    definition["steps"][0]["objective"] = (
+        "Implement this request in the isolated workspace: " + request["objective"]
+    )
     return definition
 
 

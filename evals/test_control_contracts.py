@@ -82,8 +82,13 @@ class PlanContractTests(unittest.TestCase):
         plan = choose_plan(self.request())
         self.assertEqual(plan["origin"], "template")
         self.assertFalse(plan["acceptance_required"])
+        self.assertIn("Ship a small proof feature", plan["steps"][0]["objective"])
         self.assertEqual(validate_plan(plan), ["implement", "publish"])
         self.assertEqual(plan_digest(plan), plan_digest(copy.deepcopy(plan)))
+        custom = copy.deepcopy(plan)
+        custom["steps"][0]["role"] = "admin"
+        with self.assertRaises(PlanValidationError):
+            validate_plan(custom)
 
     def test_synthesized_plan_requires_acceptance(self):
         plan = choose_plan(self.request(category="unknown", objective="Investigate a flaky job"))
