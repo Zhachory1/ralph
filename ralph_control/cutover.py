@@ -418,18 +418,25 @@ def _snapshot_revision(path, revision):
     return destination
 
 
+def _read_head_revision(path):
+    try:
+        result = _git(path, "rev-parse", "HEAD")
+    except OSError as exc:
+        return None, f"target checkout: cannot run git rev-parse HEAD: {exc}"
+    if result.returncode != 0 or not result.stdout.strip():
+        detail = result.stderr.strip() or "no revision"
+        return None, f"target checkout: git rev-parse HEAD failed: {detail}"
+    return result.stdout.strip(), None
+
+
 def checkout_revision(target_checkout):
     path = Path(target_checkout).resolve()
     if not path.is_dir():
         return None, [f"target checkout: directory is missing: {path}"]
-    try:
-        result = _git(path, "rev-parse", "HEAD")
-    except OSError as exc:
-        return None, [f"target checkout: cannot run git rev-parse HEAD: {exc}"]
-    if result.returncode == 0 and result.stdout.strip():
-        return result.stdout.strip(), []
-    detail = result.stderr.strip() or "no revision"
-    return None, [f"target checkout: git rev-parse HEAD failed: {detail}"]
+    revision, error = _read_head_revision(path)
+    if error:
+        return None, [error]
+    return revision, []
 
 
 def probe_checkout_manifest(target_checkout, revision):
@@ -492,21 +499,28 @@ def probe_checkout_manifest(target_checkout, revision):
                 )
     finally:
         shutil.rmtree(snapshot_dir, ignore_errors=True)
-    try:
-        recheck = _git(path, "rev-parse", "HEAD")
-    except OSError as exc:
-        errors.append(f"target checkout: cannot recheck Git HEAD after verification: {exc}")
+    head_before, head_before_error = _read_head_revision(path)
+    if head_before_error:
+        errors.append(f"target checkout: cannot recheck Git HEAD after verification: {head_before_error}")
         manifest_digest = None
-        return manifest_digest, errors
-    current = recheck.stdout.strip() if recheck.returncode == 0 else ""
-    if current != revision:
+    elif head_before != revision:
         errors.append(
-            f"target checkout: HEAD changed during verification; expected {revision}, got {current or 'unknown'}"
+            f"target checkout: HEAD changed during verification; expected {revision}, got {head_before or 'unknown'}"
         )
         manifest_digest = None
     dirty_errors = _worktree_dirty_errors(path, "after")
     if dirty_errors:
         errors.extend(dirty_errors)
+        manifest_digest = None
+    head_after, head_after_error = _read_head_revision(path)
+    if head_after_error:
+        errors.append(f"target checkout: cannot recheck Git HEAD after worktree check: {head_after_error}")
+        manifest_digest = None
+    elif head_after != revision:
+        errors.append(
+            "target checkout: HEAD changed during verification while checking worktree cleanliness; "
+            f"expected {revision}, got {head_after or 'unknown'}"
+        )
         manifest_digest = None
     return manifest_digest, errors
 

@@ -897,10 +897,47 @@ class CheckoutIdentityTests(unittest.TestCase):
                     },
                 )
                 revision, manifest_digest, errors = checkout_identity(target)
-            self.assertEqual(revision, head)
-            self.assertIsNone(manifest_digest)
-            self.assertTrue(any("uncommitted or untracked changes" in error for error in errors), errors)
-            self.assertTrue(any("changed during verification" in error for error in errors), errors)
+                self.assertEqual(revision, head)
+                self.assertIsNone(manifest_digest)
+                self.assertTrue(any("uncommitted or untracked changes" in error for error in errors), errors)
+                self.assertTrue(any("changed during verification" in error for error in errors), errors)
+
+    def test_concurrent_checkout_switch_between_final_checks_fails_closed(self):
+        from ralph_control import cutover as cutover_module
+
+        digest = "sha256:committed"
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "target"
+            head_a = self.make_git_repo(
+                target,
+                {
+                    "ralph_control/__init__.py": "",
+                    "ralph_control/versions.py": (
+                        "def version_manifest():\n    return {'manifest_digest': %r}\n" % digest
+                    ),
+                },
+            )
+            (target / "README.md").write_text("second revision\n", encoding="utf-8")
+            run_git(target, "add", "README.md")
+            run_git(target, "commit", "-q", "-m", "second revision")
+            head_b = run_git(target, "rev-parse", "HEAD").stdout.strip()
+            run_git(target, "checkout", "-q", head_a)
+            original = cutover_module._worktree_dirty_errors
+            switched = []
+
+            def interleaved(path, phase):
+                if phase == "after" and not switched:
+                    switched.append(True)
+                    run_git(target, "checkout", "-q", head_b)
+                    return []
+                return original(path, phase)
+
+            with mock.patch.object(cutover_module, "_worktree_dirty_errors", side_effect=interleaved):
+                revision, manifest_digest, errors = checkout_identity(target)
+        self.assertTrue(switched)
+        self.assertEqual(revision, head_a)
+        self.assertIsNone(manifest_digest)
+        self.assertTrue(any("HEAD changed during verification" in error for error in errors), errors)
 
     def test_snapshot_extraction_rejects_escaping_entries(self):
         with tempfile.TemporaryDirectory() as directory:

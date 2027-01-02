@@ -64,9 +64,12 @@ in an isolated Python process from the snapshot only, never executing code from
 the mutable worktree. That process ignores `PYTHONPATH` and user site packages,
 and both `ralph_control` and `ralph_control.versions` must resolve to regular
 files inside the snapshot after symlink resolution. The verifier checks worktree
-cleanliness before and after probing (including untracked files), rechecks that
-target HEAD still equals the pinned revision after probing, and fails closed on
-any worktree or HEAD change. Pre and post bind the target to `pins.versions`; rollback binds it
+cleanliness before and after probing (including untracked files), and brackets
+the post-probe worktree check with pinned-HEAD reads on both sides, failing
+closed on any worktree or HEAD change. Endpoint checks cannot detect changes
+that are reverted before the final check, so verification requires an
+exclusive, quiescent target checkout with no concurrent checkouts or worktree
+changes during the probe. Pre and post bind the target to `pins.versions`; rollback binds it
 to `pins.rollback_versions`. If the target cannot produce
 `ralph_control.versions.version_manifest()` (for example a pre-cutover
 restored checkout), the verifier fails closed and tells the operator to pin and
