@@ -17,6 +17,39 @@ from .runtime import (
 )
 
 
+class CouncilFailure(Exception):
+    def __init__(self, message, cleanup_unverified=False):
+        super().__init__(message)
+        self.cleanup_unverified = cleanup_unverified
+
+
+async def _drain_council_handles(handles):
+    try:
+        done, pending = await asyncio.wait(handles, return_when=asyncio.FIRST_EXCEPTION)
+    except BaseException:
+        for handle in handles:
+            if not handle.done():
+                handle.cancel()
+        await asyncio.gather(*handles, return_exceptions=True)
+        raise
+    failed = [handle for handle in done if not handle.cancelled() and handle.exception() is not None]
+    if not failed:
+        return [await handle for handle in handles]
+    primary = failed[0].exception()
+    for handle in handles:
+        if not handle.done():
+            handle.cancel()
+    joined = await asyncio.gather(*handles, return_exceptions=True)
+    cleanup_unverified = any(
+        isinstance(result, BaseException)
+        and ("cleanup unverified" in str(result).lower() or "could not be stopped" in str(result).lower())
+        for result in joined
+    )
+    raise CouncilFailure(
+        "council reviewer failed: " + type(primary).__name__, cleanup_unverified,
+    )
+
+
 def _recover_gate_result(latest, error_name):
     """A timed-out execute may still be alive in its thread; never call it blocked."""
     if latest.get("state") == "approved":
@@ -181,23 +214,27 @@ class RalphRunWorkflow:
                     return await self._finalize(run_id, status, summary)
             elif step["type"] == "council_review":
                 attempts = effective_step_limits(plan, step)["max_attempts"]
+                handles = [
+                    workflow.start_activity(
+                        "run_council_activity",
+                        {"run_id": run_id, "step_id": step_id, "role": role,
+                         "objective": step["objective"]},
+                        task_queue=TASK_QUEUE_AGENT,
+                        start_to_close_timeout=timedelta(minutes=3),
+                        heartbeat_timeout=timedelta(seconds=30),
+                        retry_policy=RetryPolicy(maximum_attempts=attempts),
+                    )
+                    for role in step["review_roles"]
+                ]
                 try:
-                    findings = await asyncio.gather(*[
-                        workflow.execute_activity(
-                            "run_council_activity",
-                            {"run_id": run_id, "step_id": step_id, "role": role,
-                             "objective": step["objective"]},
-                            task_queue=TASK_QUEUE_AGENT,
-                            start_to_close_timeout=timedelta(minutes=3),
-                            heartbeat_timeout=timedelta(seconds=30),
-                            retry_policy=RetryPolicy(maximum_attempts=attempts),
-                        )
-                        for role in step["review_roles"]
-                    ])
-                except ActivityError as error:
+                    findings = await _drain_council_handles(handles)
+                except CouncilFailure as error:
+                    status = "pending_reconciliation" if error.cleanup_unverified else "failed_worker"
                     return await self._finalize(
-                        run_id, "failed_worker",
-                        f"Council step `{step_id}` failed: {type(error.__cause__).__name__}.",
+                        run_id, status,
+                        f"Council step `{step_id}` failed: {error}."
+                        + (" Reviewer cleanup could not be verified; reconcile before any retry."
+                           if error.cleanup_unverified else ""),
                     )
                 council = await workflow.execute_activity(
                     "record_council_artifact_activity",
